@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freehand 是怎么工作的？｜交互式架构图解</title>
+<style>
+  :root {
+    --ink: #1b2334;
+    --text: #50596a;
+    --blue: #3159e7;
+    --line: #d8dcdf;
+    --paper: #faf9f5;
+    --mono: ui-monospace, 'SFMono-Regular', Consolas, monospace;
+  }
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--paper);
+    font: 16px/1.7 -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  }
+  h1, h2, h3, p, figure, ol { margin: 0 }
+  h1, h2, h3 { line-height: 1.35; text-wrap: balance }
+  p { color: var(--text); text-wrap: pretty }
+  code { font: .9em var(--mono); overflow-wrap: anywhere }
+  a { color: inherit; text-decoration: none }
+  button { padding: 0; background: none; border: 0; color: inherit; font: inherit }
+  button, summary { cursor: pointer; touch-action: manipulation }
+  button:disabled { opacity: .36; cursor: default }
+  :focus-visible { outline: 3px solid var(--blue); outline-offset: 4px }
+  svg { display: block }
+  .icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round }
+  .wrap { width: min(1080px, 91%); margin: auto }
+  .row, .brand, nav, nav a, .tools, .controls, button, .status { display: flex; align-items: center }
+  .row, .tools, .bar { justify-content: space-between }
+  header { border-bottom: 1px solid var(--line) }
+  header .row { min-height: 74px }
+  .brand { gap: 10px; font: 800 23px Arial, sans-serif; letter-spacing: -.9px }
+  .brand small { border-left: 1px solid #cbced4; margin-left: 5px; padding-left: 15px; font: 600 14px/1.3 sans-serif;
+    letter-spacing: .06em; color: var(--text) }
+  nav { gap: 32px; font-size: 14px; font-weight: 600 }
+  nav a { min-height: 44px }
+  nav a:last-child { gap: 5px; font-family: Arial, sans-serif }
+  .intro { text-align: center; padding: 39px 0 26px }
+  h1 { font-size: clamp(32px, 4.4vw, 55px); font-weight: 850; letter-spacing: -.04em }
+  h1 span { position: relative; font-family: Arial, sans-serif; letter-spacing: -.055em }
+  .stroke { position: absolute; width: 102%; left: 0; bottom: -.17em; z-index: -1 }
+  .rays { display: inline-block; width: .78em; vertical-align: top; margin: -.1em -.72em 0 -.14em }
+  .intro p { margin: 15px auto 0; font-size: 17px }
+  .demo {
+    --art: clamp(110px, 15.5vw, 174px);
+    position: relative;
+    background: white;
+    border: 2px solid var(--ink);
+    border-radius: 24px;
+    box-shadow: 0 5px 0 var(--ink);
+  }
+  .scene {
+    background: radial-gradient(#dbe0e9 .95px, transparent 1.1px) 50% 0 / 17px 17px, #fcfdff;
+    border-radius: 22px 22px 0 0;
+    padding: 13px 25px 26px;
+  }
+  .tools { height: 38px; font-size: 14px; font-weight: 600; color: var(--text) }
+  .status { gap: 9px }
+  .status::before { content: ''; width: 8px; height: 8px; background: var(--blue); border-radius: 50%;
+    box-shadow: 0 0 0 4px #e6edff }
+  button { gap: 7px; justify-content: center; font-weight: 650; min-height: 44px }
+  #reset .icon { width: 17px }
+  .roles {
+    display: grid;
+    grid-template-columns: 22% 17% 22% 17% 22%;
+    margin: 0 auto;
+    max-width: 940px;
+    text-align: center;
+  }
+  .ready .roles { margin-top: 44px }
+  .art { width: 100%; height: var(--art); stroke: var(--ink); stroke-width: 3.6;
+    stroke-linecap: round; stroke-linejoin: round }
+  figcaption { color: var(--text); font-size: 15px }
+  .role { display: block; margin: 4px 0 1px; color: var(--ink); font-size: 21px; font-weight: 750; line-height: 1.45 }
+  .paths { height: var(--art); display: grid; align-content: center; gap: 16px }
+  .lane { color: #606c81; font-size: 14px; font-weight: 550 }
+  .lane svg { width: 100%; stroke: currentColor; fill: none; stroke-width: 2.4; stroke-linecap: round }
+  .left svg { transform: scaleX(-1) }
+  .lane + .lane svg { transform: scaleY(-1) }
+  .lane + .left svg { transform: scale(-1) }
+  .lane.active { color: var(--blue); font-weight: 750 }
+  .active svg { stroke-width: 3.6 }
+  .ready .speech {
+    position: absolute;
+    inset: 19px 14% auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 56px;
+  }
+  .bubble {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    position: relative;
+    width: fit-content;
+    padding: 10px 18px 10px 12px;
+    background: white;
+    border: 1.5px solid var(--ink);
+    border-radius: 15px;
+    box-shadow: 0 3px var(--ink);
+    line-height: 1.5;
+    font-weight: 550;
+    overflow-wrap: anywhere;
+  }
+  .ready .bubble::after {
+    content: '';
+    position: absolute;
+    bottom: -8px;
+    left: calc(50% - 8px);
+    width: 14px;
+    height: 14px;
+    background: white;
+    transform: rotate(45deg);
+    box-shadow: 2.4px 2.4px var(--ink);
+  }
+  .bubble b { flex: none; border-radius: 8px; background: #e2eaff; color: #2049cb; padding: 3px 9px; font-size: 14px }
+  [data-actor="model"] b { color: #714000; background: #ffedb0 }
+  [data-actor="terminal"] b { color: #075c44; background: #b9f3dd }
+  .bar { border-top: 1px solid var(--line); display: flex; align-items: center; gap: 24px; padding: 22px 34px }
+  ol { list-style: none; padding: 0 }
+  h3 { font-size: 21px }
+  .steps p { margin-top: 7px; max-width: 35em; font-size: 16px }
+  .demo:not(.ready) li + li { margin-top: 26px }
+  .demo:not(.ready) .speech { margin-bottom: 20px }
+  .ready .steps { flex: 1; min-height: 90px }
+  .count { color: var(--blue); font: 700 14px/1 var(--mono); margin-right: 13px; vertical-align: 2px }
+  .track { height: 5px; display: flex; gap: 4px }
+  .track i { flex: 1; background: #e5e9f1 }
+  .track .filled { background: var(--blue) }
+  .controls { gap: 10px }
+  .controls button { width: 46px; height: 46px; border: 1.5px solid var(--ink); border-radius: 50% }
+  #play { width: 138px; background: var(--blue); color: white; border-radius: 24px; box-shadow: 0 3px var(--ink) }
+  #play:active { transform: translateY(2px); box-shadow: 0 1px var(--ink) }
+  .demo:not(.ready) :is(.controls, #reset, .track), [hidden] { display: none }
+
+  .chapter { margin-top: 70px; scroll-margin-top: 24px }
+  h2 { font-size: clamp(24px, 3vw, 32px); letter-spacing: -.03em }
+  h2::before { content: ''; display: inline-block; width: 6px; height: .85em; margin-right: 22px;
+    background: var(--blue); box-shadow: 10px 0 var(--blue); transform: skew(-14deg); border-radius: 2px }
+  .hint { font-size: 14px }
+  .layers { border-block: 1px solid #c8cdd6; margin-top: 22px }
+  details + details { border-top: 1px solid var(--line) }
+  summary {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 44px 145px 1fr 24px;
+    gap: 18px;
+    padding: 21px 10px;
+    list-style: none;
+    font-size: 18px;
+  }
+  summary::-webkit-details-marker { display: none }
+  summary .icon { width: 42px; height: 42px; border: 1.5px solid var(--ink); padding: 8px; border-radius: 12px }
+  summary span { font-size: 16px; color: var(--text) }
+  summary::after { content: '+'; font: 26px/1 var(--mono) }
+  details[open] summary::after { content: '−' }
+  .more { padding: 0 44px 23px 72px; max-width: 920px }
+  .more a { display: inline-block; margin: 14px 14px 0 0; color: #234cd5; font: 14px var(--mono);
+    border-bottom: 1px solid; overflow-wrap: anywhere }
+  .more a::after { content: ' ↗' }
+  .chapter > p { margin-top: 14px }
+  .notebooks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 24px; margin-top: 26px }
+  article { padding: 24px 28px; border: 1.5px solid var(--ink); border-radius: 16px; background: #fff3c6 }
+  article + article { background: #e2f7ee }
+  article code { display: block; margin-top: 6px; color: var(--text) }
+  .lines {
+    min-height: 6.45em;
+    margin-top: 16px;
+    line-height: 2.15;
+    background: repeating-linear-gradient(transparent 0 calc(2.15em - 1px),
+      #1b23342b calc(2.15em - 1px) 2.15em);
+  }
+  .lines p { color: var(--ink) }
+  article button { gap: 8px; margin-top: 12px; text-decoration: underline; text-underline-offset: 5px }
+  article + article > p { font-size: 14px; margin-top: 22px }
+  aside { display: flex; align-items: start; gap: 10px; margin-top: 40px; font-size: 14px }
+  aside .icon { flex: none; margin-top: 2px }
+  footer.wrap { padding: 24px 0 36px; margin-top: 26px; border-top: 1px solid var(--line); font-size: 14px }
+  footer a { font-weight: 600 }
+  @media (hover: hover) {
+    a:hover, summary:hover, button:not(:disabled):hover { color: var(--blue) }
+    #play:hover { background: #2248cc; color: white }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .ready .bubble { animation: appear .22s ease-out }
+    .active svg { animation: travel 1s linear 2 }
+    .playing .active svg { animation-iteration-count: infinite }
+    .speaking .art { animation: nod .5s ease-out }
+    @keyframes appear { from { opacity: .75; transform: translateY(4px) } }
+    @keyframes travel { to { stroke-dashoffset: -32 } }
+    @keyframes nod { 40% { transform: translateY(-6px) rotate(2deg) } }
+  }
+  @media (min-width: 641px) and (max-height: 790px) {
+    header .row { min-height: 62px }
+    .intro { padding: 24px 0 20px }
+    h1 { font-size: clamp(32px, 4.4vw, 46px) }
+    .demo { --art: clamp(110px, 15vw, 150px) }
+    .scene { padding-bottom: 19px }
+  }
+  @media (max-width: 850px) {
+    nav { gap: 18px }
+    .intro { padding-top: 34px }
+    .scene { padding-inline: 16px }
+    .bar { flex-direction: column; gap: 14px; align-items: stretch; padding: 22px 26px }
+    .ready .steps { min-height: 88px }
+    .controls { justify-content: center; gap: 22px }
+    .roles { grid-template-columns: 25% 12.5% 25% 12.5% 25% }
+    .lane { font-size: 13px }
+    .notebooks { gap: 14px }
+    article { padding: 20px }
+    .brand small { display: none }
+    summary { grid-template-columns: 44px 105px 1fr 20px; gap: 12px }
+  }
+  @media (max-width: 640px) {
+    .wrap { width: calc(100% - 32px) }
+    header .row { min-height: 60px }
+    .brand { font-size: 20px; gap: 6px }
+    .brand svg { width: 30px; height: 30px }
+    nav { gap: 16px; font-size: 14px }
+    nav span, nav a:last-child, .hint, .lane span { display: none }
+    .intro { padding: 29px 0 22px }
+    h1 { font-size: clamp(22px, 7vw, 36px) }
+    .intro p { font-size: 15px; margin-top: 15px }
+    .intro p span { display: block }
+    .demo { --art: clamp(76px, 23vw, 120px); border-radius: 18px }
+    .scene { padding: 5px 10px 19px; border-radius: 16px 16px 0 0; background-size: 13px 13px }
+    .tools { padding: 0 7px; font-size: 12px }
+    .ready .speech { inset: 42px 10px auto; height: 62px }
+    .bubble { padding: 7px 11px; font-size: 14px; gap: 8px; border-radius: 12px }
+    .bubble b { font-size: 12px; padding: 2px 6px }
+    .ready .roles { margin-top: 78px }
+    .roles { grid-template-columns: 26% 11% 26% 11% 26% }
+    .role { font-size: clamp(14px, 4vw, 18px); margin-top: 3px }
+    figcaption { font-size: 12px }
+    .paths { gap: 17px }
+    #arrow path:first-child { stroke-dasharray: 14 10 }
+    .lane svg, .active svg { stroke-width: 5; overflow: visible }
+    .bar { padding: 18px 17px 20px; gap: 12px }
+    .ready .steps { min-height: 109px }
+    .steps p { font-size: 15px; line-height: 1.6 }
+    h3 { font-size: 18px }
+    .count { font-size: 12px; margin-right: 9px }
+    .controls { gap: clamp(10px, 4vw, 18px) }
+    #play { width: min(46%, 160px); font-size: 15px }
+    .chapter { margin-top: 48px }
+    h2 { font-size: clamp(21px, 5.8vw, 25px) }
+    summary { grid-template-columns: 40px 1fr 20px; padding: 16px 0; gap: 4px 10px; font-size: 17px }
+    summary .icon { grid-row: span 2; width: 38px; height: 38px }
+    summary span { grid-column: 2; font-size: 14px }
+    summary::after { grid-area: 1 / 3 / 3 / 4 }
+    .more { padding: 0 5px 22px; font-size: 15px }
+    .chapter > p { font-size: 15px }
+    .notebooks { grid-template-columns: 1fr }
+    article { font-size: 15px }
+    article + article > p { margin-top: 14px }
+    aside { margin-top: 26px }
+  }
+  @media (max-width: 640px) and (max-height: 740px) {
+    header .row { min-height: 50px }
+    .intro { padding: 18px 0 14px }
+    .intro p { margin-top: 10px; font-size: 14px }
+    .scene { padding-bottom: 12px }
+    .bar { padding-block: 14px; gap: 8px }
+  }
+  @media (max-width: 350px) {
+    .ready .steps { min-height: 128px }
+  }
+</style>
+</head>
+<body id="top">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <g id="arrow">
+      <path d="M5 27 Q80 -13 154 27" stroke-dasharray="7 9"/>
+      <path d="m146 13 9 14-17 2" stroke-linejoin="round"/>
+    </g>
+    <path id="again" d="M4 4v6h6 M4.5 9a8.5 8.5 0 1 1 0 6" stroke-linejoin="round"/>
+    <path id="chevron" d="m9 5 7 7-7 7" stroke-linejoin="round"/>
+    <path id="start" fill="currentColor" stroke="none" d="M6 4Q6 2 8 3l13 8q1.5 1 0 2L8 21q-2 1-2-1Z"/>
+    <path id="pause" stroke-width="4" d="M8 5v14m8-14v14"/>
+  </defs>
+</svg>
+<header>
+  <div class="wrap row">
+    <a class="brand" href="#top">
+      <svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true">
+        <rect x="1" y="1" width="38" height="38" rx="11" fill="#3159e7"/>
+        <path d="M8 25C18 22 27 12 23 8S17 10 17 19 15 35 12 33 14 22 30 21"
+          fill="none" stroke="white" stroke-width="3.3" stroke-linecap="round"/>
+      </svg>
+      Freehand <small>架构图解</small>
+    </a>
+    <nav aria-label="页面导航">
+      <a href="#flow"><span>运行</span>演示</a>
+      <a href="#modules"><span>模块</span>分工</a>
+      <a href="#memory"><span>两种</span>记忆</a>
+      <a href="https://github.com/microsoft/FreeHand">GitHub
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11"/></svg>
+      </a>
+    </nav>
+  </div>
+</header>
+<main class="wrap" id="app">
+  <section id="flow" aria-labelledby="heading">
+    <div class="intro">
+      <h1 id="heading"><span>Freehand<svg class="stroke" viewBox="0 0 220 20" aria-hidden="true">
+        <path d="M2 14Q94 -4 218 5L216 10Q98 4 4 19Z" fill="#4168fc"/>
+      </svg></span> 是怎么工作的？<svg class="rays" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="m6 22 3-16m8 21 16-16M24 37l17-2" stroke="#f49921" stroke-width="5" stroke-linecap="round"/>
+      </svg></h1>
+      <p>模型想办法，终端动手做。<span>Freehand 在中间传话、记结果。</span></p>
+    </div>
+    <div id="demo" class="demo" role="group" aria-label="修复登录问题的模拟演示">
+      <div class="scene">
+        <div class="tools">
+          <span class="status">模拟演示</span>
+          <button id="reset">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#again"/></svg>重置
+          </button>
+        </div>
+        <div class="roles">
+          <figure id="model">
+            <svg class="art" viewBox="0 0 200 165" aria-hidden="true">
+              <ellipse cx="100" cy="153" rx="41" ry="6" fill="#e5e8ee" stroke="none"/>
+              <g transform="rotate(-9 100 90)">
+                <path d="M100 14V4M60 27l-9-12M39 57l-14-3M48 94l-14 8M140 27l9-12M161 57l14-3M152 94l14 8"
+                  stroke-width="4.4"/>
+                <path d="M85 130q1 17 15 17t15-17" fill="#45577b"/>
+                <path d="M79 112h42v19q0 7-9 7H88q-9 0-9-7Z" fill="#c6d6e9"/>
+                <path d="M122 121l-44 5m43 3-39 5" stroke-width="3"/>
+                <path fill="#ffce3d" d="M78 116c-3-14-26-22-26-50a48 46 0 1 1 96 0c0 28-22 36-26 50Z"/>
+                <path fill="#ffab29" stroke="none" d="M80 114c-4-11-13-15-20-28q56 37 84-30c7 32-21 43-24 58Z"/>
+                <path d="M66 58q3-13 16-19m8-3 4-1" stroke="#fff8c7" stroke-width="7" fill="none"/>
+                <path d="M80 68v7m39-7v7" stroke-width="7.5"/>
+                <path d="M92 79q7 11 15 0" fill="none"/>
+                <path d="M71 81h7m43 0h7" stroke="#fc8650" stroke-width="6"/>
+              </g>
+            </svg>
+            <figcaption><strong class="role">AI 模型</strong>决定下一步</figcaption>
+          </figure>
+          <div class="paths" aria-hidden="true">
+            <div class="lane left" id="ask"><span>带上信息</span>
+              <svg viewBox="0 0 160 34"><use href="#arrow"/></svg>
+            </div>
+            <div class="lane" id="decide">
+              <svg viewBox="0 0 160 34"><use href="#arrow"/></svg><span>给出指令</span>
+            </div>
+          </div>
+          <figure id="agent">
+            <svg class="art" viewBox="0 0 200 165" aria-hidden="true">
+              <ellipse cx="100" cy="154" rx="62" ry="7" fill="#dfe6f5" stroke="none"/>
+              <path d="M73 137v11q0 5 6 5h9q6 0 6-5v-11m12 0v11q0 5 6 5h9q6 0 6-5v-11" fill="#3d60ce"/>
+              <path d="M66 106c-18-8-28 19-16 24 7 3 15-4 19-12m65-12c17-8 28 19 16 24-7 3-15-4-19-12"
+                fill="#668aff"/>
+              <path d="M68 94c-5 13-7 31-2 42q34 10 68 0c5-11 3-29-2-42Z" fill="#4b75fc"/>
+              <path d="M81 110h38v21H81Zm1 1 18 12 18-12" stroke-width="2.6" fill="#fffdf6"/>
+              <path d="M100 34V16" stroke-width="4"/>
+              <circle cx="100" cy="12" r="8" fill="#ffb434"/>
+              <rect x="28" y="54" width="144" height="33" rx="11" fill="#3159e7"/>
+              <path d="M40 58Q40 30 72 29h56q32 1 32 29v20q0 24-25 24H65Q40 102 40 78Z" fill="#5c85ff"/>
+              <path d="M49 52q5-15 24-15h22" stroke="#adcbff" fill="none" stroke-width="5"/>
+              <rect x="53" y="46" width="94" height="46" rx="21" fill="#1d2941"/>
+              <path d="M77 63v10m46-10v10" stroke="#abffec" stroke-width="8"/>
+              <path d="M93 72q7 9 14 0" fill="none" stroke="white" stroke-width="3.4"/>
+              <path d="M167 39q8-1 10-15 2 13 10 15-9 2-10 14-2-12-10-14Z" fill="#ffcf42" stroke-width="2.5"/>
+              <path d="M26 100v14m-7-7h14" stroke="#456dfe"/>
+            </svg>
+            <figcaption><strong class="role">Freehand</strong>传话和记录</figcaption>
+          </figure>
+          <div class="paths" aria-hidden="true">
+            <div class="lane" id="execute"><span>执行命令</span>
+              <svg viewBox="0 0 160 34"><use href="#arrow"/></svg>
+            </div>
+            <div class="lane left" id="result">
+              <svg viewBox="0 0 160 34"><use href="#arrow"/></svg><span>返回结果</span>
+            </div>
+          </div>
+          <figure id="terminal">
+            <svg class="art" viewBox="0 0 200 165" aria-hidden="true">
+              <ellipse cx="101" cy="153" rx="74" ry="6" fill="#e5e8ee" stroke="none"/>
+              <path d="M60 35h105q10 0 10 12v69q0 11-11 11H60Z" fill="#51c59f"/>
+              <path d="M163 61v27m6-27v27" stroke-width="2.7"/>
+              <rect x="29" y="30" width="128" height="97" rx="13" fill="#87e6bf"/>
+              <path d="M36 49q0-12 10-12h50" stroke="#cdffec" fill="none" stroke-width="4.5"/>
+              <rect x="42" y="43" width="102" height="65" rx="9" fill="#222e41"/>
+              <path d="m64 62 17 14-17 14m28-1h22" fill="none" stroke="#92ffd3" stroke-width="6.5"/>
+              <path d="M45 118h25"/><circle cx="135" cy="118" r="3.7" fill="#ffdc64" stroke-width="2.3"/>
+              <path d="M46 127h94l15 18q2 6-5 6H34q-6 0-4-6Z" fill="#6fcfaa"/>
+              <path d="M46 127h94l12 15H33Z" fill="#c9f8e8" stroke-width="2.6"/>
+              <path d="M52 134h7m7 0h7m7 0h25m7 0h7m7 0h7"/>
+              <path d="m149 19 4-11m7 15 12-10m-3 16 12-2" stroke-width="4"/>
+            </svg>
+            <figcaption><strong class="role">Bash 终端</strong>在电脑上动手</figcaption>
+          </figure>
+        </div>
+      </div>
+      <div class="track" aria-hidden="true"></div>
+      <div class="bar">
+        <ol class="steps" aria-live="polite" aria-atomic="true">
+          <li>
+            <div class="speech"><div class="bubble"><b>你</b>邮箱前后有空格就登不上，能修吗？</div></div>
+            <h3>从一句话开始</h3>
+            <p>告诉 Freehand 你遇到了什么，不用指定该改哪行代码。它会把你的问题记进当前会话。</p>
+          </li>
+          <li data-via="ask">
+            <div class="speech"><div class="bubble"><b>Freehand</b>这是用户的问题和项目说明。</div></div>
+            <h3>带上背景，问模型</h3>
+            <p>Freehand 把问题和相关背景一起发给模型。模型这次能看到的信息，合起来就叫“上下文”。</p>
+          </li>
+          <li data-actor="model" data-via="decide">
+            <div class="speech"><div class="bubble"><b>模型</b>先看登录代码，再跑一次测试。</div></div>
+            <h3>模型决定先查哪里</h3>
+            <p>模型还没看过登录代码。它先选好要运行的命令，交给 Freehand。这就叫一次“工具调用”。</p>
+          </li>
+          <li data-via="execute">
+            <div class="speech">
+              <div class="bubble"><b>Freehand</b><code>cat login.py &amp;&amp; pytest -q</code></div>
+            </div>
+            <h3>把命令交给 Bash</h3>
+            <p>Bash 负责执行命令。这里用 cat 读取登录代码，再用 pytest 跑测试。整个演示只做模拟。</p>
+          </li>
+          <li data-actor="terminal" data-via="result">
+            <div class="speech"><div class="bubble"><b>Bash</b>测试结果：2 项通过，1 项失败。</div></div>
+            <h3>失败也是一条线索</h3>
+            <p>失败的是“邮箱带空格”这项。Freehand 把代码、测试输出和退出状态记进上下文，供模型下一轮查看。</p>
+          </li>
+          <li data-actor="model" data-via="ask decide execute result">
+            <div class="speech"><div class="bubble"><b>模型</b>先去掉邮箱两端的空格，再测试。</div></div>
+            <h3>根据结果，再跑一轮</h3>
+            <p>模型发现程序直接比较了原始输入，于是让 Bash 修改代码、重新测试。现在 3 项都通过了。</p>
+          </li>
+          <li data-actor="model" data-via="decide">
+            <div class="speech"><div class="bubble"><b>模型</b>已修好登录问题，3 项测试全部通过。</div></div>
+            <h3>不再需要工具，就回复你</h3>
+            <p>模型看到新结果后直接给出答复。这样反复“想办法、动手、看结果”，就是 Freehand 的智能体循环。</p>
+          </li>
+        </ol>
+        <div class="controls">
+          <button id="prev" aria-label="上一步" title="上一步">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" style="transform:rotate(180deg)">
+              <use href="#chevron"/>
+            </svg>
+          </button>
+          <button id="play">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#start"/></svg>
+            <span>播放演示</span>
+          </button>
+          <button id="next" aria-label="下一步" title="下一步">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#chevron"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="modules" class="chapter" aria-labelledby="layers-heading">
+    <div class="row">
+      <h2 id="layers-heading">项目里，谁负责什么？</h2>
+      <p class="hint">展开查看分工与源码</p>
+    </div>
+    <div class="layers">
+      <details>
+        <summary>
+          <svg class="icon" style="background:#ffe18a" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2" y="3" width="20" height="15" rx="3"/><path d="m6 8 3 3-3 3m6 0h4m-4 4v3m-5 0h10"/>
+          </svg>
+          <strong>交互界面</strong><span>从终端、网页或桌面端接收你的问题。</span>
+        </summary>
+        <div class="more">
+          <p>三个入口，共用一个内核。终端直接调用智能体；网页通过本地服务发送消息，实时接收回答和命令输出。桌面应用用 Electron 打开同一个网页，关掉窗口也不必打断后台任务。</p>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/ui.py">ui.py</a>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/server.py">server.py</a>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/control.py">control.py</a>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/desktop/main.js">desktop/main.js</a>
+        </div>
+      </details>
+      <details>
+        <summary>
+          <svg class="icon" style="background:#c7d6ff" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5" stroke-linejoin="round"/>
+          </svg>
+          <strong>会话管理</strong><span>记住当前项目和上次的对话。</span>
+        </summary>
+        <div class="more">
+          <p>每次新对话都有自己的本地目录，里面放着配置、提示词和工作记录。在你信任的项目中，第一条消息还会带上项目说明。换个界面继续聊时，Freehand 可以读取同一份会话。</p>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/session.py">session.py</a>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/prompt.md">prompt.md</a>
+        </div>
+      </details>
+      <details>
+        <summary>
+          <svg class="icon" style="background:#a9eed3" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6m6 5a9 9 0 0 1-16 4l-2-3m0 6v-6h6" stroke-linejoin="round"/>
+          </svg>
+          <strong>智能体内核</strong><span>反复问模型、执行命令、送回结果。</span>
+        </summary>
+        <div class="more">
+          <p><code>Agent.run_turn()</code> 负责循环，但不预设修复步骤。模型可以先看代码，也可以先跑测试。它只有一个直接工具 Bash，连外部的 MCP 工具也是通过命令行按需调用的。</p>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/agent.py">runtime/agent.py</a>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/mcp.py">mcp.py</a>
+        </div>
+      </details>
+      <details>
+        <summary>
+          <svg class="icon" style="background:#ffccaf" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0Zm7 10v4" stroke-linejoin="round"/>
+          </svg>
+          <strong>模型适配器</strong><span>像翻译一样，对接不同厂商的模型。</span>
+        </summary>
+        <div class="more">
+          <p>不同模型服务接收消息、返回命令的格式并不一样。适配器负责按各自的格式发送请求，再把回答、工具调用和用量交给内核。这样，换模型时就不用重写整个循环。</p>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/providers.py">
+            runtime/providers.py</a>
+          <a href="https://github.com/microsoft/FreeHand/blob/main/src/freehand/runtime/auth.py">runtime/auth.py</a>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <section id="memory" class="chapter" aria-labelledby="memory-heading">
+    <h2 id="memory-heading">模型忘了，你还能翻到吗？</h2>
+    <p>能。Freehand 把上下文和历史分开保存。模型可以用 Bash 把长篇输出改写成一条便签，下次请求只带上精简后的内容。试试看：</p>
+    <div class="notebooks">
+      <article>
+        <h3>模型的工作便签</h3>
+        <code>transcript.json</code>
+        <div class="lines" aria-live="polite">
+          <div id="original">
+            <p>邮箱前后有空格，登录失败。</p>
+            <p>原代码直接比较输入的邮箱。</p>
+            <p>去掉首尾空格，3 项测试通过。</p>
+          </div>
+          <p id="brief" hidden>已修复邮箱空格问题，测试通过。</p>
+        </div>
+        <button id="shorten" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 4v5h5m-5 0 6-6M19 20v-5h-5m5 0-6 6M4 14v6h6m10-10V4h-6" stroke-linejoin="round"/>
+          </svg>
+          <span>试试精简上下文</span>
+        </button>
+      </article>
+      <article>
+        <h3>你能回看的历史</h3>
+        <code>log/journal.jsonl</code>
+        <div class="lines" id="history">
+          <p>你描述了登录失败的情况。</p>
+          <p>终端运行测试，1 项失败。</p>
+          <p>修改代码，再次测试，全部通过。</p>
+        </div>
+        <p>模型整理便签时，这份记录不受影响。</p>
+      </article>
+    </div>
+    <p>那代码改错了怎么办？交互模式下，Freehand 还会单独保存文件快照。用 <code>/undo</code> 能撤销快照覆盖范围内的改动。</p>
+  </section>
+  <aside>
+    <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="10"/><path d="M12 11v6m0-10v.5"/>
+    </svg>
+    <p>这个演示不会调用模型、读取项目或运行命令。真正的 Freehand 会用你的账户权限执行命令，没有内置沙箱。处理不信任的代码时，请使用容器或虚拟机。</p>
+  </aside>
+</main>
+<footer class="wrap">
+  <div class="row">
+    <p>Freehand · 架构图解</p>
+    <a href="#top">回到顶部 ↑</a>
+  </div>
+</footer>
+<script>
+  const find = id => document.getElementById(id);
+  const demo = find('demo');
+  const steps = [...demo.querySelectorAll('li')];
+  const last = steps.length - 1;
+  const number = n => String(n).padStart(2, '0');
+  const marks = steps.map((step, i) => {
+    const count = document.createElement('span');
+    count.className = 'count';
+    count.textContent = `${number(i + 1)} / ${number(steps.length)}`;
+    step.querySelector('h3').prepend(count);
+    return demo.querySelector('.track').appendChild(document.createElement('i'));
+  });
+  let current = 0;
+  let timer;
+
+  function playback(running) {
+    clearInterval(timer);
+    demo.classList.toggle('playing', running);
+    timer = running ? setInterval(() => show(current + 1), 5200) : null;
+    const again = current === last;
+    const label = running ? '暂停' : again ? '重新播放' : current ? '继续播放' : '播放演示';
+    find('play').querySelector('span').textContent = label;
+    find('play').querySelector('use').setAttribute('href', running ? '#pause' : again ? '#again' : '#start');
+  }
+
+  function show(index) {
+    current = index;
+    steps.forEach((step, i) => {
+      step.hidden = i !== index;
+      marks[i].classList.toggle('filled', i <= index);
+    });
+    const route = (steps[index].dataset.via || '').split(' ');
+    demo.querySelectorAll('.lane').forEach(lane => lane.classList.toggle('active', route.includes(lane.id)));
+    const actor = steps[index].dataset.actor || 'agent';
+    demo.querySelectorAll('figure').forEach(figure => figure.classList.toggle('speaking', actor === figure.id));
+    find('prev').disabled = index === 0;
+    find('next').disabled = index === last;
+    if (index === last) playback(false);
+  }
+
+  function goTo(index) {
+    show(Math.max(0, Math.min(index, last)));
+    if (current !== last) playback(false);
+  }
+
+  find('play').onclick = () => {
+    if (current === last) show(0);
+    playback(!timer);
+  };
+  find('prev').onclick = () => goTo(current - 1);
+  find('next').onclick = () => goTo(current + 1);
+  find('reset').onclick = () => goTo(0);
+  demo.addEventListener('keydown', event => {
+    if (event.key === 'ArrowRight') goTo(current + 1);
+    if (event.key === 'ArrowLeft') goTo(current - 1);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) playback(false);
+  });
+  demo.classList.add('ready');
+  show(0);
+
+  const shorten = find('shorten');
+  shorten.hidden = false;
+  shorten.onclick = () => {
+    const compact = find('brief').hidden;
+    find('original').hidden = compact;
+    find('brief').hidden = !compact;
+    shorten.querySelector('span').textContent = compact ? '还原便签' : '试试精简上下文';
+  };
+</script>
+</body>
+</html>
