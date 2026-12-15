@@ -1,6 +1,6 @@
 use crate::bridge::{Action, Bridge, Update};
 use crate::cards::{Cards, Key as BlockKey};
-use crate::chat::{Conversation, Message, rows, text};
+use crate::chat::{Conversation, Message, UserMessage, rows, text};
 use crate::diagram::{self, Part};
 use crate::drawings::Drawings;
 use crate::workbench::Workbench;
@@ -813,27 +813,13 @@ impl App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         centered(ui, 820., |ui| {
-                            ui.spacing_mut().item_spacing.y = 12.;
+                            ui.spacing_mut().item_spacing.y = 8.;
                             let session = text(&self.chat.state["id"]);
                             let mut ordinal = 0;
                             for (i, item) in self.chat.messages.iter().enumerate() {
                                 ui.push_id(i, |ui| match item {
                                     Message::User(body) => {
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            Frame::new()
-                                                .fill(ui.visuals().widgets.inactive.weak_bg_fill)
-                                                .inner_margin(egui::Margin::symmetric(18, 13))
-                                                .corner_radius(egui::CornerRadius {
-                                                    nw: 19,
-                                                    ne: 19,
-                                                    sw: 19,
-                                                    se: 5,
-                                                })
-                                                .show(ui, |ui| {
-                                                    ui.set_max_width(ui.available_width() * 0.82);
-                                                    ui.label(clean_prompt(body));
-                                                });
-                                        });
+                                        user_bubble(ui, body);
                                     }
                                     Message::Assistant(raw, parts) => {
                                         ui.horizontal(|ui| {
@@ -898,7 +884,7 @@ impl App {
                                         ui.weak(message);
                                     }
                                 });
-                                ui.add_space(10.);
+                                ui.add_space(6.);
                             }
                         });
                     });
@@ -988,6 +974,53 @@ fn clean_prompt(text: &str) -> &str {
         .unwrap_or(prompt)
 }
 
+fn user_bubble(ui: &mut Ui, message: &UserMessage) -> egui::Response {
+    let width = ui.available_width() * 0.82;
+    let palette = ripple::palette(ui);
+    // Right-align the frame, not its line layout: a horizontal row extends unbroken JSON past the column.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+        ui.set_max_width(width);
+        Frame::new()
+            .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+            .inner_margin(egui::Margin::symmetric(16, 11))
+            .corner_radius(egui::CornerRadius {
+                nw: 19,
+                ne: 19,
+                sw: 19,
+                se: 5,
+            })
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 7.;
+                let body = clean_prompt(&message.text);
+                if message.annotations.is_empty() {
+                    ui.add(egui::Label::new(body).halign(egui::Align::Min).wrap());
+                    return;
+                }
+                ui.vertical(|ui| {
+                    for (i, part) in message.annotations.iter().enumerate() {
+                        Frame::new()
+                            .inner_margin(10)
+                            .fill(palette.surface)
+                            .corner_radius(8)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.label(RichText::new(format!("引用 {}", i + 1)).color(palette.accent).small());
+                                ui.add(egui::Label::new(RichText::new(&part.text).color(palette.muted)).wrap());
+                            });
+                        if let Some(comment) = &part.annotation {
+                            ui.add(egui::Label::new(comment).wrap());
+                        }
+                    }
+                    if !body.is_empty() {
+                        ui.add(egui::Label::new(body).wrap());
+                    }
+                });
+            })
+            .response
+    })
+    .inner
+}
+
 fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
     let title = text(&row["title"]);
     let prefix = if row["busy"] == true {
@@ -999,9 +1032,12 @@ fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
     };
     let title = if title.is_empty() { "新会话" } else { title };
     ui.push_id(text(&row["id"]), |ui| {
-        let button = Button::selectable(row["id"] == state["id"], format!("{prefix}{title}"))
-            .min_size(vec2(ui.available_width(), 30.))
-            .truncate();
+        let button = Button::selectable(
+            row["id"] == state["id"],
+            (format!("{prefix}{title}"), egui::Atom::grow()),
+        )
+        .min_size(vec2(ui.available_width(), 30.))
+        .truncate();
         ui.add(button).on_hover_text(title).clicked()
     })
     .inner
@@ -1061,6 +1097,70 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_rows_stay_in_their_column_and_do_not_move_the_following_reply() {
+        for width in [290., 480., 820.] {
+            let ctx = Context::default();
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        centered(ui, width, |ui| {
+                            let left = ui.max_rect().left();
+                            let right = ui.max_rect().right();
+                            let selections = json!([
+                                {"text": "quoted text ".repeat(40), "annotation": "批注一"},
+                                {"text": "二".repeat(95), "annotation": "X".repeat(200)}
+                            ]);
+                            let annotated = format!(
+                                "# Response annotations:\n<response-annotations>{selections}</response-annotations>\n\
+                                 ## My request:\n"
+                            );
+                            for body in ["OK".into(), "长中文消息".repeat(64), "x".repeat(1200), annotated] {
+                                let row = user_bubble(ui, &body.as_str().into()).rect;
+                                assert!(row.width() <= width * 0.82 + 1., "{row:?} exceeds {width}");
+                                assert!((row.right() - right).abs() < 1.);
+                                assert!(body != "OK" || (row.height() < 65. && row.width() < 100.));
+                                let next = ui.label("next reply").rect;
+                                assert!((next.left() - left).abs() < 1.);
+                                assert!((0.0..=18.0).contains(&(next.top() - row.bottom())));
+                                assert!(ui.max_rect().width() <= width + 1.);
+                            }
+                        });
+                    });
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn session_titles_start_at_the_same_inset_and_truncate() {
+        let ctx = Context::default();
+        let viewport = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(222., 160.))),
+            ..Default::default()
+        };
+        let output = ctx.run(viewport, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for title in ["short".to_string(), "long ".repeat(30)] {
+                    ui.horizontal(|ui| {
+                        session_row(ui, &json!({"title":title,"id":title}), &Value::Null);
+                    });
+                }
+            });
+        });
+        let labels = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels.len(), 2);
+        assert!(labels[1].galley.size().x <= 206. && labels[1].galley.elided);
+        assert!((labels[0].pos.x - labels[1].pos.x).abs() < 1.);
+    }
 
     #[test]
     fn login_only_offers_the_core_authorization_page() {

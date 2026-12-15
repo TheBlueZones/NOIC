@@ -84,7 +84,7 @@ def main():
                     assert file.stat().st_size > 12000
                     (build / f"native-{profile}-{name}.png").write_bytes(file.read_bytes())
                 subprocess.run([exe], env={**env, "NOIC_CARD_TEST": "1"}, cwd=root, check=True, timeout=40)
-                for name in ("reply", "split", "canvas", "renamed", "code", "replay", "account"):
+                for name in ("reply", "split", "canvas", "renamed", "code", "replay", "account", "annotations"):
                     file = home / f"{name}.png"
                     assert file.stat().st_size > 12000
                     (build / f"native-{profile}-{name}.png").write_bytes(file.read_bytes())

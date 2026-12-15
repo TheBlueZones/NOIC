@@ -52,12 +52,48 @@ impl App {
         if step <= 6 {
             self.cards.probe_card(step, &self.drawings, self.dark);
         }
-        let name = ["", "reply", "split", "canvas", "renamed", "code", "replay", "account"][step as usize];
+        let name = [
+            "",
+            "reply",
+            "split",
+            "canvas",
+            "renamed",
+            "code",
+            "replay",
+            "account",
+            "annotations",
+        ][step as usize];
         crate::drawings::save_png(&image, &std::path::Path::new(folder).join(format!("{name}.png"))).unwrap();
         if step == 6 {
             self.open_preferences();
         }
         if step == 7 {
+            self.show_settings = false;
+            self.title = "阅读与批注".into();
+            let notes = json!([
+                {"id":"one","text":"每个章节都完成了初稿，最后仍然需要统一核实所有引用。",
+                 "annotation":"引用核对能否交给工具？"},
+                {"id":"two","text":"审阅人需要核查论点是否成立。", "annotation":"哪些判断应该保留给人？"}
+            ]);
+            let question = format!(
+                "# Response annotations:\nEach item contains text selected from an earlier Codex response.\n\
+                 <response-annotations>\n{notes}\n</response-annotations>\n\n## My request:\n请分开说明。"
+            );
+            self.chat.restore(&json!({
+                "state":{"id":"annotations","model":"GPT-5","reasoning_effort":"高"},
+                "history":[
+                    {"type":"user","text":"阅读这份草稿时，先检查什么？"},
+                    {"type":"assistant","text":"先核实引用，再看论点是否被证据支持。"},
+                    {"type":"user","text":question},
+                    {"type":"assistant","text":concat!(
+                        ":codex-annotation{index=\"1\" id=\"one\"} 工具可以定位原文并标出差异。\n\n",
+                        ":codex-annotation{index=\"2\" id=\"two\"} 作者需要判断引用是否适用于当前语境。")},
+                    {"type":"user","text":format!("检查下面这个较长的标识符：{}", "review-queue-".repeat(13))},
+                    {"type":"assistant","text":"长标识符会在消息内换行，后面的回复仍从左侧起排。"}
+                ]
+            }));
+        }
+        if step == 8 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }

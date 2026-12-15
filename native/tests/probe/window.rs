@@ -66,7 +66,7 @@ impl App {
                 .chat
                 .messages
                 .iter()
-                .any(|m| matches!(m, Message::User(s) if s == "from terminal"));
+                .any(|m| matches!(m, Message::User(s) if s.text == "from terminal"));
             let replies = self
                 .chat
                 .messages

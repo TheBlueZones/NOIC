@@ -10,10 +10,95 @@ pub struct Conversation {
 }
 
 pub enum Message {
-    User(String),
+    User(UserMessage),
     Assistant(String, Vec<Part>),
     Tool { title: String, output: String },
     Note(String),
+}
+
+#[derive(serde::Deserialize)]
+pub struct Annotation {
+    id: Option<String>,
+    pub text: String,
+    pub annotation: Option<String>,
+}
+
+pub struct UserMessage {
+    pub text: String,
+    pub annotations: Vec<Annotation>,
+}
+
+impl From<&str> for UserMessage {
+    fn from(body: &str) -> Self {
+        Self::imported(body).unwrap_or_else(|| Self {
+            text: body.into(),
+            annotations: vec![],
+        })
+    }
+}
+
+impl UserMessage {
+    // This is a display projection of imported Codex messages, not a transformation of the journal.
+    fn imported(body: &str) -> Option<Self> {
+        let body = body.trim_start().strip_prefix("# Response annotations:")?;
+        let (instructions, data) = body.split_once("<response-annotations>")?;
+        if !instructions.trim().is_empty()
+            && !instructions
+                .trim()
+                .starts_with("Each item contains text selected from an earlier Codex response")
+        {
+            return None;
+        }
+        let (data, request) = data.split_once("</response-annotations>")?;
+        let annotations = serde_json::from_str::<Vec<Annotation>>(data).ok()?;
+        if annotations.is_empty() || annotations.iter().any(|a| a.text.trim().is_empty()) {
+            return None;
+        }
+        let request = request.trim_start();
+        let text = request
+            .strip_prefix("## My request:")
+            .unwrap_or(request)
+            .trim_start()
+            .to_owned();
+        Some(Self { text, annotations })
+    }
+}
+
+fn finish_reply(previous: &[Message], body: &mut String) -> Vec<Part> {
+    if body.contains(":codex-annotation{")
+        && let Some(Message::User(user)) = previous.iter().rev().find(|m| matches!(m, Message::User(_)))
+        && !user.annotations.is_empty()
+    {
+        // Resolve only references to the preceding question, leaving literal code samples intact.
+        for (index, selection) in user.annotations.iter().enumerate() {
+            let n = index + 1;
+            let id = selection
+                .id
+                .as_ref()
+                .map(|id| format!(" id=\"{id}\""))
+                .unwrap_or_default();
+            let marker = format!(":codex-annotation{{index=\"{n}\"{id}}}");
+            let mut code = false;
+            let ranges = pulldown_cmark::Parser::new(body)
+                .into_offset_iter()
+                .filter_map(|(event, range)| {
+                    use pulldown_cmark::{Event, Tag, TagEnd};
+                    match event {
+                        Event::Start(Tag::CodeBlock(_)) => code = true,
+                        Event::End(TagEnd::CodeBlock) => code = false,
+                        Event::Text(_) if !code && body[range.clone()].contains(&marker) => return Some(range),
+                        _ => {}
+                    }
+                    None
+                })
+                .collect::<Vec<_>>();
+            for range in ranges.into_iter().rev() {
+                let text = body[range.clone()].replace(&marker, &format!("**批注 {n}** · "));
+                body.replace_range(range, &text);
+            }
+        }
+    }
+    diagram::split(body)
 }
 
 impl Conversation {
@@ -38,8 +123,8 @@ impl Conversation {
                 "block_end" | "turn_end" | "tool_start" | "idle" | "model_call" | "user"
             )
         {
-            if let Some(Message::Assistant(body, parts)) = self.messages.last_mut() {
-                *parts = diagram::split(body);
+            if let Some((Message::Assistant(body, parts), previous)) = self.messages.split_last_mut() {
+                *parts = finish_reply(previous, body);
             }
             self.streaming = false;
         }
@@ -50,9 +135,11 @@ impl Conversation {
         match kind {
             "external" => self.restore(event),
             "user" => self.messages.push(Message::User(body.into())),
-            "assistant" => self
-                .messages
-                .push(Message::Assistant(body.into(), diagram::split(body))),
+            "assistant" => {
+                let mut body = body.to_owned();
+                let parts = finish_reply(&self.messages, &mut body);
+                self.messages.push(Message::Assistant(body, parts));
+            }
             "model_call" => {
                 self.state["busy"] = json!(true);
                 self.activity = "正在思考".into()
@@ -116,6 +203,77 @@ pub fn rows(v: &Value) -> &[Value] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_annotations_are_paired_and_assistant_references_are_readable() {
+        let selections = json!([
+            {"id":"sel-one","text":"First line\ncontinued","annotation":"First comment",
+             "source":{"messageId":"internal","startOffset":3}},
+            {"text":"Second selection"}
+        ]);
+        let body = format!(
+            "# Response annotations:\nEach item contains text selected from an earlier Codex response.\n\
+                            <response-annotations>\n{selections}\n</response-annotations>\n\n## My request:\nnext step"
+        );
+        let reply =
+            ":codex-annotation{index=\"1\" id=\"sel-one\"} First reply\n\n:codex-annotation{index=\"2\"} More";
+        let mut chat = Conversation::default();
+        chat.restore(&json!({"history":[{"type":"user","text":body},{"type":"assistant","text":reply}]}));
+        let Message::User(msg) = &chat.messages[0] else {
+            panic!()
+        };
+        assert_eq!(msg.text, "next step");
+        assert_eq!(msg.annotations.len(), 2);
+        assert_eq!(msg.annotations[0].text, "First line\ncontinued");
+        assert_eq!(msg.annotations[0].annotation.as_deref(), Some("First comment"));
+        assert!(msg.annotations[1].annotation.is_none());
+        let Message::Assistant(answer, _) = &chat.messages[1] else {
+            panic!()
+        };
+        assert!(!answer.contains("codex-annotation") && answer.contains("批注 1") && answer.contains("批注 2"));
+        assert!(answer.contains("First reply") && answer.contains("More"));
+        chat.apply(&json!({"type":"user","text":body}));
+        chat.apply(&json!({"type":"text","delta":reply}));
+        chat.apply(&json!({"type":"block_end"}));
+        assert!(matches!(&chat.messages[3],Message::Assistant(a,_) if !a.contains("codex-annotation")));
+    }
+
+    #[test]
+    fn annotation_code_examples_and_references_to_other_messages_are_literal() {
+        let mut chat = Conversation::default();
+        let question = "# Response annotations:\n<response-annotations>\n\
+                        [{\"id\":\"first\",\"text\":\"quote\",\"annotation\":\"question\"}]\n\
+                        </response-annotations>\n\n## My request:\n";
+        let marker = r#":codex-annotation{index="1" id="first"}"#;
+        let other = r#":codex-annotation{index="1" id="other"}"#;
+        let reply = format!("{marker} Reply\n\n`{marker}`\n\n```text\n{marker}\n```\n\n{other}");
+        chat.apply(&json!({"type":"user","text":question}));
+        chat.apply(&json!({"type":"assistant","text":reply}));
+        assert!(matches!(&chat.messages[0], Message::User(u) if u.text.is_empty() && u.annotations.len() == 1));
+        let Message::Assistant(answer, _) = &chat.messages[1] else {
+            panic!()
+        };
+        assert_eq!(answer.matches(marker).count(), 2);
+        assert!(answer.starts_with("**批注 1**") && answer.contains(other));
+    }
+
+    #[test]
+    fn unrelated_text_and_incomplete_envelopes_display_verbatim() {
+        let mut chat = Conversation::default();
+        for body in [
+            r#"[{"text":"example","annotation":"example"}]"#,
+            "# Response annotations:\n<response-annotations>bad data</response-annotations>",
+            "example: <response-annotations>[]</response-annotations>",
+        ] {
+            chat.apply(&json!({"type":"user","text":body}));
+            assert!(
+                matches!(chat.messages.last(),Some(Message::User(s)) if s.text==body && s.annotations.is_empty())
+            );
+        }
+        let reply = ":codex-annotation{index=\"1\"} example";
+        chat.apply(&json!({"type":"assistant","text":reply}));
+        assert!(matches!(chat.messages.last(),Some(Message::Assistant(a,_)) if a==reply));
+    }
+
     #[test]
     fn live_and_replayed_drawings_match() {
         let mut chat = Conversation::default();
