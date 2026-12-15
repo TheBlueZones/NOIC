@@ -62,6 +62,7 @@ impl App {
             "replay",
             "account",
             "annotations",
+            "compose",
         ][step as usize];
         crate::drawings::save_png(&image, &std::path::Path::new(folder).join(format!("{name}.png"))).unwrap();
         if step == 6 {
@@ -94,9 +95,119 @@ impl App {
             }));
         }
         if step == 8 {
+            assert!(self.cards.leave());
+            self.chat = Conversation::default();
+            self.home = json!({"ready":false, "model":"test-model"});
+            self.title.clear();
+            self.group.clear();
+            self.draft.text = "你好".into();
+        }
+        if step == 9 {
+            let labels = ctx.graphics(|layers| {
+                layers
+                    .get(egui::LayerId::background())
+                    .unwrap()
+                    .all_entries()
+                    .filter_map(|entry| {
+                        if let egui::Shape::Text(t) = &entry.shape {
+                            Some(t.galley.text().to_string())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            });
+            assert!(labels.iter().any(|text| text == "你好"), "draft should be visible");
+            for removed in [
+                "连接模型",
+                "登录后即可发送",
+                "＋",
+                "test-model",
+                "画一张流程图",
+                "解释一段代码",
+                "检查代码变更",
+            ] {
+                assert!(
+                    !labels.iter().any(|text| text.contains(removed)),
+                    "unexpected control: {removed}"
+                );
+            }
+            self.check_signed_out_composer();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
         self.probe.step += 1;
+    }
+
+    // Dispatch input only to this isolated surface, never to another window on the desktop.
+    fn check_signed_out_composer(&mut self) {
+        use egui::{Event, Id, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        style(&ctx, self.dark);
+        let input = Id::new("input-message");
+        let frame = |app: &mut Self, events| {
+            let mut bounds = egui::Rect::NOTHING;
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(340., 440.))),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        centered(ui, 300., |ui| {
+                            app.composer(ui);
+                            bounds = ui.min_rect();
+                        });
+                    });
+                },
+            );
+            assert!(bounds.width() <= 301., "{bounds:?}");
+            bounds
+        };
+        self.draft.text.clear();
+        let compact = frame(self, vec![]);
+        assert!(compact.height() <= 60., "{compact:?}");
+        let pos = compact.right_center() - vec2(27., 0.);
+        let click = |app: &mut Self| {
+            for pressed in [true, false] {
+                frame(
+                    app,
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        click(self);
+        assert!(!self.show_settings && !self.sending);
+        self.draft.text = "你好".into();
+        frame(self, vec![]);
+        click(self);
+        assert!(self.show_settings && !self.sending);
+        assert_eq!(self.draft.text, "你好");
+        self.show_settings = false;
+        self.draft.text = "a long prompt\n".repeat(30);
+        let tall = frame(self, vec![]);
+        assert!(tall.height() > compact.height() && tall.height() <= 180., "{tall:?}");
+        ctx.memory_mut(|m| m.request_focus(input));
+        frame(
+            self,
+            vec![Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            }],
+        );
+        assert!(self.show_settings && !self.sending);
+        assert_eq!(self.draft.text, "a long prompt\n".repeat(30));
     }
 }
