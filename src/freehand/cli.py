@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from freehand import __version__
+from freehand import DISPLAY_NAME, __version__
 from freehand.runtime import agent as runtime
 from freehand.runtime import auth, providers
 
@@ -468,7 +468,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                    and bool(acct and acct.get("refresh_token")) and not overrides.get("api_key_env"))
     if use_chatgpt:
         assert acct is not None
-        print(f"Freehand {__version__} check: Sign in with ChatGPT as {acct.get('email') or acct['subject']}")
+        print(f"{DISPLAY_NAME} {__version__} check: Sign in with ChatGPT as {acct.get('email') or acct['subject']}")
         print(f"  {plan_line()}")
         print("  This sends a few small requests on your ChatGPT plan.")
         try:
@@ -491,7 +491,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         base = str(cfg.get("api_base") or "")
         env = str(cfg.get("api_key_env") or "")
         key = providers.api_key(env)
-        print(f"Freehand {__version__} check: {prov_name} at {base}")
+        print(f"{DISPLAY_NAME} {__version__} check: {prov_name} at {base}")
         slugs = []
         try:
             if prov_name == providers.COPILOT:
@@ -559,8 +559,8 @@ def ask_trust(cwd: Path) -> bool | None:
     rows = [("Yes, I trust this folder", "its AGENTS.md and project skills are loaded"),
             ("No", "its AGENTS.md and project skills are left out")]
     pick = tui.select("Do you trust the files in this folder?", rows, style=style.pt_style(palette), filterable=False,
-                      subtitle=f"{session.project_key(cwd)}\n Either way, commands run with your permissions: Freehand "
-                               "has no sandbox. Use a container for code you do not trust.")
+                      subtitle=f"{session.project_key(cwd)}\n Either way, commands run with your permissions: "
+                               f"{DISPLAY_NAME} has no sandbox. Use a container for code you do not trust.")
     if pick is None:
         return None
     session.set_trust(cwd, pick == 0)
@@ -766,7 +766,8 @@ def cmd_trace(args: argparse.Namespace) -> int:
         return 1
     r = calltrace.Reader(calltrace.trace_dir(d))
     if not r.requests:
-        print(f"{d.name} has no call trace: sessions record one from this version of Freehand on.", file=sys.stderr)
+        print(f"{d.name} has no call trace: sessions record one from this version of {DISPLAY_NAME} on.",
+              file=sys.stderr)
         return 1
     if args.request is not None:
         if args.request not in r.requests:
@@ -952,7 +953,7 @@ def cmd_web(args: argparse.Namespace) -> int:
     if args.json:                                    # one line for the program that started us
         print(json.dumps({"url": url, "version": __version__}), flush=True)
     else:
-        print(f"Freehand {__version__} is at {url}\n"
+        print(f"{DISPLAY_NAME} {__version__} is at {url}\n"
               "It answers this machine only, and only someone with this address. Ctrl-C stops it.", flush=True)
         if not args.no_open:
             import webbrowser
@@ -1023,7 +1024,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         mark = "✓" if passed is True else "!" if passed is None else "✗"
         print(f"  {mark} {label:<16} {detail}")
 
-    print(f"Freehand {__version__} doctor ({sys.platform}, Python {sys.version.split()[0]})")
+    print(f"{DISPLAY_NAME} {__version__} doctor ({sys.platform}, Python {sys.version.split()[0]})")
     # 1. Git (needed for /undo snapshots and @file indexing)
     git_bin = shutil.which("git")
     if git_bin:
@@ -1157,7 +1158,8 @@ def cmd_gc(args: argparse.Namespace) -> int:
 def cmd_stats(args: argparse.Namespace) -> int:
     from freehand import stats
     by = stats.collect(args.days)
-    print(f"Token use in the last {args.days:g} days (Freehand sessions; Codex and Claude Code from their local logs)")
+    print(f"Token use in the last {args.days:g} days ({DISPLAY_NAME} sessions; "
+          "Codex and Claude Code from their local logs)")
     for line in stats.report(by, args.by_model):
         print(line)
     if not by:
@@ -1181,13 +1183,14 @@ def cmd_update(args: argparse.Namespace) -> int:
     import freehand
     cmd = update_command(Path(sys.prefix), Path(freehand.__file__))
     if cmd is None:
-        print(f"Freehand {__version__} runs from a source checkout at {Path(freehand.__file__).resolve().parents[2]}; "
-              "update it with git pull.")
+        root = Path(freehand.__file__).resolve().parents[2]
+        print(f"{DISPLAY_NAME} {__version__} runs from a source checkout at {root}; update it with git pull.")
         return 0
     if not shutil.which(cmd[0]) and not Path(cmd[0]).is_absolute():
-        print(f"Freehand was installed with {cmd[0]}, which is not on PATH. Run: {' '.join(cmd)}", file=sys.stderr)
+        print(f"{DISPLAY_NAME} was installed with {cmd[0]}, which is not on PATH. Run: {' '.join(cmd)}",
+              file=sys.stderr)
         return 1
-    print(f"Freehand {__version__}: {' '.join(cmd)}")
+    print(f"{DISPLAY_NAME} {__version__}: {' '.join(cmd)}")
     return subprocess.call(cmd)
 
 
@@ -1195,17 +1198,18 @@ def main(argv: list[str] | None = None) -> int:
     raw = sys.argv[1:] if argv is None else list(argv)
     if sys.platform == "win32" and not any(a in ("-h", "--help", "--version") for a in raw):
         print(
-            "Freehand does not run natively on Windows yet (it requires POSIX bash).\n"
-            "Run Freehand inside WSL2 instead:\n"
+            f"{DISPLAY_NAME} does not run natively on Windows yet (it requires POSIX bash).\n"
+            f"Run {DISPLAY_NAME} inside WSL2 instead:\n"
             "  1. PowerShell: wsl --install\n"
             "  2. Inside WSL2: "
             "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh",
             file=sys.stderr,
         )
         return 2
-    parser = argparse.ArgumentParser(prog="freehand", description="An agent harness that leaves the decisions to the model. "
-                                     "Run without a command for an interactive session in the current directory.")
-    parser.add_argument("--version", action="version", version=f"freehand {__version__}")
+    parser = argparse.ArgumentParser(
+        prog="freehand", description=f"{DISPLAY_NAME}: an agent harness that leaves the decisions to the model. "
+        "Run without a command for an interactive session in the current directory.")
+    parser.add_argument("--version", action="version", version=f"{DISPLAY_NAME} {__version__}")
     parser.add_argument("-p", "--print", dest="task", metavar="TASK", help="run TASK without the interactive UI; "
                         "activity goes to stderr, the final summary to stdout. `-p -` reads TASK from standard input")
     parser.add_argument("--json", action="store_true", help="with -p: print one JSON event per line on stdout "
@@ -1243,7 +1247,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=auth.DEFAULT_PORT, help="local callback port (default 1455)")
     p.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening a browser")
     p.add_argument("--allow-plaintext", action="store_true", help="copilot: agree, without being asked, that the "
-                   "GitHub sign-in is kept in a file under Freehand's home instead of the system keychain")
+                   "GitHub sign-in is kept under ~/.freehand instead of the system keychain")
     p.set_defaults(func=cmd_login)
     p = sub.add_parser("logout", help="revoke and remove the ChatGPT sign-in, or remove a saved API key")
     p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES])
@@ -1312,7 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true", help="print the address as one JSON line and open nothing "
                    "(what the desktop app uses)")
     p.set_defaults(func=cmd_web)
-    p = sub.add_parser("stats", help="token use: Freehand, and Codex and Claude Code from their local logs")
+    p = sub.add_parser("stats", help=f"token use: {DISPLAY_NAME}, and Codex and Claude Code from their local logs")
     p.add_argument("--days", type=float, default=7, help="period in days (default 7)")
     p.add_argument("--by-model", action="store_true", help="one row per tool and model")
     p.set_defaults(func=cmd_stats)
@@ -1323,8 +1327,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="clean trash and outputs older than this many days (default 30)")
     p.add_argument("--dry-run", action="store_true", help="show what would be removed without deleting anything")
     p.set_defaults(func=cmd_gc)
-    sub.add_parser("update", help="upgrade Freehand with the tool that installed it (uv, pipx or pip)").set_defaults(
-        func=cmd_update)
+    p = sub.add_parser("update", help=f"upgrade {DISPLAY_NAME} with the tool that installed it (uv, pipx or pip)")
+    p.set_defaults(func=cmd_update)
     p = sub.add_parser("check", help="live check of a provider or sign-in with a tiny agent run")
     p.add_argument("service", nargs="?", choices=[*KEY_SERVICES], help="service preset (e.g. gemini, deepseek)")
     p.add_argument("--provider", default=argparse.SUPPRESS, choices=list(providers.PROVIDERS))

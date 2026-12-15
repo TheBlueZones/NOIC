@@ -1,62 +1,44 @@
-"""The logo in a terminal: the script f drawn as one thin stroke, the name beside it and the slogan under the name.
-
-The mark is the centre line of the logo's ribbon (logo/script-f-sunset) plotted into braille cells, so it stays a
-light, hand-drawn line at any font size. The spectrum runs along the stroke as it does in the logo: from the left tip
-up over the loop, down the stem, round the lower loop and out to the right tip.
-"""
+"""NOIC's Ripple mark and wordmark in a terminal."""
 from __future__ import annotations
 
 from rich.style import Style
 from rich.text import Text
 
-from freehand import meter
+from freehand import DISPLAY_NAME, meter
 
-MARK = ["   ⢰⠋⢳",
-        "   ⢸ ⡼",
-        "   ⣼⠞⠁",
-        "⣠⠴⠚⣇⣠⠤⠖⠒⠂",
-        " ⡴⢋⡇",
-        " ⢧⡼"]
-# how far along the stroke each cell is: 0 the left tip, z the right one
-ALONG = ["   eca",
-         "   g 7",
-         "   i55",
-         "123wwxyzz",
-         " tvv",
-         " ro"]
+# The N from favicon.svg sampled onto a 24 by 20 dot grid. Braille keeps the curves at normal text size.
+MARK = (" ⢀⣴⣶⣦⡀    ⣴⡆",
+        " ⣼⡿ ⢻⣿⡀  ⢠⣿⡇",
+        "⢀⣿⡇  ⢿⣧  ⢸⣿",
+        "⢸⣿   ⠘⣿⣆⢀⣿⡏",
+        "⠸⠟    ⠘⠿⠿⠟")
 WIDTH = max(len(row) for row in MARK)
-NAME = "Freehand"
-SLOGAN = "Give the model a freehand!"
-_SCALE = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+
+def _ripple(text: str, p: dict[str, str]) -> Text:
+    stops = meter.spectrum(p)
+    row = Text(text)
+    last = max(1, len(text) - 1)
+    for i, ch in enumerate(text):
+        if ch != " ":
+            row.stylize(Style(color=meter.ramp(stops, i / last)), i, i + 1)
+    return row
 
 
 def mark(p: dict[str, str]) -> list[Text]:
-    """The f, a row of the terminal per entry, each padded to WIDTH."""
-    stops = meter.spectrum(p)
-    rows = []
-    for cells, along in zip(MARK, ALONG):
-        row = Text()
-        for ch, at in zip(cells, along):
-            row.append(ch, Style(color=meter.ramp(stops, _SCALE.index(at) / (len(_SCALE) - 1))) if ch != " " else None)
-        row.append(" " * (WIDTH - len(cells)))
-        rows.append(row)
-    return rows
-
-
-def slogan(p: dict[str, str]) -> Text:
-    """The slogan, slanted as the logo sets it and in grey: the mark beside it is the one place the spectrum is."""
-    return Text(SLOGAN, style=Style(color=p["dim"], italic=True))
+    """Pad before shading so the gradient stays aligned across all rows."""
+    return [_ripple(row.ljust(WIDTH), p) for row in MARK]
 
 
 def banner(p: dict[str, str], version: str, lines: list[Text], drawn: bool = True) -> list[Text]:
-    """The welcome, a Text per row: the mark with the name, the slogan and *lines* (what this session is) beside it.
-    Without *drawn* (a terminal that cannot show braille) the same text stands alone."""
-    head = Text()
-    head.append(NAME, style="bold")
+    """The wordmark remains readable even when there is no room for the N or no braille support."""
+    head = _ripple(DISPLAY_NAME, p)
+    head.stylize("bold")
     head.append(f"  v{version}", style="dim")
-    beside = [Text(), head, slogan(p), Text(), *lines]
+    beside = [head, Text(), *lines]
     if not drawn:
-        return [Text("  ") + row for row in beside[1:]]
+        return [Text("  ") + row for row in beside]
+    beside.insert(0, Text())
     drawing = mark(p) + [Text(" " * WIDTH)] * max(0, len(beside) - len(MARK))
     rows = []
     for i, row in enumerate(drawing):

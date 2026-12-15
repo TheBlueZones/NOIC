@@ -229,7 +229,7 @@ def test_small_picker_keeps_the_selected_choice_and_cancel_hint_visible():
             ("Paste an Anthropic API key", "Use Claude models"),
             ("Another service or gateway", "Configure the URL and credential")]
     for selected in range(len(rows)):
-        body = plain(tui.picker_body("Set up Freehand", rows, list(range(len(rows))), selected, 40,
+        body = plain(tui.picker_body("Set up NOIC", rows, list(range(len(rows))), selected, 40,
                                     subtitle="Choose how to reach a model service from this terminal.",
                                     hint="↑↓ move · enter select · esc cancel", height=10))
         assert len(body.splitlines()) <= 10

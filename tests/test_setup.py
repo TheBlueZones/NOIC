@@ -10,8 +10,18 @@ import pytest
 
 from fakes import FakeResponses, call, meta, say
 from repl_driver import Driver, wait_until
-from freehand import cli, session
+from freehand import __version__, cli, session
 from freehand.runtime import auth, providers
+
+
+def test_cli_displays_noic_but_keeps_the_freehand_command(capsys):
+    with pytest.raises(SystemExit) as result:
+        cli.main(["--version"])
+    assert result.value.code == 0 and capsys.readouterr().out.strip() == f"NOIC {__version__}"
+    with pytest.raises(SystemExit) as result:
+        cli.main(["--help"])
+    help_text = capsys.readouterr().out
+    assert result.value.code == 0 and "freehand" in help_text and "NOIC" in help_text
 
 
 # ---- settings ------------------------------------------------------------------------------------------------------ #
@@ -125,7 +135,7 @@ def test_a_message_without_credentials_is_kept_in_the_input_and_nothing_is_sent(
     drv = Driver(d, tmp_path)
     auth.Store().set_api_key("OPENAI_API_KEY", None)
     drv.send("hello there\r")
-    wait_until(lambda: drv.app.asking == "Set up Freehand", what="the ways to sign in")
+    wait_until(lambda: drv.app.asking == "Set up NOIC", what="the ways to sign in")
     drv.send("\x1b")                                                          # not now
     wait_until(lambda: drv.app.prompt.app.is_running and drv.app.prompt.buffer.text == "hello there",
                what="the message back in the input")

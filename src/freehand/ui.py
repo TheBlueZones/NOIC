@@ -40,8 +40,8 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from freehand import (__version__, attachments, brand, cli, connections, export, hooks, inputs, meter, session,
-                      style, tui, usercommands)
+from freehand import (DISPLAY_NAME, __version__, attachments, brand, cli, connections, export, hooks, inputs, meter,
+                      session, style, tui, usercommands)
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
@@ -1584,12 +1584,11 @@ class Interactive:
             self.replay()
 
     def print_banner(self, c: Console) -> None:
-        """The logo's f with the name and the slogan beside it, then what this session is: the model and the
-        sign-in, and the folder. Where the row is too short the sign-in goes first, then the provider: the model is
-        what a glance is for. A long folder keeps its end, which is what tells it apart."""
+        """Keep the model visible on narrow screens by dropping sign-in and then provider details.
+        A long folder keeps its end, which is what tells it apart."""
         cfg, plan = self.agent.cfg, plan_text(self.agent).split(" · Manage")[0].removeprefix("Using ")
         provider = str(cfg.get("provider") or "openai-responses")
-        drawn = not c.options.ascii_only and c.width >= brand.WIDTH + 24      # the f needs braille, and some room
+        drawn = not c.options.ascii_only and c.width >= brand.WIDTH + 24
         room = c.width - (brand.WIDTH + 5 if drawn else 2) - 1
         parts = [str(cfg.get("model")), str(cfg.get("reasoning_effort"))]
         extra = ([provider] if provider != "openai-responses" else []) + [plan]
@@ -1975,7 +1974,7 @@ class Interactive:
             return
         if mode == "system" and sys.platform == "darwin":
             message = "Turn finished" if status in ("replied", "done") else f"Turn ended: {status}"
-            subprocess.run(["osascript", "-e", f'display notification "{message}" with title "Freehand"'],
+            subprocess.run(["osascript", "-e", f'display notification "{message}" with title "{DISPLAY_NAME}"'],
                            capture_output=True, timeout=5)
         else:
             sys.stdout.write("\a")
@@ -2612,7 +2611,7 @@ class Interactive:
                 ("Paste an Anthropic API key", "for Claude models; kept the same way"),
                 ("Another service: OpenRouter, DeepSeek, Gemini…", "paste its API key; or a gateway or local server"),
                 ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK")]
-        pick = self.select("Set up Freehand" if missing else "Sign in", rows, filterable=False,
+        pick = self.select(f"Set up {DISPLAY_NAME}" if missing else "Sign in", rows, filterable=False,
                            subtitle=("Nothing to sign requests with yet. " if missing else "")
                            + "Pick how the model is reached; /login brings this list back.")
         if pick == 3:

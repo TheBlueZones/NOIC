@@ -74,7 +74,7 @@ def test_small_terminal_setup_reaches_every_choice_and_shows_how_to_cancel(tmp_p
     session.save_setting("theme", "dark")
     term = Pty([], tmp_path, environment(tmp_path, isolated_home), cols=40, rows=12)
     try:
-        term.wait_for("Set up Freehand")
+        term.wait_for("Set up NOIC")
         term.wait_for("esc cancel")
         term.send("\x1b[B" * 3)
         term.wait_for("❯ Another service")

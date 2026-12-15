@@ -3,9 +3,9 @@
 Two palettes: dark (the default) and light. `"theme": "light"` in ~/.freehand/config.json (or /theme) picks one;
 without a setting the terminal is asked for its background colour (OSC 11), and COLORFGBG is the fallback.
 
-The roles follow the logo (logo/script-f-sunset), sparingly: its sunset spectrum is drawn once, on the f in the
-welcome; what a person acts on, the context bar and the working dot are violet; the shell's `$` and `!` are pink;
-green, red and amber mean ok, error and warning and nothing else. The rest is ink on paper, in greys.
+The welcome uses the NOIC wordmark's gradient. What a person acts on, the context bar and the working dot
+are violet; the shell's `$` and `!` are pink. Green, red and amber mean ok, error and warning and nothing else.
+The rest is ink on paper, in greys.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _words(text: str):
 rich._wrap.words = _words
 
 def _with_spectrum(roles: dict[str, str], stops: str) -> dict[str, str]:
-    """A palette with the logo's ribbon in it as s1..s8, from its left tip to its right one (meter.spectrum)."""
+    """The four stops of the matching web wordmark, from N to C."""
     return {**roles, **{f"s{i}": c for i, c in enumerate(stops.split(), 1)}}
 
 
@@ -50,13 +50,13 @@ PALETTES: dict[str, dict[str, str]] = {
         "accent": "#A48BFF", "text": "#F5F5F2", "dim": "#9C9CA1", "rule": "#55555C", "ok": "#5CC98B",
         "err": "#FF6B6B", "warn": "#F2B84B", "code": "#8FB6FF", "shell": "#FF4D8D", "str": "#9AD9AE", "num": "#EDC27A",
         "add_bg": "#14361F", "del_bg": "#451A20", "add": "#7EE2A8", "del": "#FFA8B4", "band": "#26262B",
-    }, "#FFC42E #FF8A2A #FF4A4A #FF4D8D #D43DD0 #7A4DFF #3A78FF #22C3F3"),
+    }, "#97E2CF #7ED4DE #8CBFEA #B6B7EA"),
     # on paper the stops are a little deeper, so that a thin stroke in the lightest of them does not vanish
     "light": _with_spectrum({
         "accent": "#6B3FF2", "text": "#0B0B0C", "dim": "#66666B", "rule": "#B4B4AE", "ok": "#1A7F37",
         "err": "#CF222E", "warn": "#8F5F00", "code": "#2A5FD1", "shell": "#D92A5E", "str": "#22723F", "num": "#8A5300",
         "add_bg": "#DCF3E0", "del_bg": "#FBE2E0", "add": "#1A7F37", "del": "#CF222E", "band": "#E9E9E4",
-    }, "#D49400 #E86A0C #EC3B3B #EC3A7C #C232BE #6B3FF2 #2F6BF0 #0FA3D6"),
+    }, "#459F99 #459EAF #498ABE #737FBA"),
 }
 
 
