@@ -8,6 +8,14 @@ use eframe::egui::{self, Button, Color32, Context, Frame, Key, RichText, ScrollA
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::time::Instant;
+#[path = "sidebar.rs"]
+mod sidebar;
+use sidebar::Projects;
+#[cfg(test)]
+use sidebar::phase;
+
+const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始执行，包括调用工具。";
 
 struct Palette {
     base: Color32,
@@ -106,6 +114,7 @@ fn style(ctx: &Context, dark: bool) -> Palette {
 struct Draft {
     text: String,
     images: Vec<PathBuf>,
+    replies: Vec<(String, String)>,
 }
 impl Draft {
     fn payload(&self, auto: bool, queue: bool) -> Result<Value, String> {
@@ -119,9 +128,28 @@ impl Draft {
                 json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"data":STANDARD.encode(data)}),
             );
         }
-        let prompt = self.text.trim();
+        let mut parts = Vec::new();
+        for (quote, reply) in &self.replies {
+            if reply.trim().is_empty() {
+                return Err("请逐条回复引用，或移除不需要的引用".into());
+            }
+            let block = quote
+                .lines()
+                .map(|line| format!("> {line}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            parts.push(format!("{block}\n\n{}", reply.trim()));
+        }
+        if !self.text.trim().is_empty() {
+            parts.push(self.text.trim().to_string());
+        }
+        let mut prompt = parts.join("\n\n");
+        if !prompt.is_empty() && !prompt.starts_with('/') {
+            prompt.push_str("\n\n");
+            prompt.push_str(RESTATE);
+        }
         Ok(
-            json!({"text":diagram::compose(prompt,auto && !prompt.is_empty()),"images":files,
+            json!({"text":diagram::compose(&prompt,auto && !prompt.is_empty()),"images":files,
             "mode":if queue{"queue"}else{"steer"}}),
         )
     }
@@ -144,7 +172,15 @@ pub struct App {
     show_archive: bool,
     workbench: Workbench,
     models: Value,
-    project: Option<String>,
+    cwd: Option<String>,
+    group: String,
+    projects: Projects,
+    edit_group: Option<(String, String)>,
+    tasks: Value,
+    task_error: String,
+    next_poll: Instant,
+    floating: bool,
+    quoting: Option<usize>,
     drafts: std::collections::HashMap<String, Draft>,
     draft: Draft,
     query: String,
@@ -182,6 +218,14 @@ impl App {
         let mut bridge = Bridge::connect(ctx);
         bridge.go(Action::Home(None));
         let (_, engine, s) = SAMPLES[0];
+        let home = std::env::var_os("NOIC_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".noic"));
+        let (projects, error) = match Projects::load(home.join("native-projects.json")) {
+            Ok(projects) => (projects, String::new()),
+            Err(e) => (Projects::default(), e),
+        };
         Self {
             bridge,
             #[cfg(feature = "window-test")]
@@ -195,7 +239,15 @@ impl App {
             show_archive: false,
             workbench: Workbench::default(),
             models: Value::Null,
-            project: None,
+            cwd: None,
+            group: String::new(),
+            projects,
+            edit_group: None,
+            tasks: Value::Null,
+            task_error: String::new(),
+            next_poll: Instant::now(),
+            floating: false,
+            quoting: None,
             drafts: Default::default(),
             draft: Default::default(),
             query: String::new(),
@@ -204,7 +256,7 @@ impl App {
             loading: true,
             sending: false,
             disconnected: false,
-            error: String::new(),
+            error,
             auto: true,
             queue: false,
             sidebar: true,
@@ -232,20 +284,27 @@ impl App {
         self.chat.state["id"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("new:{:?}", self.project))
+            .unwrap_or_else(|| format!("new:{:?}:{:?}", self.group, self.cwd))
     }
 
-    fn navigate(&mut self, action: Action) {
+    fn new_chat(&mut self, group: String) {
+        if self.navigate(Action::Home(None)) {
+            self.group = group;
+        }
+    }
+
+    fn navigate(&mut self, action: Action) -> bool {
         if self.sending || self.disconnected || self.workbench.prevent_leave() {
-            return;
+            return false;
         }
         let draft = std::mem::take(&mut self.draft);
-        if !draft.text.is_empty() || !draft.images.is_empty() {
+        if !draft.text.is_empty() || !draft.images.is_empty() || !draft.replies.is_empty() {
             self.drafts.insert(self.draft_key(), draft);
         }
         if let Action::Home(folder) = &action {
-            self.project = folder.clone();
+            self.cwd = folder.clone();
         }
+        self.quoting = None;
         self.chat = Conversation::default();
         self.models = Value::Null;
         self.drawings.clear();
@@ -257,7 +316,7 @@ impl App {
         self.workbench = Workbench::default();
         self.show_archive = false;
         self.loading = true;
-        self.bridge.go(action);
+        self.bridge.go(action)
     }
 
     fn send(&mut self) {
@@ -286,14 +345,31 @@ impl App {
                         self.palette = style(ctx, dark);
                     }
                     self.home = data;
+                    self.next_poll = Instant::now();
                     if self.loading {
                         self.loading = false;
-                        self.draft = self.drafts.remove(&self.draft_key()).unwrap_or_default();
+                        if let Some(draft) = self.drafts.remove(&self.draft_key()) {
+                            self.draft = draft;
+                        }
                     }
                 }
+                Update::Tasks(Ok(data)) => {
+                    self.tasks = data;
+                    self.task_error.clear();
+                }
+                Update::Tasks(Err(e)) => self.task_error = e,
                 Update::Snapshot(data) => {
+                    let id = text(&data["state"]["id"]);
+                    if self.sending
+                        && self.chat.state.is_null()
+                        && !self.group.is_empty()
+                        && let Err(e) = self.projects.assign(id, &self.group)
+                    {
+                        self.error = e;
+                    }
+                    self.group = self.projects.group(id).into();
                     self.chat.restore(&data);
-                    self.project = self.chat.state["project"].as_str().map(str::to_owned);
+                    self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
                     self.title = text(&self.chat.state["title"]).into();
                 }
                 Update::Event(data) => {
@@ -331,6 +407,7 @@ impl App {
                 }
                 Update::Sent => {
                     self.sending = false;
+                    self.next_poll = Instant::now();
                     self.draft = Draft::default();
                 }
                 Update::Offline(err) => {
@@ -345,136 +422,6 @@ impl App {
                     self.loading = false;
                 }
             }
-        }
-    }
-
-    fn sidebar(&mut self, ctx: &Context) {
-        let mut open = None;
-        egui::SidePanel::left("projects")
-            .default_width(254.)
-            .width_range(205.0..=385.)
-            .frame(Frame::new().fill(self.palette.side).inner_margin(15))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    self.logo(ui, 95.);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("＋").on_hover_text("添加项目文件夹").clicked()
-                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                        {
-                            let path = folder.to_string_lossy().to_string();
-                            self.bridge.go(Action::Global("projects", json!({"path":path})));
-                            self.navigate(Action::Home(Some(path)));
-                        }
-                    });
-                });
-                ui.add_space(9.);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 35.],
-                        Button::new(RichText::new("＋  新会话").color(self.palette.accent))
-                            .fill(self.palette.tint)
-                            .corner_radius(8),
-                    )
-                    .clicked()
-                {
-                    self.navigate(Action::Home(self.project.clone()));
-                }
-                let search = ui.add(
-                    TextEdit::singleline(&mut self.query)
-                        .hint_text("搜索历史消息，回车确认")
-                        .desired_width(f32::INFINITY),
-                );
-                if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.is_empty() {
-                    self.bridge.go(Action::Search(self.query.clone()));
-                }
-                if search.changed() {
-                    self.results = Value::Null;
-                }
-                ui.add_space(5.);
-                let space = (ui.available_height() - 88.).max(60.);
-                ScrollArea::vertical()
-                    .max_height(space)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if !self.results.is_null() {
-                            ui.weak("搜索结果");
-                            for row in rows(&self.results["hits"]) {
-                                if session_row(ui, row, &self.chat.state) {
-                                    open = Some(Action::Open(text(&row["id"]).into()));
-                                }
-                            }
-                            if rows(&self.results["hits"]).is_empty() {
-                                ui.label("没有匹配的会话");
-                            }
-                        } else {
-                            for group in rows(&self.home["projects"])
-                                .iter()
-                                .chain(std::iter::once(&self.home["no_project"]))
-                            {
-                                if group.is_null() {
-                                    continue;
-                                }
-                                let path = group["path"].as_str();
-                                let label = if path.is_some() {
-                                    text(&group["name"])
-                                } else {
-                                    "未关联项目"
-                                };
-                                let active = path == self.project.as_deref();
-                                ui.push_id(path, |ui| {
-                                    let color = if active { self.palette.accent } else { self.palette.ink };
-                                    if ui
-                                        .add(
-                                            Button::new(RichText::new(label).strong().color(color))
-                                                .frame(false)
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(path.unwrap_or("不加载项目指令"))
-                                        .clicked()
-                                    {
-                                        open = Some(Action::Home(path.map(str::to_owned)));
-                                    }
-                                    for row in rows(&group["sessions"]) {
-                                        if session_row(ui, row, &self.chat.state) {
-                                            open = Some(Action::Open(text(&row["id"]).into()));
-                                        }
-                                    }
-                                    let count = group["count"].as_u64().unwrap_or_default() as usize;
-                                    if count > rows(&group["sessions"]).len()
-                                        && ui.small_button("显示全部会话").clicked()
-                                    {
-                                        self.bridge.go(Action::More(path.map(str::to_owned)));
-                                    }
-                                    if group["archived"].as_u64().unwrap_or_default() > 0
-                                        && ui.small_button("已归档").clicked()
-                                    {
-                                        self.show_archive = true;
-                                        self.archive = Value::Null;
-                                        self.bridge.go(Action::Archived(path.map(str::to_owned)));
-                                    }
-                                    ui.add_space(6.);
-                                });
-                            }
-                        }
-                    });
-                ui.separator();
-                if ui
-                    .button("本地图表")
-                    .on_hover_text("无需账号，离线绘制 PlantUML 和 D2")
-                    .clicked()
-                {
-                    self.show_studio = true;
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("设置").clicked() {
-                        self.show_settings = true;
-                        self.bridge.go(Action::Settings);
-                    }
-                    ui.weak(format!("NOIC  {}", env!("CARGO_PKG_VERSION")));
-                });
-            });
-        if let Some(action) = open {
-            self.navigate(action);
         }
     }
 
@@ -537,6 +484,34 @@ impl App {
             });
     }
 
+    fn directory(&mut self, ui: &mut Ui) {
+        if self.chat.state.is_object() {
+            ui.add(egui::Label::new(RichText::new(text(&self.chat.state["cwd"])).small().weak()).truncate());
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!self.loading && !self.sending && !self.disconnected, |ui| {
+                let mut next = self.cwd.clone();
+                if ui.small_button("工作目录…").clicked()
+                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                {
+                    next = Some(folder.to_string_lossy().into_owned());
+                }
+                if self.cwd.is_some() && ui.small_button("清除").clicked() {
+                    next = None;
+                }
+                if self.cwd != next {
+                    self.cwd = next;
+                    self.loading = true;
+                    self.bridge.go(Action::Home(self.cwd.clone()));
+                }
+            });
+            let folder = self.cwd.as_deref().unwrap_or("独立工作区");
+            ui.add(egui::Label::new(RichText::new(folder).small().weak()).truncate())
+                .on_hover_text(folder);
+        });
+    }
+
     fn footer(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("input")
             .frame(
@@ -554,7 +529,7 @@ impl App {
                             let next = self.chat.state["id"]
                                 .as_str()
                                 .map(|id| Action::Open(id.into()))
-                                .unwrap_or_else(|| Action::Home(self.project.clone()));
+                                .unwrap_or_else(|| Action::Home(self.cwd.clone()));
                             // Reattach the same session without disposing an open editor and its draft.
                             self.bridge.go(next);
                         }
@@ -563,18 +538,18 @@ impl App {
                         }
                     });
                 }
-                let needs_trust =
-                    self.project.is_some() && self.chat.state.is_null() && self.home["trust"].is_null();
+                self.directory(ui);
+                let needs_trust = self.cwd.is_some() && self.chat.state.is_null() && self.home["trust"].is_null();
                 if needs_trust && !self.loading {
                     ui.label(format!(
                         "加载此项目的指令和技能？  {}",
-                        self.project.as_deref().unwrap_or_default()
+                        self.cwd.as_deref().unwrap_or_default()
                     ));
                     ui.horizontal(|ui| {
                         for (name, trusted) in [("信任并加载", true), ("不加载", false)] {
                             if ui.button(name).clicked() {
                                 self.bridge
-                                    .go(Action::Global("trust", json!({"cwd":self.project,"trusted":trusted})));
+                                    .go(Action::Global("trust", json!({"cwd":self.cwd,"trusted":trusted})));
                             }
                         }
                     });
@@ -603,6 +578,38 @@ impl App {
                     .corner_radius(14)
                     .inner_margin(12)
                     .show(ui, |ui| {
+                        if !self.draft.replies.is_empty() {
+                            ScrollArea::vertical()
+                                .id_salt("quoted-replies")
+                                .max_height(132.)
+                                .show(ui, |ui| {
+                                    let mut remove = None;
+                                    for (i, (quote, answer)) in self.draft.replies.iter_mut().enumerate() {
+                                        ui.horizontal(|ui| {
+                                            if ui.add_enabled(!self.sending, Button::new("×")).clicked() {
+                                                remove = Some(i);
+                                            }
+                                            let title = format!(
+                                                "引用 {} · {}",
+                                                i + 1,
+                                                quote.lines().next().unwrap_or_default()
+                                            );
+                                            ui.add(egui::Label::new(RichText::new(title).weak()).truncate())
+                                                .on_hover_text(quote.as_str());
+                                        });
+                                        ui.add_enabled(
+                                            !self.sending,
+                                            TextEdit::multiline(answer)
+                                                .desired_rows(1)
+                                                .desired_width(f32::INFINITY)
+                                                .hint_text("回复这段引用…"),
+                                        );
+                                    }
+                                    if let Some(i) = remove {
+                                        self.draft.replies.remove(i);
+                                    }
+                                });
+                        }
                         if !self.draft.images.is_empty() {
                             ui.horizontal_wrapped(|ui| {
                                 self.draft.images.retain(|path| {
@@ -641,6 +648,8 @@ impl App {
                             {
                                 self.draft.images.push(path);
                             }
+                            ui.small("先复述再执行")
+                                .on_hover_text(format!("发送普通文本时附加：{RESTATE}"));
                             ui.checkbox(&mut self.auto, "智能绘图")
                                 .on_hover_text(format!("发送时附加以下说明：\n{}", diagram::GUIDE));
                             if self.chat.busy() {
@@ -648,7 +657,9 @@ impl App {
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let can_send = can_send
-                                    && (!self.draft.text.trim().is_empty() || !self.draft.images.is_empty());
+                                    && (!self.draft.text.trim().is_empty()
+                                        || !self.draft.images.is_empty()
+                                        || !self.draft.replies.is_empty());
                                 let label = if self.sending {
                                     "发送中"
                                 } else if self.chat.busy() && self.queue {
@@ -737,11 +748,7 @@ impl App {
                         ui.add_space((ui.available_height() * 0.32).max(10.));
                         self.logo(ui, 193.);
                         ui.add_space(13.);
-                        let subject = self
-                            .project
-                            .as_deref()
-                            .and_then(|s| std::path::Path::new(s).file_name())
-                            .and_then(|s| s.to_str());
+                        let subject = (!self.group.is_empty()).then_some(self.group.as_str());
                         let hint = subject
                             .map(|s| format!("在 {s} 中开始新会话"))
                             .unwrap_or_else(|| "从一个问题开始".into());
@@ -773,6 +780,9 @@ impl App {
                                 Message::Assistant(raw, parts) => {
                                     ui.horizontal(|ui| {
                                         ui.image((self.mark[self.dark as usize].id(), vec2(54., 15.8)));
+                                        if ui.add_enabled(!self.sending, Button::new("引用").small()).clicked() {
+                                            self.quoting = Some(i);
+                                        }
                                         if ui.small_button("复制回复").clicked() {
                                             ctx.copy_text(raw.clone());
                                         }
@@ -857,6 +867,44 @@ impl App {
     }
 
     fn panels(&mut self, ctx: &Context) {
+        if let Some(i) = self.quoting
+            && let Some(Message::Assistant(raw, _)) = self.chat.messages.get(i)
+        {
+            let mut shown = true;
+            egui::Window::new("选择要引用的内容")
+                .open(&mut shown)
+                .default_width(520.)
+                .show(ctx, |ui| {
+                    ui.weak("拖选文字后添加，可重复选择多段。每一段都有独立的回复框。");
+                    let output = ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                        TextEdit::multiline(&mut raw.as_str())
+                            .desired_width(f32::INFINITY)
+                            .show(ui)
+                    });
+                    let selection = output.inner.cursor_range.map(|c| c.slice_str(raw)).unwrap_or("").trim();
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!self.sending && !selection.is_empty(), Button::new("添加选中内容"))
+                            .clicked()
+                        {
+                            self.draft.replies.push((selection.into(), String::new()));
+                        }
+                        if ui.add_enabled(!self.sending, Button::new("引用全文")).clicked() {
+                            self.draft.replies.push((raw.clone(), String::new()));
+                            self.quoting = None;
+                        }
+                        if ui
+                            .button(format!("完成 · 已引用 {} 段", self.draft.replies.len()))
+                            .clicked()
+                        {
+                            self.quoting = None;
+                        }
+                    });
+                });
+            if !shown {
+                self.quoting = None;
+            }
+        }
         let mut open = None;
         egui::Window::new("已归档会话")
             .open(&mut self.show_archive)
@@ -971,9 +1019,14 @@ fn login_url(signin: &Value) -> Option<&str> {
 }
 
 fn clean_prompt(text: &str) -> &str {
-    text.strip_suffix(diagram::GUIDE)
+    let prompt = text
+        .strip_suffix(diagram::GUIDE)
         .and_then(|s| s.strip_suffix("\n\n"))
-        .unwrap_or(text)
+        .unwrap_or(text);
+    prompt
+        .strip_suffix(RESTATE)
+        .and_then(|s| s.strip_suffix("\n\n"))
+        .unwrap_or(prompt)
 }
 
 fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
@@ -1002,7 +1055,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
-            self.navigate(Action::Home(self.project.clone()));
+            self.new_chat(self.group.clone());
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
             self.sidebar = !self.sidebar;
@@ -1010,6 +1063,7 @@ impl eframe::App for App {
         if self.sidebar {
             self.sidebar(ctx);
         }
+        self.activity(ctx);
         self.header(ctx);
         self.footer(ctx);
         self.content(ctx);
@@ -1049,13 +1103,71 @@ mod tests {
     }
 
     #[test]
+    fn categorization_survives_reopen_without_changing_workdirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("native-projects.json");
+        let mut groups = Projects::load(file.clone()).unwrap();
+        groups.rename("", " 学习 ").unwrap();
+        groups.rename("", "开发").unwrap();
+        assert!(groups.rename("", "学习").is_err());
+        assert!(groups.rename("开发", "  ").is_err());
+        groups.assign("a", "学习").unwrap();
+        groups.assign("b", "学习").unwrap();
+        groups.assign("a", "开发").unwrap();
+        groups.rename("开发", "个人开发").unwrap();
+        let mut saved = Projects::load(file.clone()).unwrap();
+        assert_eq!(saved.group("a"), "个人开发");
+        assert_eq!(saved.group("b"), "学习");
+        saved.delete("学习").unwrap();
+        assert_eq!(saved.group("b"), "");
+        assert_eq!(saved.group("a"), "个人开发");
+        assert!(groups.assign("a", "学习").is_err());
+        assert_eq!(Projects::load(file).unwrap().group("a"), "个人开发");
+    }
+
+    #[test]
+    fn damaged_index_is_not_silently_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("native-projects.json");
+        std::fs::write(&file, "invalid").unwrap();
+        assert!(Projects::load(file.clone()).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "invalid");
+    }
+
+    #[test]
+    fn activity_distinguishes_waiting_completion_and_failure() {
+        assert_eq!(phase(&json!({"busy":true,"doing":{"kind":"command"}})), "执行命令");
+        assert_eq!(phase(&json!({"busy":true,"doing":{"kind":"writing"}})), "回复中");
+        assert_eq!(phase(&json!({"busy":false,"status":"replied"})), "已完成");
+        assert_eq!(phase(&json!({"busy":false,"status":"error"})), "出错");
+    }
+
+    #[test]
+    fn replies_pair_each_multiline_quote_and_hide_only_composer_preferences() {
+        let mut draft = Draft::default();
+        draft.replies.push(("第一段\n继续".into(), "保留".into()));
+        draft.replies.push(("第二段".into(), "".into()));
+        assert!(draft.payload(true, false).is_err());
+        draft.replies[1].1 = "重写".into();
+        let body = draft.payload(true, false).unwrap();
+        assert_eq!(
+            clean_prompt(text(&body["text"])),
+            "> 第一段\n> 继续\n\n保留\n\n> 第二段\n\n重写"
+        );
+        assert!(text(&body["text"]).contains("复述"));
+        assert!(text(&body["text"]).ends_with(diagram::GUIDE));
+    }
+
+    #[test]
     fn image_only_prompts_and_commands_are_not_rewritten() {
         let mut draft = Draft::default();
         assert_eq!(draft.payload(true, false).unwrap()["text"], "");
         draft.text = "/review".into();
         assert_eq!(draft.payload(true, false).unwrap()["text"], draft.text);
         draft.text = "画调用链".into();
-        assert_eq!(draft.payload(false, true).unwrap()["text"], draft.text);
+        let plain = draft.payload(false, true).unwrap();
+        assert!(text(&plain["text"]).ends_with(RESTATE));
+        assert_eq!(clean_prompt(text(&plain["text"])), draft.text);
         let body = draft.payload(true, true).unwrap();
         assert_eq!(clean_prompt(text(&body["text"])), draft.text);
         assert_eq!(body["mode"], "queue");

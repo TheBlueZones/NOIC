@@ -13,8 +13,8 @@ pub enum Action {
     Session(&'static str, Value),
     Global(&'static str, Value),
     Search(String),
-    Archived(Option<String>),
-    More(Option<String>),
+    Archived,
+    Tasks,
     Settings,
     Models,
     Inspect(Page),
@@ -33,6 +33,7 @@ pub enum Update {
     Written(Reply),
     Search(String, Value),
     Archived(Value),
+    Tasks(Reply),
     Sent,
     Offline(String),
     Error(String),
@@ -79,7 +80,6 @@ impl Bridge {
             let mut worker = Worker {
                 api,
                 project: None,
-                expanded: Vec::new(),
                 id: None,
                 live: Arc::new(()),
                 sink: sink.clone(),
@@ -128,7 +128,6 @@ impl Bridge {
 struct Worker {
     api: Api,
     project: Option<String>,
-    expanded: Vec<Option<String>>,
     id: Option<String>,
     live: Arc<()>,
     sink: Sink,
@@ -140,18 +139,7 @@ impl Worker {
             Some(path) => ("cwd", path),
             None => ("no_project", "1"),
         };
-        let all = self
-            .expanded
-            .iter()
-            .flatten()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("\n");
-        let loose = if self.expanded.contains(&None) { "1" } else { "0" };
-        self.api.query(
-            "state",
-            &[location, ("projects", "200"), ("all", &all), ("all_no_project", loose)],
-        )
+        self.api.query("state", &[location])
     }
 
     fn watch(&mut self, id: String) -> Result<(), String> {
@@ -227,14 +215,14 @@ impl Worker {
                     self.sink.send(Update::Overview(self.overview()?));
                 }
             }
-            Action::More(project) => {
-                if !self.expanded.contains(&project) {
-                    self.expanded.push(project);
-                }
-                self.sink.send(Update::Overview(self.overview()?));
-            }
-            Action::Archived(project) => {
-                self.sink.send(Update::Archived(self.api.archived(project.as_deref())?));
+            Action::Tasks => self.sink.send(Update::Tasks(self.api.get("workbench/tasks"))),
+            Action::Archived => {
+                let tasks = self.api.get("workbench/tasks")?;
+                let hits: Vec<_> = crate::chat::rows(&tasks["items"])
+                    .iter()
+                    .filter(|row| row["archived"] == true)
+                    .collect();
+                self.sink.send(Update::Archived(json!({"hits":hits})));
             }
             Action::Search(q) => {
                 let results = self.api.query("search", &[("q", &q)])?;

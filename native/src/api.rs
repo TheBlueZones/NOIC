@@ -97,6 +97,7 @@ impl Api {
         )
     }
 
+    #[cfg(test)]
     pub fn archived(&self, project: Option<&str>) -> Reply {
         let scope = project.map_or(("no_project", "1"), |path| ("path", path));
         self.query("archived", &[scope])

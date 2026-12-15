@@ -53,6 +53,7 @@ def main():
             assert len(server.requests) == 2
             for request in server.requests:
                 message = request["input"][0]["content"][0]["text"]
+                assert "> 应用\n\nNOIC\n\n> 服务\n\n本地绘图" in message and "复述" in message
                 assert "plantuml" in message and "d2" in message and "时序图" in message
     finally:
         server.close()

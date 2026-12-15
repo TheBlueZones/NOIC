@@ -24,6 +24,8 @@ impl App {
             return;
         }
         if self.probe.step == 0 {
+            self.projects.rename("", "绘图项目").unwrap();
+            self.new_chat("绘图项目".into());
             self.bridge.go(Action::Settings);
             self.probe.step = 1;
             return;
@@ -64,7 +66,7 @@ impl App {
                 self.archive = Value::Null;
                 self.bridge
                     .go(Action::Session("flag", json!({"name":"archived","on":false})));
-                self.bridge.go(Action::Archived(None));
+                self.bridge.go(Action::Archived);
             } else {
                 self.navigate(Action::Open(id));
             }
@@ -81,6 +83,8 @@ impl App {
                         .count(),
                     1
                 );
+                assert_eq!(self.group, "绘图项目");
+                assert_eq!(self.chat.state["project"], Value::Null);
                 self.workbench.open(&mut self.bridge);
                 self.probe.step = 7;
             }
@@ -119,10 +123,14 @@ impl App {
         crate::drawings::save_png(&image, &std::path::Path::new(&dir).join(file)).unwrap();
         match self.probe.step {
             1 => {
+                self.floating = true;
+                self.draft.replies.push(("应用".into(), "NOIC".into()));
+                self.draft.replies.push(("服务".into(), "本地绘图".into()));
                 self.draft.text = "画一张 NOIC 调用本地绘图服务的时序图。".into();
                 self.send();
             }
             2 => {
+                self.floating = false;
                 self.show_studio = true;
                 let (_, engine, source) = SAMPLES[1];
                 self.sample = Drawing {
@@ -145,7 +153,7 @@ impl App {
                 self.show_studio = false;
                 self.bridge
                     .go(Action::Session("flag", json!({"name":"archived","on":true})));
-                self.bridge.go(Action::Archived(None));
+                self.bridge.go(Action::Archived);
             }
         }
         self.probe.step += 1;
