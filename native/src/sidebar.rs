@@ -174,6 +174,7 @@ impl App {
     pub(super) fn sidebar(&mut self, ctx: &Context) {
         let mut open = None;
         let mut new_group = None;
+        let mut development = None;
         let mut move_to = None;
         let mut remove = None;
         egui::SidePanel::left("projects")
@@ -230,6 +231,31 @@ impl App {
                                 ui.label("没有匹配的会话");
                             }
                             return;
+                        }
+                        for ticket in rows(&self.tasks["development"]) {
+                            let id = text(&ticket["id"]);
+                            let active = text(&ticket["active"]);
+                            let folder = std::path::Path::new(active).file_name().unwrap_or_default();
+                            let sessions = rows(&ticket["sessions"]);
+                            ui.push_id(("brook", id), |ui| {
+                                let heading = format!("{id} · {}", folder.to_string_lossy());
+                                if ui
+                                    .add(Button::new(RichText::new(heading).strong()).frame(false).truncate())
+                                    .on_hover_text(format!("在 IDEA 当前工作树中新建会话：{active}"))
+                                    .clicked()
+                                {
+                                    development = Some(active.to_owned());
+                                }
+                                for row in rows(&self.tasks["items"]) {
+                                    if row["archived"] != true
+                                        && sessions.contains(&row["id"])
+                                        && session_row(ui, row, &self.chat.state)
+                                    {
+                                        open = Some(text(&row["id"]).to_owned());
+                                    }
+                                }
+                                ui.separator();
+                            });
                         }
                         let mut grouped = BTreeMap::<&str, Vec<&Value>>::new();
                         for row in rows(&self.tasks["items"]) {
@@ -327,6 +353,11 @@ impl App {
             });
         if let Some(id) = open {
             self.navigate(Action::Open(id));
+        }
+        if let Some(path) = development
+            && self.navigate(Action::Home(Some(path)))
+        {
+            self.group.clear();
         }
         if let Some(group) = new_group {
             self.new_chat(group);

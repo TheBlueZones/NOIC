@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+#[path = "idea.rs"]
+mod idea;
+
 pub enum Action {
     Home(Option<String>),
     Open(String),
@@ -215,7 +218,9 @@ impl Worker {
                     self.sink.send(Update::Overview(self.overview()?));
                 }
             }
-            Action::Tasks => self.sink.send(Update::Tasks(self.api.get("workbench/tasks"))),
+            Action::Tasks => self
+                .sink
+                .send(Update::Tasks(self.api.get("workbench/tasks").map(idea::include))),
             Action::Archived => {
                 let tasks = self.api.get("workbench/tasks")?;
                 let hits: Vec<_> = crate::chat::rows(&tasks["items"])
