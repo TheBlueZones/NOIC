@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 13 253 74" role="img" aria-label="NOIC">
+  <title>NOIC · 微澜</title>
+  <defs>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="12" y1="82" x2="253" y2="18">
+        <stop offset="0.000" stop-color="#459F99"/>
+        <stop offset="0.333" stop-color="#459EAF"/>
+        <stop offset="0.667" stop-color="#498ABE"/>
+        <stop offset="1.000" stop-color="#737FBA"/>
+    </linearGradient>
+    <clipPath id="tide"><path d="M0 48Q25 36 50 48T100 48T150 48T200 48T250 48T300 48V0H0Z"/></clipPath>
+  </defs>
+  <g stroke-linejoin="round" stroke-linecap="round" fill-rule="evenodd">
+    <path fill="none" stroke="url(#ink)" stroke-width="11.5"
+      d="M17 73C21 57 21 25 34 25C48 25 51 75 65 75C78 75 78 43 83 27"/>
+    <path fill="none" stroke="url(#ink)" stroke-width="10.5"
+      d="M150 50a26 26 0 1 1-52 0a26 26 0 1 1 52 0Z"/>
+    <path fill="url(#ink)" stroke="none" opacity="0.55"
+      d="M101 50C118 36 130 63 147 48A23 23 0 0 1 101 50Z"/>
+    <path fill="none" stroke="url(#ink)" stroke-width="10.5"
+      d="M177 25V75"/>
+    <path fill="none" stroke="url(#ink)" stroke-width="10.5"
+      d="M247 31A26 26 0 1 0 247 69"/>
+    <g clip-path="url(#tide)" opacity="0.14">
+      <path fill="none" stroke="#ffffff" stroke-width="11.5"
+        d="M17 73C21 57 21 25 34 25C48 25 51 75 65 75C78 75 78 43 83 27"/>
+      <path fill="none" stroke="#ffffff" stroke-width="10.5"
+        d="M150 50a26 26 0 1 1-52 0a26 26 0 1 1 52 0Z"/>
+      <path fill="#ffffff" stroke="none" opacity="0.55"
+        d="M101 50C118 36 130 63 147 48A23 23 0 0 1 101 50Z"/>
+      <path fill="none" stroke="#ffffff" stroke-width="10.5"
+        d="M177 25V75"/>
+      <path fill="none" stroke="#ffffff" stroke-width="10.5"
+        d="M247 31A26 26 0 1 0 247 69"/>
+    </g>
+  </g>
+</svg>
