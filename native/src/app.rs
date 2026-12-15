@@ -459,6 +459,13 @@ impl App {
                                     self.bridge.go(Action::Session("title", json!({"title":self.title})));
                                     ui.close();
                                 }
+                                let id = text(&self.chat.state["id"]);
+                                if id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+                                    && ui.button("复制 CLI 实时接续命令").clicked()
+                                {
+                                    ui.ctx().copy_text(format!("noic --live --resume {id}"));
+                                    ui.close();
+                                }
                                 let pinned = self.chat.state["pinned"] == true;
                                 if ui.button(if pinned { "取消置顶" } else { "置顶" }).clicked() {
                                     self.bridge

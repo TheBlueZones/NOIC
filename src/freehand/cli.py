@@ -691,6 +691,8 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
     from freehand import session, ui
     d = pick_session(cwd, args.resume or None, args.cont) if (args.cont or args.resume is not None) else None
     resumed = d is not None
+    if d is None and args.resume and getattr(args, "live", False):
+        return 2
     if d is not None and getattr(args, "fork", False):   # --fork: go on in a copy; the session picked stays as it was
         before = d.name
         d = session.fork(d)
@@ -699,6 +701,20 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
         if session.trust(cwd) is None and ask_trust(cwd) is None:
             return 0
         d = session.create(cwd, interactive=True, overrides=overrides)
+    share = getattr(args, "live", None)
+    if share or (share is None and resumed and not overrides):
+        from freehand import daemon, live
+        state = daemon.read_state()
+        if state:
+            try:
+                live.Connection(state, d.name)  # Validate the loopback address before any authenticated request.
+            except (ValueError, TypeError, AttributeError):
+                print("Invalid NOIC service address.", file=sys.stderr)
+                return 2
+            if not daemon.ping(state):
+                state = None
+        if share or state:
+            return live.run(d, getattr(args, "first", None), state)
     app = ui.Interactive(d, cwd, first=getattr(args, "first", None), overrides=overrides)
     if resumed:
         bound = [k for k in ("provider", "api_base", "api_key_env") if k in overrides]
@@ -1219,6 +1235,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="continue the most recent session in this directory (with -p: TASK is its next message)")
     parser.add_argument("--resume", nargs="?", const="", metavar="SESSION",
                         help="resume a session by ID (prefix), or pick one from this directory")
+    shared = parser.add_mutually_exclusive_group()
+    shared.add_argument("--live", action="store_true", default=None,
+                        help="join the desktop session service and stream both clients in this terminal")
+    shared.add_argument("--local", dest="live", action="store_false",
+                        help="use the independent full-screen terminal even when the desktop is running")
     parser.add_argument("--fork", "--fork-session", dest="fork", action="store_true",
                         help="with --resume or -c: go on in a copy of the session, leaving it as it was")
     parser.add_argument("--model", dest="session_model", help="model for this session")
@@ -1342,6 +1363,11 @@ def main(argv: list[str] | None = None) -> int:
     rest, first = first_message(sys.argv[1:] if argv is None else list(argv), commands)
     args = parse(parser, rest)
     args.first = first
+    if args.live is not None and (args.task is not None or args.command):
+        parser.error("--live and --local are interactive options")
+    if args.live and (args.cont or args.resume is not None) and any((
+            args.session_model, args.session_effort, args.provider, args.api_base, args.api_key_env)):
+        parser.error("--live resumes the shared model configuration; use --local for overrides")
     if first is not None and args.task is not None:
         parser.error(f"give the task once: after -p, or as {first!r} without -p")
     from freehand import session

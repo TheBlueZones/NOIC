@@ -8,6 +8,7 @@ use std::time::Duration;
 pub struct Probe {
     step: u8,
     waiting: bool,
+    answered_peer: bool,
 }
 
 impl App {
@@ -51,6 +52,41 @@ impl App {
         if self.probe.step == 2 && !drawing.is_some_and(|d| self.drawings.ready(d)) {
             return;
         }
+        if self.probe.step == 2 && std::env::var_os("NOIC_WINDOW_PEER").is_some() {
+            let signal = std::path::Path::new(&dir).join("peer-session");
+            if !signal.exists() {
+                std::fs::write(signal, text(&self.chat.state["id"])).unwrap();
+            }
+            let received = self
+                .chat
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::User(s) if s == "from terminal"));
+            let replies = self
+                .chat
+                .messages
+                .iter()
+                .filter(|m| matches!(m, Message::Assistant(s, _) if s == "terminal result"))
+                .count();
+            if !received || replies == 0 {
+                return;
+            }
+            assert_eq!(replies, 1);
+            if !self.probe.answered_peer {
+                self.probe.answered_peer = true;
+                self.draft.text = "from desktop".into();
+                self.send();
+                return;
+            }
+            if !self
+                .chat
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::Assistant(s, _) if s == "desktop result"))
+            {
+                return;
+            }
+        }
         if self.probe.step == 3 && !self.drawings.ready(&self.sample) {
             return;
         }
@@ -81,7 +117,7 @@ impl App {
                         .iter()
                         .filter(|m| matches!(m, Message::User(_)))
                         .count(),
-                    1
+                    if self.probe.answered_peer { 3 } else { 1 }
                 );
                 assert_eq!(self.group, "绘图项目");
                 assert_eq!(self.chat.state["project"], Value::Null);
