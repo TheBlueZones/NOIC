@@ -75,7 +75,8 @@ def runtime(dest: Path) -> None:
         home = Path(folder) / "jdk-21.0.13.1+2-jre"
         (home / "Contents/Home" if MAC else home).rename(dest / "jre")
         (Path(folder) / "d2-v0.11.0").rename(dest / "d2")
-    shutil.copy2(ROOT / "native/plantuml", dest / "plantuml")
+    for binary in ("plantuml", "ditaa"):
+        shutil.copy2(ROOT / "native" / binary, dest / binary)
     shutil.copy2(ROOT / "native/NOTICE.md", dest / "NOTICE.md")
 
 

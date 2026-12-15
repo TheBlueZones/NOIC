@@ -20,13 +20,75 @@ pub fn compose(text: &str, diagrams: bool) -> String {
 pub enum Engine {
     PlantUml,
     D2,
+    Mermaid,
+    Kroki(&'static str),
+    // Only generated locally by the visual editor. Never accept raw SVG from a message.
+    Canvas,
 }
 
+pub const KROKI: &[&str] = &[
+    "actdiag",
+    "blockdiag",
+    "bpmn",
+    "bytefield",
+    "c4plantuml",
+    "dbml",
+    "diagramsnet",
+    "ditaa",
+    "erd",
+    "excalidraw",
+    "graphviz",
+    "lini",
+    "nomnoml",
+    "nwdiag",
+    "packetdiag",
+    "pikchr",
+    "rackdiag",
+    "seqdiag",
+    "structurizr",
+    "svgbob",
+    "symbolator",
+    "tikz",
+    "umlet",
+    "vega",
+    "vegalite",
+    "wavedrom",
+    "wireviz",
+    "goat",
+];
+
 impl Engine {
+    pub fn parse(tag: &str) -> Option<Self> {
+        let name = match tag {
+            "plantuml" | "puml" => return Some(Self::PlantUml),
+            "d2" => return Some(Self::D2),
+            "mermaid" | "mmd" => return Some(Self::Mermaid),
+            "dot" => "graphviz",
+            "c4" => "c4plantuml",
+            "diagrams.net" | "drawio" => "diagramsnet",
+            "vega-lite" => "vegalite",
+            _ => tag,
+        };
+        KROKI.iter().find(|&&item| item == name).map(|item| Self::Kroki(item))
+    }
+
+    pub fn kroki_path(self) -> Option<&'static str> {
+        match self {
+            Self::PlantUml => Some("plantuml/png"),
+            Self::D2 => Some("d2/svg"),
+            Self::Kroki("structurizr") => Some("structurizr/png"),
+            Self::Kroki("c4plantuml") => Some("c4plantuml/png"),
+            Self::Kroki("ditaa") => Some("ditaa/png"),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::PlantUml => "PlantUML",
             Self::D2 => "D2",
+            Self::Mermaid | Self::Canvas => "Mermaid",
+            Self::Kroki(lang) => lang,
         }
     }
 }
@@ -41,6 +103,7 @@ pub struct Drawing {
 pub enum Part {
     Markdown(String),
     Drawing(Drawing),
+    Code { language: String, source: String },
 }
 
 pub fn split(text: &str) -> Vec<Part> {
@@ -50,11 +113,7 @@ pub fn split(text: &str) -> Vec<Part> {
         let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event else {
             continue;
         };
-        let engine = match info.trim().to_ascii_lowercase().as_str() {
-            "plantuml" | "puml" => Engine::PlantUml,
-            "d2" => Engine::D2,
-            _ => continue,
-        };
+        let language = info.trim().to_ascii_lowercase();
         // CommonMark also closes a fence at EOF. Don't run a half-streamed or truncated diagram.
         let block = text[range.clone()].trim_end();
         let Some((first, rest)) = block.split_once('\n') else {
@@ -72,10 +131,19 @@ pub fn split(text: &str) -> Vec<Part> {
         if !before.trim().is_empty() {
             parts.push(Part::Markdown(before.to_owned()));
         }
-        parts.push(Part::Drawing(Drawing {
-            engine,
-            source: format!("{}\n", source.trim_end()),
-        }));
+        let source = format!("{source}\n");
+        if let Some(engine) = Engine::parse(&language) {
+            parts.push(Part::Drawing(Drawing { engine, source }));
+        } else {
+            let language = language
+                .split_whitespace()
+                .next()
+                .unwrap_or("text")
+                .chars()
+                .take(40)
+                .collect();
+            parts.push(Part::Code { language, source });
+        }
         offset = range.end;
     }
     if !text[offset..].trim().is_empty() {
@@ -93,13 +161,14 @@ mod tests {
         let text = "这不是图：`a -> b`\n\n```rust\nlet a = 0;\n```\n\n```PuMl\n@startuml\nA -> B\n@enduml\n```\n";
         let input = format!("{text}\n~~~d2\na -> b\n~~~\n尾声\n```plantuml\n未写完");
         let parts = split(&input);
-        assert!(matches!(&parts[0],Part::Markdown(md) if md.contains("let a = 0;")));
+        assert!(matches!(&parts[0], Part::Markdown(md) if md.contains("这不是图")));
+        assert!(matches!(&parts[1], Part::Code { source, .. } if source.contains("let a = 0;")));
         assert!(
-            matches!(&parts[1],Part::Drawing(Drawing{engine: Engine::PlantUml,source}) if source.contains("A -> B"))
+            matches!(&parts[2],Part::Drawing(Drawing{engine: Engine::PlantUml,source}) if source.contains("A -> B"))
         );
-        assert!(matches!(&parts[2],Part::Drawing(Drawing{engine: Engine::D2,source}) if source=="a -> b\n"));
-        assert!(matches!(&parts[3],Part::Markdown(md) if md.contains("未写完")));
-        assert_eq!(parts.len(), 4);
+        assert!(matches!(&parts[3],Part::Drawing(Drawing{engine: Engine::D2,source}) if source=="a -> b\n"));
+        assert!(matches!(&parts[4],Part::Markdown(md) if md.contains("未写完")));
+        assert_eq!(parts.len(), 5);
     }
 
     #[test]
@@ -111,7 +180,7 @@ mod tests {
             "````text\n```d2\na -> b\n```\n````",
             "```d2\na -> b\n``` trailing",
         ] {
-            assert_eq!(split(input), vec![Part::Markdown(input.into())]);
+            assert!(split(input).iter().all(|p| !matches!(p, Part::Drawing(_))));
         }
     }
 
@@ -122,5 +191,45 @@ mod tests {
         let s = compose("画出状态转移", true);
         assert!(s.starts_with("画出状态转移") && s.contains("plantuml") && s.contains("d2"));
         assert!(s.contains("状态") && s.contains("时序") && s.contains("甘特"));
+    }
+}
+
+#[cfg(test)]
+mod ripple_tests {
+    use super::*;
+
+    #[test]
+    fn visual_editor_recognizes_only_finished_explicit_message_blocks() {
+        let source = "先审查\n```mermaid\nflowchart LR\n A[申请] --> B{通过?}\n```\n\n```java\nint a = 2;  \n```";
+        let parts = split(source);
+        assert_eq!(parts.len(), 3);
+        assert!(matches!(&parts[1], Part::Drawing(d) if d.engine.label() == "Mermaid"));
+        assert!(
+            matches!(&parts[2], Part::Code { language, source } if language=="java" && source=="int a = 2;  \n")
+        );
+        assert!(matches!(
+            &split("```mermaid\nflowchart LR\nA-->B")[0],
+            Part::Markdown(_)
+        ));
+    }
+
+    #[test]
+    fn kroki_formats_use_a_fixed_allowlist() {
+        for name in [
+            "bpmn",
+            "graphviz",
+            "dbml",
+            "ditaa",
+            "excalidraw",
+            "tikz",
+            "vega-lite",
+            "c4plantuml",
+        ] {
+            assert!(matches!(
+                &split(&format!("```{name}\nsource\n```"))[0],
+                Part::Drawing(_)
+            ));
+        }
+        assert!(!matches!(&split("```../../../ext\nsource\n```")[0], Part::Drawing(_)));
     }
 }

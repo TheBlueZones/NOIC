@@ -1,0 +1,4 @@
+#!/bin/sh
+# Kroki supplies plain ASCII art on stdin. PlantUML ships Ditaa inside its sandboxed jar.
+set -eu
+{ printf '%s\n' '@startditaa'; cat; printf '\n%s\n' '@endditaa'; } | "$NOIC_KROKI/plantuml" -pipe -tpng -failfast2

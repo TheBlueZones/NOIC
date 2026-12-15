@@ -17,6 +17,14 @@ resvg = { version = "0.45.1", default-features = false, features = ["text", "sys
 pulldown-cmark = { version = "0.13", default-features = false }
 libc = "0.2"
 base64 = "0.22"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+similar = "2"
+sha2 = "0.10"
+syntect = { version = "5.3", default-features = false, features = [
+    "default-syntaxes", "default-themes", "regex-fancy",
+] }
 
 [features]
 window-test = []

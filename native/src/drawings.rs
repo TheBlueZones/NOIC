@@ -1,6 +1,6 @@
 use crate::diagram::{Drawing, Engine};
-use crate::kroki::Service;
-use eframe::egui::{self, ColorImage, TextureHandle, Ui};
+use crate::kroki::Image;
+use eframe::egui::{self, ColorImage, TextureHandle};
 use std::collections::HashMap;
 use std::sync::{
     Arc,
@@ -9,12 +9,12 @@ use std::sync::{
 };
 use std::time::Duration;
 
-type Rendered = Result<ColorImage, String>;
+type Rendered = Result<Image, String>;
 
 enum Frame {
     Pending,
     Failed(String),
-    Ready { pixels: ColorImage, texture: TextureHandle },
+    Ready { image: Image, texture: TextureHandle },
 }
 
 pub struct Drawings {
@@ -23,8 +23,6 @@ pub struct Drawings {
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
     cache: HashMap<Drawing, Frame>,
-    expanded: Option<Drawing>,
-    zoom: f32,
     pub note: String,
 }
 
@@ -46,14 +44,8 @@ impl Drawings {
                     }
                     _ => break,
                 };
-                let result = (|| {
-                    crate::kroki::validate(&drawing)?;
-                    if server.is_none() {
-                        server = Some(Service::launch(&crate::resources().join("kroki"))?);
-                    }
-                    server.as_mut().unwrap().render(&drawing)
-                })();
-                if result.is_err() {
+                let result = crate::kroki::render(&mut server, &drawing);
+                if result.is_err() && drawing.engine.kroki_path().is_some() {
                     server = None;
                 }
                 if send.send((drawing, result)).is_err() {
@@ -68,24 +60,21 @@ impl Drawings {
             stop,
             worker: Some(worker),
             cache: HashMap::new(),
-            expanded: None,
-            zoom: 1.,
             note: String::new(),
         }
     }
 
     pub fn clear(&mut self) {
         self.cache.clear();
-        self.expanded = None;
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
         while let Ok((drawing, pixels)) = self.results.try_recv() {
             if let Some(entry) = self.cache.get_mut(&drawing) {
                 *entry = match pixels {
-                    Ok(pixels) => Frame::Ready {
-                        texture: ctx.load_texture("kroki", pixels.clone(), Default::default()),
-                        pixels,
+                    Ok(image) => Frame::Ready {
+                        texture: ctx.load_texture("kroki", image.pixels.clone(), Default::default()),
+                        image,
                     },
                     Err(message) => Frame::Failed(message),
                 };
@@ -99,8 +88,17 @@ impl Drawings {
 
     pub fn request(&mut self, d: &Drawing) {
         // Avoid loading an entire long conversation worth of images into GPU memory.
-        if self.cache.len() >= 8 {
-            self.cache.clear();
+        if self.cache.len() >= 12 && !self.cache.contains_key(d) {
+            if let Some(key) = self
+                .cache
+                .iter()
+                .find(|(_, v)| !matches!(v, Frame::Pending))
+                .map(|(k, _)| k.clone())
+            {
+                self.cache.remove(&key);
+            } else {
+                return;
+            }
         }
         let state = match self.requests.as_ref().unwrap().try_send(d.clone()) {
             Ok(()) => Frame::Pending,
@@ -109,115 +107,21 @@ impl Drawings {
         self.cache.insert(d.clone(), state);
     }
 
-    pub fn inline(&mut self, ui: &mut Ui, d: &Drawing, max_height: f32) {
-        egui::Frame::new()
-            .inner_margin(12)
-            .corner_radius(10)
-            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(d.engine.label());
-                    ui.weak("· 本地渲染");
-                    if ui.small_button("复制源码").clicked() {
-                        ui.ctx().copy_text(d.source.clone());
-                        self.note = "已复制源码".into();
-                    }
-                    if self.ready(d) && ui.small_button("放大查看").clicked() {
-                        self.expand(d);
-                    }
-                    self.actions(ui, d);
-                });
-                if !self.cache.contains_key(d) && self.cache.len() < 8 {
-                    self.request(d);
-                }
-                match self.cache.get(d) {
-                    Some(Frame::Pending) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("正在绘制…");
-                        });
-                    }
-                    Some(Frame::Ready { texture, .. }) => {
-                        let size = texture.size_vec2();
-                        let scale = (ui.available_width() / size.x).min(max_height / size.y).min(1.0);
-                        let image = egui::Image::new((texture.id(), size * scale)).sense(egui::Sense::click());
-                        if ui
-                            .vertical_centered(|ui| ui.add(image).on_hover_text("缩放和导出"))
-                            .inner
-                            .clicked()
-                        {
-                            self.expand(d);
-                        }
-                    }
-                    other => {
-                        if let Some(Frame::Failed(reason)) = other {
-                            ui.colored_label(ui.visuals().warn_fg_color, reason);
-                        }
-                        if ui.button("重新绘制").clicked() {
-                            self.request(d);
-                        }
-                    }
-                }
-                ui.collapsing("图表源码", |ui| {
-                    ui.monospace(&d.source);
-                });
-            });
-    }
-
-    fn actions(&mut self, ui: &mut Ui, d: &Drawing) {
-        if let Some(Frame::Ready { pixels, .. }) = self.cache.get(d) {
-            if ui.small_button("复制图片").clicked() {
-                ui.ctx().copy_image(pixels.clone());
-                self.note = "已复制图片".into();
-            }
-            if ui.small_button("导出 PNG").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("PNG", &["png"])
-                    .set_file_name("NOIC.png")
-                    .save_file()
-            {
-                self.note = match save_png(pixels, &path) {
-                    Ok(()) => "已保存图片".into(),
-                    Err(e) => e.to_string(),
-                };
-            }
+    pub fn image(&self, d: &Drawing) -> Option<&Image> {
+        match self.cache.get(d) {
+            Some(Frame::Ready { image, .. }) => Some(image),
+            _ => None,
         }
     }
 
-    fn expand(&mut self, d: &Drawing) {
-        self.expanded = Some(d.clone());
-        self.zoom = 1.;
-    }
-
-    pub fn zoom_window(&mut self, ctx: &egui::Context) {
-        let Some(d) = self.expanded.clone() else { return };
-        let mut open = true;
-        egui::Window::new("查看图表")
-            .open(&mut open)
-            .default_size(ctx.content_rect().size() * 0.78)
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("缩小").clicked() {
-                        self.zoom = (self.zoom / 1.25).max(0.1);
-                    }
-                    ui.label(format!("{:.0}%", self.zoom * 100.));
-                    if ui.button("放大").clicked() {
-                        self.zoom = (self.zoom * 1.25).min(6.);
-                    }
-                    if ui.button("原始大小").clicked() {
-                        self.zoom = 1.;
-                    }
-                    self.actions(ui, &d);
-                });
-                if let Some(Frame::Ready { texture, .. }) = self.cache.get(&d) {
-                    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.image((texture.id(), texture.size_vec2() * self.zoom));
-                    });
-                }
-            });
-        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.expanded = None;
+    pub fn texture(&mut self, d: &Drawing) -> Result<Option<&TextureHandle>, String> {
+        if !self.cache.contains_key(d) {
+            self.request(d);
+        }
+        match self.cache.get(d) {
+            Some(Frame::Ready { texture, .. }) => Ok(Some(texture)),
+            Some(Frame::Failed(message)) => Err(message.clone()),
+            _ => Ok(None),
         }
     }
 }
@@ -245,6 +149,14 @@ pub fn save_png(pixels: &ColorImage, path: &std::path::Path) -> image::ImageResu
 }
 
 pub const SAMPLES: &[(&str, Engine, &str)] = &[
+    (
+        "退款流程",
+        Engine::Mermaid,
+        concat!(
+            "flowchart LR\n  A[申请退款] --> B{审核通过?}\n  B -->|是| C[原路退款]\n",
+            "  C --> D[退款完成]\n  B -->|否| E[记录原因]\n  E --> F[通知用户]\n",
+        ),
+    ),
     (
         "调用时序",
         Engine::PlantUml,
@@ -283,6 +195,27 @@ pub const SAMPLES: &[(&str, Engine, &str)] = &[
         "项目计划",
         Engine::PlantUml,
         "@startgantt\n[开发] lasts 4 days\nthen [验收] lasts 2 days\n@endgantt",
+    ),
+    (
+        "系统上下文",
+        Engine::Kroki("c4plantuml"),
+        concat!(
+            "@startuml\n!include <C4/C4_Context>\nPerson(user, \"用户\")\n",
+            "System(app, \"NOIC\")\nRel(user, app, \"绘图\")\n@enduml",
+        ),
+    ),
+    (
+        "架构视图",
+        Engine::Kroki("structurizr"),
+        concat!(
+            "workspace {\n model {\n user = person \"用户\"\n app = softwareSystem \"NOIC\"\n",
+            " user -> app \"绘图\"\n }\n views {\n systemContext app {\n include *\n autoLayout\n }\n }\n}",
+        ),
+    ),
+    (
+        "文本框图",
+        Engine::Kroki("ditaa"),
+        "+------+      +------+\n| NOIC |----->| PNG  |\n+------+      +------+",
     ),
 ];
 

@@ -1,4 +1,4 @@
-"""Run the real native window, Python service, scripted local model and both offline renderers."""
+"""Run the real native window, Python service, scripted local model and offline renderers."""
 import json
 import os
 import subprocess
@@ -83,6 +83,12 @@ def main():
                     file = home / f"{name}.png"
                     assert file.stat().st_size > 12000
                     (build / f"native-{profile}-{name}.png").write_bytes(file.read_bytes())
+                subprocess.run([exe], env={**env, "NOIC_CARD_TEST": "1"}, cwd=root, check=True, timeout=40)
+                for name in ("reply", "split", "canvas", "renamed", "code", "replay", "account"):
+                    file = home / f"{name}.png"
+                    assert file.stat().st_size > 12000
+                    (build / f"native-{profile}-{name}.png").write_bytes(file.read_bytes())
+                print(f"{profile}: working copies, split, canvas, code, account and replay OK", flush=True)
                 print(f"{profile}: chat, diagrams, archive/restore, editor, staging and commit dialog OK", flush=True)
             assert len(server.requests) == 4
             for request in (server.requests[0], server.requests[-1]):

@@ -178,46 +178,72 @@ impl App {
         let mut move_to = None;
         let mut remove = None;
         egui::SidePanel::left("projects")
-            .default_width(265.)
+            .default_width(252.)
             .width_range(220.0..=385.)
-            .frame(Frame::new().fill(self.palette.side).inner_margin(15))
+            .frame(Frame::new().fill(self.palette.side).inner_margin(13))
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.;
                 ui.horizontal(|ui| {
-                    self.logo(ui, 95.);
+                    ui.add_space(8.);
+                    self.logo(ui, 82.);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("＋ 项目").clicked() {
+                        if tool(ui, "side", "收起侧栏  ⌘B") {
+                            self.sidebar = false;
+                        }
+                    });
+                });
+                ui.add_space(18.);
+                if ripple::nav(ui, "new", "新建对话", "⌘ N", false) {
+                    new_group = Some(self.group.clone());
+                }
+                if ripple::nav(ui, "search", "搜索对话", "⌘ K", self.search_open) {
+                    self.search_open = !self.search_open;
+                    self.results = Value::Null;
+                    self.query.clear();
+                    if self.search_open {
+                        ui.memory_mut(|m| m.request_focus(egui::Id::new("search")));
+                    }
+                }
+                if self.search_open {
+                    let search = ui.add(
+                        TextEdit::singleline(&mut self.query)
+                            .id(egui::Id::new("search"))
+                            .hint_text("输入关键词，回车查找")
+                            .desired_width(f32::INFINITY),
+                    );
+                    if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.is_empty() {
+                        self.bridge.go(Action::Search(self.query.clone()));
+                    }
+                    if search.changed() {
+                        self.results = Value::Null;
+                    }
+                }
+                if ripple::nav(ui, "flow", "图表", "", false) {
+                    self.show_settings = false;
+                    self.cards.open_studio(0);
+                }
+                if ripple::nav(ui, "code", "代码", "", false) {
+                    if self.chat.state["id"].is_string() {
+                        self.workbench.open(&mut self.bridge);
+                    } else {
+                        self.drawings.note = "选择一个已有会话即可打开项目工作台".into();
+                    }
+                }
+                ui.add_space(13.);
+                ui.horizontal(|ui| {
+                    ui.add_space(5.);
+                    ui.weak("项目");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if tool(ui, "plus", "新建项目分类") {
                             self.edit_group = Some((String::new(), String::new()));
                         }
                     });
                 });
-                ui.add_space(9.);
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 35.],
-                        Button::new(RichText::new("＋  新会话").color(self.palette.accent))
-                            .fill(self.palette.tint)
-                            .corner_radius(8),
-                    )
-                    .clicked()
-                {
-                    new_group = Some(self.group.clone());
-                }
-                let search = ui.add(
-                    TextEdit::singleline(&mut self.query)
-                        .hint_text("搜索历史消息，回车确认")
-                        .desired_width(f32::INFINITY),
-                );
-                if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.is_empty() {
-                    self.bridge.go(Action::Search(self.query.clone()));
-                }
-                if search.changed() {
-                    self.results = Value::Null;
-                }
                 if !self.task_error.is_empty() {
                     ui.weak(&self.task_error);
                 }
                 ScrollArea::vertical()
-                    .max_height((ui.available_height() - 92.).max(60.))
+                    .max_height((ui.available_height() - 73.).max(60.))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if !self.results.is_null() {
@@ -232,6 +258,7 @@ impl App {
                             }
                             return;
                         }
+                        self.cards.conversation_links(ui);
                         for ticket in rows(&self.tasks["development"]) {
                             let id = text(&ticket["id"]);
                             let active = text(&ticket["active"]);
@@ -267,7 +294,11 @@ impl App {
                             }
                         }
                         for name in self.projects.groups.keys().map(String::as_str).chain([""]) {
-                            let label = if name.is_empty() { "未分类" } else { name };
+                            let label = if name.is_empty() {
+                                "最近对话 · 未分类"
+                            } else {
+                                name
+                            };
                             let mut tasks = grouped.remove(name).unwrap_or_default();
                             tasks.sort_by_key(|row| row["pinned"] != true);
                             ui.push_id(name, |ui| {
@@ -277,7 +308,9 @@ impl App {
                                     self.palette.ink
                                 };
                                 ui.horizontal(|ui| {
+                                    ui.style_mut().visuals.button_frame = false;
                                     if !name.is_empty() {
+                                        ui.add(ripple::icon(ui, "folder", self.palette.accent, 16.));
                                         ui.menu_button("···", |ui| {
                                             if ui.button("重命名").clicked() {
                                                 self.edit_group = Some((name.into(), name.into()));
@@ -304,7 +337,8 @@ impl App {
                                     let id = text(&row["id"]);
                                     ui.push_id(id, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.menu_button("→", |ui| {
+                                            ui.style_mut().visuals.button_frame = false;
+                                            ui.menu_button("···", |ui| {
                                                 ui.weak("移至项目");
                                                 for target in
                                                     self.projects.groups.keys().map(String::as_str).chain([""])
@@ -326,29 +360,43 @@ impl App {
                                 ui.add_space(4.);
                             });
                         }
-                        if ui.small_button("已归档").clicked() {
+                        if ui
+                            .add(caption(ui, "inbox", "已归档").frame_when_inactive(false))
+                            .clicked()
+                        {
                             self.show_archive = true;
                             self.archive = Value::Null;
                             self.bridge.go(Action::Archived);
                         }
                     });
                 ui.separator();
+                ui.add_space(6.);
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(self.floating, "进度悬浮窗").clicked() {
-                        self.floating = !self.floating;
-                        self.next_poll = Instant::now();
-                        ctx.request_repaint();
-                    }
-                    if ui.button("本地图表").clicked() {
-                        self.show_studio = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("设置").clicked() {
-                        self.show_settings = true;
-                        self.bridge.go(Action::Settings);
-                    }
-                    ui.weak(format!("NOIC  {}", env!("CARGO_PKG_VERSION")));
+                    let (rect, _) = ui.allocate_exact_size(vec2(35., 35.), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 17., self.palette.action);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "N",
+                        egui::FontId::proportional(16.),
+                        self.palette.base,
+                    );
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - 83.).max(70.));
+                        ui.label(RichText::new("NOIC").size(13.).strong());
+                        ui.small("本地工作区");
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().button_padding = vec2(5., 4.);
+                        if tool(ui, "gear", "设置") {
+                            self.open_preferences();
+                        }
+                        if tool(ui, "activity", "进度悬浮窗") {
+                            self.floating = !self.floating;
+                            self.next_poll = Instant::now();
+                            ctx.request_repaint();
+                        }
+                    });
                 });
             });
         if let Some(id) = open {

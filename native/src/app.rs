@@ -1,14 +1,17 @@
 use crate::bridge::{Action, Bridge, Update};
+use crate::cards::{Cards, Key as BlockKey};
 use crate::chat::{Conversation, Message, rows, text};
-use crate::diagram::{self, Drawing, Engine, Part};
-use crate::drawings::{Drawings, SAMPLES};
+use crate::diagram::{self, Part};
+use crate::drawings::Drawings;
 use crate::workbench::Workbench;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use eframe::egui::{self, Button, Color32, Context, Frame, Key, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
+use eframe::egui::{self, Button, Context, Frame, Key, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Instant;
+#[path = "preferences.rs"]
+mod preferences;
 #[path = "sidebar.rs"]
 mod sidebar;
 use sidebar::Projects;
@@ -17,39 +20,7 @@ use sidebar::phase;
 
 const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始执行，包括调用工具。";
 
-struct Palette {
-    base: Color32,
-    side: Color32,
-    surface: Color32,
-    border: Color32,
-    accent: Color32,
-    tint: Color32,
-    ink: Color32,
-}
-
-fn rgb(hex: u32) -> Color32 {
-    let [_, r, g, b] = hex.to_be_bytes();
-    Color32::from_rgb(r, g, b)
-}
-impl Palette {
-    fn new(dark: bool) -> Self {
-        let [base, side, surface, border, accent, tint, ink] = if dark {
-            [0x171c21, 0x12161b, 0x20272d, 0x303b43, 0x93dacf, 0x203b3b, 0xe1e9eb]
-        } else {
-            [0xfcfdfd, 0xf2f6f7, 0xffffff, 0xdce6e8, 0x1a7476, 0xe2f2ef, 0x22323c]
-        }
-        .map(rgb);
-        Self {
-            base,
-            side,
-            surface,
-            border,
-            accent,
-            tint,
-            ink,
-        }
-    }
-}
+use crate::ripple::{self, Palette, caption, centered, style, tool};
 
 fn install_fonts(ctx: &Context) {
     let mut fonts = egui::FontDefinitions::default();
@@ -71,43 +42,17 @@ fn install_fonts(ctx: &Context) {
             break;
         }
     }
+    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Menlo.ttc") {
+        fonts
+            .font_data
+            .insert("Menlo".into(), egui::FontData::from_owned(bytes).into());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, "Menlo".into());
+    }
     ctx.set_fonts(fonts);
-}
-
-fn style(ctx: &Context, dark: bool) -> Palette {
-    let p = Palette::new(dark);
-    let mut visuals = if dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-    visuals.panel_fill = p.base;
-    visuals.window_fill = p.surface;
-    visuals.extreme_bg_color = p.side;
-    visuals.faint_bg_color = p.tint;
-    visuals.selection.bg_fill = p.tint;
-    visuals.selection.stroke = Stroke::new(1., p.accent);
-    visuals.hyperlink_color = p.accent;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1., p.border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1., p.ink);
-    visuals.widgets.inactive.weak_bg_fill = p.side;
-    visuals.widgets.hovered.weak_bg_fill = p.tint;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1., p.border);
-    visuals.widgets.active.bg_stroke = Stroke::new(1., p.accent);
-    ctx.set_visuals(visuals);
-    ctx.style_mut(|s| {
-        s.spacing.item_spacing = vec2(8., 8.);
-        s.spacing.button_padding = vec2(10., 6.);
-        s.spacing.interact_size = vec2(34., 28.);
-        for (key, size) in [
-            (egui::TextStyle::Body, 15.),
-            (egui::TextStyle::Button, 14.),
-            (egui::TextStyle::Small, 12.),
-        ] {
-            s.text_styles.insert(key, egui::FontId::proportional(size));
-        }
-    });
-    p
 }
 
 #[derive(Default)]
@@ -194,11 +139,12 @@ pub struct App {
     queue: bool,
     sidebar: bool,
     show_settings: bool,
-    show_studio: bool,
-    sample: Drawing,
-    preview: Option<Drawing>,
+    preference: usize,
+    search_open: bool,
+    show_key: bool,
     markdown: CommonMarkCache,
     drawings: Drawings,
+    cards: Cards,
     palette: Palette,
     dark: bool,
     mark: [egui::TextureHandle; 2],
@@ -217,7 +163,6 @@ impl App {
         });
         let mut bridge = Bridge::connect(ctx);
         bridge.go(Action::Home(None));
-        let (_, engine, s) = SAMPLES[0];
         let home = std::env::var_os("NOIC_HOME")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
@@ -261,14 +206,12 @@ impl App {
             queue: false,
             sidebar: true,
             show_settings: false,
-            show_studio: false,
-            sample: Drawing {
-                engine,
-                source: s.into(),
-            },
-            preview: None,
+            preference: 0,
+            search_open: false,
+            show_key: false,
             markdown: CommonMarkCache::default(),
             drawings: Drawings::new(ctx),
+            cards: Cards::new(home.join("native-cards")),
             palette: style(ctx, true),
             dark: true,
             mark,
@@ -294,7 +237,7 @@ impl App {
     }
 
     fn navigate(&mut self, action: Action) -> bool {
-        if self.sending || self.disconnected || self.workbench.prevent_leave() {
+        if self.sending || self.disconnected || self.workbench.prevent_leave() || !self.cards.leave() {
             return false;
         }
         let draft = std::mem::take(&mut self.draft);
@@ -311,6 +254,7 @@ impl App {
         self.markdown = Default::default();
         self.title.clear();
         self.error.clear();
+        self.search_open = false;
         self.query.clear();
         self.results = Value::Null;
         self.workbench = Workbench::default();
@@ -425,34 +369,67 @@ impl App {
         }
     }
 
+    fn toggle_theme(&mut self) {
+        let theme = if self.dark { "light" } else { "dark" };
+        self.bridge
+            .go(Action::Global("settings", json!({"key":"web_theme","value":theme})));
+    }
+
     fn header(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("header")
-            .frame(Frame::new().fill(self.palette.base).inner_margin(14))
+            .exact_height(60.)
+            .frame(
+                Frame::new()
+                    .fill(self.palette.base)
+                    .inner_margin(egui::Margin::symmetric(21, 15)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("☰").on_hover_text("切换侧栏").clicked() {
-                        self.sidebar = !self.sidebar;
+                    if !self.sidebar && tool(ui, "side", "展开侧栏  ⌘B") {
+                        self.sidebar = true;
                     }
+                    let title = if self.title.is_empty() {
+                        "新对话"
+                    } else {
+                        &self.title
+                    };
                     ui.allocate_ui_with_layout(
-                        vec2((ui.available_width() - 245.).max(100.), 32.),
+                        vec2((ui.available_width() - 170.).max(70.), 29.),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            let title = if self.title.is_empty() {
-                                "新会话"
-                            } else {
-                                &self.title
-                            };
-                            ui.add(egui::Label::new(RichText::new(title).strong().size(16.)).truncate());
+                            if !self.group.is_empty() && ui.available_width() > 330. {
+                                let w = (ui.available_width() * 0.34).min(175.);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(
+                                            self.group.chars().take((w / 15.) as usize).collect::<String>(),
+                                        )
+                                        .size(14.)
+                                        .weak(),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&self.group);
+                                ui.weak("  /  ");
+                            }
+                            ui.add(egui::Label::new(RichText::new(title).strong().size(14.)).truncate());
                         },
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(if self.dark { "浅色" } else { "深色" }).clicked() {
-                            let theme = if self.dark { "light" } else { "dark" };
-                            self.bridge
-                                .go(Action::Global("settings", json!({"key":"web_theme","value":theme})));
-                        }
-                        if self.chat.state["id"].is_string() {
-                            ui.menu_button("会话", |ui| {
+                        ui.style_mut().visuals.button_frame = false;
+                        ui.menu_button("•••", |ui| {
+                            ui.style_mut().visuals.button_frame = true;
+                            ui.set_max_width(265.);
+                            if ui.button("刷新").clicked() {
+                                self.bridge.go(Action::Refresh);
+                                ui.close();
+                            }
+                            if ui.button("设置").clicked() {
+                                self.open_preferences();
+                                ui.close();
+                            }
+                            if self.chat.state["id"].is_string() {
+                                ui.separator();
                                 ui.label("会话名称");
                                 ui.text_edit_singleline(&mut self.title);
                                 if ui.button("保存名称").clicked() {
@@ -478,13 +455,14 @@ impl App {
                                         .go(Action::Session("flag", json!({"name":"archived","on":!archived})));
                                     ui.close();
                                 }
-                            });
-                            if ui.button("工作台").clicked() {
-                                self.workbench.open(&mut self.bridge);
                             }
+                        });
+                        if self.chat.state["id"].is_string() && ui.add(caption(ui, "panel", "工作台")).clicked()
+                        {
+                            self.workbench.open(&mut self.bridge);
                         }
-                        if ui.button("刷新").clicked() {
-                            self.bridge.go(Action::Refresh);
+                        if tool(ui, if self.dark { "sun" } else { "moon" }, "切换深浅主题") {
+                            self.toggle_theme();
                         }
                     });
                 });
@@ -521,250 +499,312 @@ impl App {
 
     fn footer(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("input")
+            .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(self.palette.base)
-                    .inner_margin(egui::Margin::symmetric(24, 16)),
+                    .inner_margin(egui::Margin::symmetric(16, 16)),
             )
-            .show(ctx, |ui| {
-                if !self.error.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(ui.visuals().error_fg_color, &self.error);
-                        if self.disconnected && ui.button("重新连接").clicked() {
-                            self.bridge = Bridge::connect(ctx);
-                            self.disconnected = false;
-                            let next = self.chat.state["id"]
-                                .as_str()
-                                .map(|id| Action::Open(id.into()))
-                                .unwrap_or_else(|| Action::Home(self.cwd.clone()));
-                            // Reattach the same session without disposing an open editor and its draft.
-                            self.bridge.go(next);
-                        }
-                        if !self.disconnected && ui.small_button("关闭").clicked() {
-                            self.error.clear();
-                        }
-                    });
+            .show(ctx, |ui| centered(ui, 820., |ui| self.composer(ui)));
+    }
+
+    fn composer(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let welcome = self.chat.messages.is_empty();
+        let login = self.home["ready"] == false && self.chat.state.is_null();
+        if login && !self.disconnected {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(caption(ui, "external", "连接模型").fill(self.palette.tint))
+                    .clicked()
+                {
+                    self.open_preferences();
                 }
-                self.directory(ui);
-                let needs_trust = self.cwd.is_some() && self.chat.state.is_null() && self.home["trust"].is_null();
-                if needs_trust && !self.loading {
-                    ui.label(format!(
-                        "加载此项目的指令和技能？  {}",
-                        self.cwd.as_deref().unwrap_or_default()
-                    ));
-                    ui.horizontal(|ui| {
-                        for (name, trusted) in [("信任并加载", true), ("不加载", false)] {
-                            if ui.button(name).clicked() {
-                                self.bridge
-                                    .go(Action::Global("trust", json!({"cwd":self.cwd,"trusted":trusted})));
-                            }
-                        }
-                    });
+                ui.small("登录后即可发送，也可以先使用离线画布。");
+            });
+        }
+        if !self.error.is_empty() && !self.error.starts_with("Not signed in") {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                if self.disconnected && ui.button("重新连接").clicked() {
+                    self.bridge = Bridge::connect(&ctx);
+                    self.disconnected = false;
+                    let next = self.chat.state["id"]
+                        .as_str()
+                        .map(|id| Action::Open(id.into()))
+                        .unwrap_or_else(|| Action::Home(self.cwd.clone()));
+                    // Reattach the same session without disposing an open editor and its draft.
+                    self.bridge.go(next);
                 }
-                if self.chat.busy() {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(if self.chat.activity.is_empty() {
-                            "处理中"
-                        } else {
-                            &self.chat.activity
-                        });
-                        let n = rows(&self.chat.state["queued_messages"]).len();
-                        if n > 0 {
-                            ui.weak(format!("排队 {n}"));
-                        }
-                        if self.chat.state["busy"] == true && ui.button("停止").clicked() {
-                            self.bridge.go(Action::Session("interrupt", json!({})));
-                        }
-                    });
+                if !self.disconnected && ui.small_button("关闭").clicked() {
+                    self.error.clear();
                 }
-                let can_send = !self.loading && !self.disconnected && !self.sending && !needs_trust;
-                Frame::new()
-                    .fill(self.palette.surface)
-                    .stroke(Stroke::new(1., self.palette.border))
-                    .corner_radius(14)
-                    .inner_margin(12)
-                    .show(ui, |ui| {
-                        if !self.draft.replies.is_empty() {
-                            ScrollArea::vertical()
-                                .id_salt("quoted-replies")
-                                .max_height(132.)
-                                .show(ui, |ui| {
-                                    let mut remove = None;
-                                    for (i, (quote, answer)) in self.draft.replies.iter_mut().enumerate() {
-                                        ui.horizontal(|ui| {
-                                            if ui.add_enabled(!self.sending, Button::new("×")).clicked() {
-                                                remove = Some(i);
-                                            }
-                                            let title = format!(
-                                                "引用 {} · {}",
-                                                i + 1,
-                                                quote.lines().next().unwrap_or_default()
-                                            );
-                                            ui.add(egui::Label::new(RichText::new(title).weak()).truncate())
-                                                .on_hover_text(quote.as_str());
-                                        });
-                                        ui.add_enabled(
-                                            !self.sending,
-                                            TextEdit::multiline(answer)
-                                                .desired_rows(1)
-                                                .desired_width(f32::INFINITY)
-                                                .hint_text("回复这段引用…"),
-                                        );
-                                    }
-                                    if let Some(i) = remove {
-                                        self.draft.replies.remove(i);
-                                    }
-                                });
-                        }
-                        if !self.draft.images.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                self.draft.images.retain(|path| {
-                                    !ui.small_button(format!(
-                                        "{}  ×",
-                                        path.file_name().unwrap_or_default().to_string_lossy()
-                                    ))
-                                    .clicked()
-                                });
-                            });
-                        }
-                        let input_id = egui::Id::new("input-message");
-                        let shortcut = ui.memory(|m| m.has_focus(input_id))
-                            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
-                        ScrollArea::vertical()
-                            .id_salt("edit-scroll")
-                            .max_height(155.)
-                            .show(ui, |ui| {
-                                ui.add_enabled(
-                                    !self.sending && !self.loading,
-                                    TextEdit::multiline(&mut self.draft.text)
-                                        .id(input_id)
-                                        .desired_width(f32::INFINITY)
-                                        .desired_rows(3)
-                                        .frame(false)
-                                        .hint_text("描述任务，或让 NOIC 画一张图…"),
-                                );
-                            });
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(!self.sending && self.draft.images.len() < 6, Button::new("＋ 图片"))
-                                .clicked()
-                                && let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("图片", &["png", "jpeg", "jpg", "webp"])
-                                    .pick_file()
-                            {
-                                self.draft.images.push(path);
-                            }
-                            ui.small("先复述再执行")
-                                .on_hover_text(format!("发送普通文本时附加：{RESTATE}"));
-                            ui.checkbox(&mut self.auto, "智能绘图")
-                                .on_hover_text(format!("发送时附加以下说明：\n{}", diagram::GUIDE));
-                            if self.chat.busy() {
-                                ui.checkbox(&mut self.queue, "排队");
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let can_send = can_send
-                                    && (!self.draft.text.trim().is_empty()
-                                        || !self.draft.images.is_empty()
-                                        || !self.draft.replies.is_empty());
-                                let label = if self.sending {
-                                    "发送中"
-                                } else if self.chat.busy() && self.queue {
-                                    "排队"
-                                } else {
-                                    "发送 ↑"
-                                };
-                                let send = ui.add_enabled(
-                                    can_send,
-                                    Button::new(RichText::new(label).strong().color(self.palette.base))
-                                        .fill(self.palette.accent)
-                                        .corner_radius(9)
-                                        .min_size(vec2(74., 31.)),
-                                );
-                                if send.clicked() || (can_send && shortcut) {
-                                    self.send();
-                                }
-                                ui.weak(if cfg!(target_os = "macos") {
-                                    "⌘ Enter"
-                                } else {
-                                    "Ctrl Enter"
-                                });
-                            });
-                        });
-                    });
-                let scope = if self.chat.state.is_null() {
-                    &self.home
+            });
+        }
+        if self.cwd.is_some() && self.chat.state.is_null() {
+            self.directory(ui);
+        }
+        let needs_trust = self.cwd.is_some() && self.chat.state.is_null() && self.home["trust"].is_null();
+        if needs_trust && !self.loading {
+            ui.label(format!(
+                "加载此项目的指令和技能？  {}",
+                self.cwd.as_deref().unwrap_or_default()
+            ));
+            ui.horizontal(|ui| {
+                for (name, trusted) in [("信任并加载", true), ("不加载", false)] {
+                    if ui.button(name).clicked() {
+                        self.bridge
+                            .go(Action::Global("trust", json!({"cwd":self.cwd,"trusted":trusted})));
+                    }
+                }
+            });
+        }
+        if self.chat.busy() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if self.chat.activity.is_empty() {
+                    "处理中"
                 } else {
-                    &self.chat.state
-                };
-                ui.horizontal_wrapped(|ui| {
-                    if self.loading {
-                        ui.spinner();
-                        ui.weak("正在连接本机服务");
-                    } else if scope["model"].is_string() {
-                        let label = text(&scope["model"]);
-                        if self.chat.state.is_null() {
-                            ui.weak(label);
-                        } else {
-                            ui.menu_button(label, |ui| {
-                                if ui.button("获取模型列表").clicked() {
-                                    self.bridge.go(Action::Models);
-                                }
-                                for model in rows(&self.models["models"]) {
-                                    if ui.selectable_label(model == label, text(model)).clicked() {
-                                        self.bridge
-                                            .go(Action::Session("config", json!({"key":"model","value":model})));
-                                        ui.close();
+                    &self.chat.activity
+                });
+                let n = rows(&self.chat.state["queued_messages"]).len();
+                if n > 0 {
+                    ui.weak(format!("排队 {n}"));
+                }
+                if self.chat.state["busy"] == true && ui.button("停止").clicked() {
+                    self.bridge.go(Action::Session("interrupt", json!({})));
+                }
+            });
+        }
+        let can_send = !self.loading && !self.disconnected && !self.sending && !needs_trust;
+        Frame::new()
+            .fill(self.palette.surface)
+            .stroke(Stroke::new(1., self.palette.border))
+            .corner_radius(19)
+            .inner_margin(15)
+            .show(ui, |ui| {
+                if !self.draft.replies.is_empty() {
+                    ScrollArea::vertical()
+                        .id_salt("quoted-replies")
+                        .max_height(132.)
+                        .show(ui, |ui| {
+                            let mut remove = None;
+                            for (i, (quote, answer)) in self.draft.replies.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if ui.add_enabled(!self.sending, Button::new("×")).clicked() {
+                                        remove = Some(i);
                                     }
-                                }
-                            });
+                                    let title =
+                                        format!("引用 {} · {}", i + 1, quote.lines().next().unwrap_or_default());
+                                    ui.add(egui::Label::new(RichText::new(title).weak()).truncate())
+                                        .on_hover_text(quote.as_str());
+                                });
+                                ui.add_enabled(
+                                    !self.sending,
+                                    TextEdit::multiline(answer)
+                                        .desired_rows(1)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("回复这段引用…"),
+                                );
+                            }
+                            if let Some(i) = remove {
+                                self.draft.replies.remove(i);
+                            }
+                        });
+                }
+                if !self.draft.images.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        self.draft.images.retain(|path| {
+                            !ui.small_button(format!(
+                                "{}  ×",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            ))
+                            .clicked()
+                        });
+                    });
+                }
+                let input_id = egui::Id::new("input-message");
+                let shortcut = ui.memory(|m| m.has_focus(input_id))
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
+                ScrollArea::vertical()
+                    .id_salt("edit-scroll")
+                    .max_height(155.)
+                    .show(ui, |ui| {
+                        ui.add_enabled(
+                            !self.sending && !self.loading,
+                            TextEdit::multiline(&mut self.draft.text)
+                                .id(input_id)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(if welcome { 3 } else { 2 })
+                                .frame(false)
+                                .hint_text(if welcome {
+                                    "描述一个任务，或直接粘贴代码…"
+                                } else {
+                                    "继续提问，或描述下一个任务…"
+                                }),
+                        );
+                    });
+                ui.horizontal(|ui| {
+                    let can_send = can_send
+                        && (!self.draft.text.trim().is_empty()
+                            || !self.draft.images.is_empty()
+                            || !self.draft.replies.is_empty());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let send = Button::image(ripple::icon(ui, "send", self.palette.base, 19.))
+                            .corner_radius(20)
+                            .fill(self.palette.action)
+                            .min_size(vec2(34., 34.));
+                        let clicked = ui.add_enabled(can_send, send).on_hover_text("发送  ⌘ Enter").clicked();
+                        if clicked || (can_send && shortcut) {
+                            if login {
+                                self.open_preferences();
+                            } else {
+                                self.send();
+                            }
                         }
-                        let effort = text(&scope["reasoning_effort"]);
-                        if !self.chat.state.is_null() && !effort.is_empty() {
-                            ui.menu_button(effort, |ui| {
-                                for name in rows(&scope["efforts"]) {
-                                    if ui.selectable_label(name == effort, text(name)).clicked() {
-                                        self.bridge.go(Action::Session(
-                                            "config",
-                                            json!({"key":"reasoning_effort","value":name}),
-                                        ));
-                                        ui.close();
+                        if self.chat.busy() {
+                            ui.checkbox(&mut self.queue, "排队");
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.style_mut().visuals.button_frame = false;
+                            ui.spacing_mut().button_padding = vec2(5., 4.);
+                            ui.menu_button("＋", |ui| {
+                                ui.style_mut().visuals.button_frame = true;
+                                if ui
+                                    .add_enabled(
+                                        !self.sending && self.draft.images.len() < 6,
+                                        caption(ui, "paperclip", "添加图片"),
+                                    )
+                                    .clicked()
+                                    && let Some(path) = rfd::FileDialog::new()
+                                        .add_filter("图片", &["png", "jpeg", "jpg", "webp"])
+                                        .pick_file()
+                                {
+                                    self.draft.images.push(path);
+                                    ui.close();
+                                }
+                                self.directory(ui);
+                                if ui.add(caption(ui, "flow", "离线画布")).clicked() {
+                                    self.show_settings = false;
+                                    self.cards.open_studio(0);
+                                    ui.close();
+                                }
+                                ui.small("普通消息会附加「先复述再执行」偏好").on_hover_text(RESTATE);
+                            });
+                            ui.separator();
+                            self.models_menu(ui);
+                        });
+                    });
+                });
+            });
+        if !self.drawings.note.is_empty() && ui.small_button(format!("{}  ×", self.drawings.note)).clicked() {
+            self.drawings.note.clear();
+        }
+    }
+
+    fn models_menu(&mut self, ui: &mut Ui) {
+        let scope = if self.chat.state.is_null() {
+            &self.home
+        } else {
+            &self.chat.state
+        };
+
+        if self.loading {
+            ui.spinner();
+            ui.weak("正在连接本机服务");
+        } else if scope["model"].is_string() {
+            let label = text(&scope["model"]);
+            if self.chat.state.is_null() {
+                ui.add(egui::Label::new(RichText::new(label).small()).truncate())
+                    .on_hover_text(label);
+            } else {
+                ui.menu_button(
+                    RichText::new(label.chars().take(20).collect::<String>()).size(13.),
+                    |ui| {
+                        if ui.button("获取模型列表").clicked() {
+                            self.bridge.go(Action::Models);
+                        }
+                        for model in rows(&self.models["models"]) {
+                            if ui.selectable_label(model == label, text(model)).clicked() {
+                                self.bridge
+                                    .go(Action::Session("config", json!({"key":"model","value":model})));
+                                ui.close();
+                            }
+                        }
+                    },
+                );
+            }
+            let effort = text(&scope["reasoning_effort"]);
+            if !self.chat.state.is_null() && !effort.is_empty() {
+                ui.menu_button(format!("思考 · {effort}"), |ui| {
+                    for name in rows(&scope["efforts"]) {
+                        if ui.selectable_label(name == effort, text(name)).clicked() {
+                            self.bridge.go(Action::Session(
+                                "config",
+                                json!({"key":"reasoning_effort","value":name}),
+                            ));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            if ui.available_width() > 175. {
+                ui.small(text(&scope["cost"]));
+            }
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut Ui) {
+        let h = ui.available_height();
+        ScrollArea::vertical()
+            .id_salt("new-chat")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(((h - 388.) * 0.43).max(8.));
+                centered(ui, 774., |ui| {
+                    ripple::waves(ui, &self.mark[self.dark as usize]);
+                    ui.add_space(13.);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("今天想做些什么?").strong().size(28.));
+                    });
+                    ui.add_space(24.);
+                    self.composer(ui);
+                    ui.add_space(15.);
+                    centered(ui, 368., |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (name, title) in [
+                                ("flow", "画一张流程图"),
+                                ("code", "解释一段代码"),
+                                ("git", "检查代码变更"),
+                            ] {
+                                if ui
+                                    .add(
+                                        caption(ui, name, title)
+                                            .stroke(Stroke::new(1., self.palette.border))
+                                            .fill(self.palette.base)
+                                            .min_size(vec2(112., 36.)),
+                                    )
+                                    .clicked()
+                                {
+                                    if !self.draft.text.is_empty() {
+                                        self.draft.text.push('\n');
                                     }
+                                    self.draft.text.push_str(&format!("请帮我{title}："));
+                                    ui.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
                                 }
-                            });
-                        }
-                        ui.weak(text(&scope["cost"]));
-                    }
-                    if self.home["ready"] == false && self.chat.state.is_null() {
-                        ui.weak("请先连接模型，离线绘图可直接使用");
-                    }
-                    if !self.drawings.note.is_empty()
-                        && ui.small_button(format!("{}  ×", self.drawings.note)).clicked()
-                    {
-                        self.drawings.note.clear();
-                    }
+                            }
+                        });
+                    });
                 });
             });
     }
+
     fn content(&mut self, ctx: &Context) {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(self.palette.base).inner_margin(22))
             .show(ctx, |ui| {
                 if self.chat.messages.is_empty() {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space((ui.available_height() * 0.32).max(10.));
-                        self.logo(ui, 193.);
-                        ui.add_space(13.);
-                        let subject = (!self.group.is_empty()).then_some(self.group.as_str());
-                        let hint = subject
-                            .map(|s| format!("在 {s} 中开始新会话"))
-                            .unwrap_or_else(|| "从一个问题开始".into());
-                        ui.label(RichText::new(hint).size(18.).color(self.palette.ink));
-                        ui.add_space(14.);
-                        if ui.button("打开离线绘图台  →").clicked() {
-                            self.show_studio = true;
-                        }
-                    });
+                    self.welcome(ui);
                     return;
                 }
                 ScrollArea::vertical()
@@ -772,105 +812,97 @@ impl App {
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width() - 8.);
-                        for (i, item) in self.chat.messages.iter().enumerate() {
-                            ui.push_id(i, |ui| match item {
-                                Message::User(body) => {
-                                    Frame::new()
-                                        .fill(self.palette.tint)
-                                        .inner_margin(12)
-                                        .corner_radius(12)
-                                        .show(ui, |ui| {
-                                            ui.label(clean_prompt(body));
+                        centered(ui, 820., |ui| {
+                            ui.spacing_mut().item_spacing.y = 12.;
+                            let session = text(&self.chat.state["id"]);
+                            let mut ordinal = 0;
+                            for (i, item) in self.chat.messages.iter().enumerate() {
+                                ui.push_id(i, |ui| match item {
+                                    Message::User(body) => {
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            Frame::new()
+                                                .fill(ui.visuals().widgets.inactive.weak_bg_fill)
+                                                .inner_margin(egui::Margin::symmetric(18, 13))
+                                                .corner_radius(egui::CornerRadius {
+                                                    nw: 19,
+                                                    ne: 19,
+                                                    sw: 19,
+                                                    se: 5,
+                                                })
+                                                .show(ui, |ui| {
+                                                    ui.set_max_width(ui.available_width() * 0.82);
+                                                    ui.label(clean_prompt(body));
+                                                });
                                         });
-                                }
-                                Message::Assistant(raw, parts) => {
-                                    ui.horizontal(|ui| {
-                                        ui.image((self.mark[self.dark as usize].id(), vec2(54., 15.8)));
-                                        if ui.add_enabled(!self.sending, Button::new("引用").small()).clicked() {
-                                            self.quoting = Some(i);
-                                        }
-                                        if ui.small_button("复制回复").clicked() {
-                                            ctx.copy_text(raw.clone());
-                                        }
-                                    });
-                                    if parts.is_empty() {
-                                        ui.label(raw);
                                     }
-                                    for (n, part) in parts.iter().enumerate() {
-                                        ui.push_id(n, |ui| match part {
-                                            Part::Markdown(body) => {
-                                                CommonMarkViewer::new().explicit_image_uri_scheme(true).show(
-                                                    ui,
-                                                    &mut self.markdown,
-                                                    body,
-                                                );
+                                    Message::Assistant(raw, parts) => {
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Image::new((
+                                                    self.mark[self.dark as usize].id(),
+                                                    vec2(22., 18.),
+                                                ))
+                                                .uv(
+                                                    egui::Rect::from_min_max(
+                                                        egui::Pos2::ZERO,
+                                                        egui::pos2(0.298, 1.),
+                                                    ),
+                                                ),
+                                            );
+                                            ui.strong("NOIC");
+                                            ui.style_mut().visuals.button_frame = false;
+                                            if ui.add_enabled(!self.sending, Button::new("引用").small()).clicked()
+                                            {
+                                                self.quoting = Some(i);
                                             }
-                                            Part::Drawing(d) => self.drawings.inline(ui, d, 340.),
+                                            if tool(ui, "copy", "复制回复") {
+                                                ctx.copy_text(raw.clone());
+                                            }
+                                        });
+                                        if parts.is_empty() {
+                                            ui.label(raw);
+                                        }
+                                        for (n, part) in parts.iter().enumerate() {
+                                            ui.push_id(n, |ui| match part {
+                                                Part::Markdown(body) => {
+                                                    CommonMarkViewer::new().explicit_image_uri_scheme(true).show(
+                                                        ui,
+                                                        &mut self.markdown,
+                                                        body,
+                                                    );
+                                                }
+                                                block => {
+                                                    let (language, source) = match block {
+                                                        Part::Code { source, language } => {
+                                                            (language.as_str(), source.as_str())
+                                                        }
+                                                        Part::Drawing(d) => (d.engine.label(), d.source.as_str()),
+                                                        _ => unreachable!(),
+                                                    };
+                                                    let key = BlockKey::new(session, ordinal, n, language, source);
+                                                    self.cards.register(key, language, source);
+                                                    self.cards.inline(ui, &mut self.drawings, key);
+                                                }
+                                            });
+                                        }
+                                        ordinal += 1;
+                                    }
+                                    Message::Tool { title, output } => {
+                                        ui.collapsing(title, |ui| {
+                                            ScrollArea::vertical().max_height(220.).show(ui, |ui| {
+                                                ui.monospace(output);
+                                            });
                                         });
                                     }
-                                }
-                                Message::Tool { title, output } => {
-                                    ui.collapsing(title, |ui| {
-                                        ScrollArea::vertical().max_height(220.).show(ui, |ui| {
-                                            ui.monospace(output);
-                                        });
-                                    });
-                                }
-                                Message::Note(message) => {
-                                    ui.weak(message);
-                                }
-                            });
-                            ui.add_space(10.);
-                        }
+                                    Message::Note(message) => {
+                                        ui.weak(message);
+                                    }
+                                });
+                                ui.add_space(10.);
+                            }
+                        });
                     });
             });
-    }
-
-    fn studio(&mut self, ctx: &Context) {
-        egui::Window::new("离线绘图台")
-            .default_size(vec2(740., ctx.content_rect().height() - 100.))
-            .default_pos([257., 56.])
-            .open(&mut self.show_studio)
-            .constrain(true)
-            .vscroll(true)
-            .show(ctx, |ui| {
-                ui.label("载入示例，或粘贴自己的源码。此处不会调用模型。");
-                ui.horizontal_wrapped(|ui| {
-                    for &(label, engine, source) in SAMPLES {
-                        if ui.button(label).clicked() {
-                            self.sample = Drawing {
-                                engine,
-                                source: source.to_string(),
-                            };
-                            self.preview = Some(self.sample.clone());
-                        }
-                    }
-                });
-                ui.add(
-                    TextEdit::multiline(&mut self.sample.source)
-                        .code_editor()
-                        .desired_rows(6)
-                        .desired_width(f32::INFINITY)
-                        .char_limit(65536),
-                );
-                ui.horizontal(|ui| {
-                    for lang in [Engine::PlantUml, Engine::D2] {
-                        ui.selectable_value(&mut self.sample.engine, lang, lang.label());
-                    }
-                    if ui.button("在本机渲染").clicked() {
-                        self.drawings.request(&self.sample);
-                        self.preview = Some(self.sample.clone());
-                    }
-                });
-                if let Some(d) = &self.preview
-                    && d == &self.sample
-                {
-                    let height = (ctx.content_rect().height() - 460.).clamp(180., 320.);
-                    self.drawings.inline(ui, d, height);
-                }
-            });
-        self.drawings.zoom_window(ctx);
     }
 
     fn panels(&mut self, ctx: &Context) {
@@ -921,7 +953,7 @@ impl App {
                     ui.spinner();
                     return;
                 }
-                ui.label("打开后，可在「会话」菜单中移出归档。");
+                ui.label("打开后，可在右上角「•••」菜单中移出归档。");
                 for row in rows(&self.archive["hits"]) {
                     if session_row(ui, row, &self.chat.state) {
                         open = Some(Action::Open(text(&row["id"]).into()));
@@ -932,89 +964,9 @@ impl App {
             self.navigate(action);
         }
         self.workbench.show(ctx, &mut self.bridge);
-        egui::Window::new("设置")
-            .open(&mut self.show_settings)
-            .default_width(490.)
-            .vscroll(true)
-            .show(ctx, |ui| {
-                ui.strong("本地图表  ·  Kroki");
-                ui.checkbox(&mut self.auto, "发送时附加绘图偏好");
-                ui.label(diagram::GUIDE);
-                ui.weak("只有渲染在本机完成。与模型对话时，消息仍发往所选模型服务。");
-                ui.separator();
-                ui.strong("模型连接");
-                if self.settings.is_null() {
-                    ui.spinner();
-                    return;
-                }
-                ui.label(format!(
-                    "{}  /  {}",
-                    text(&self.settings["provider"]),
-                    text(&self.settings["model"])
-                ));
-                for row in rows(&self.settings["credentials"])
-                    .iter()
-                    .filter(|row| row["present"] == true)
-                {
-                    let active = self.settings["current"] == row["id"];
-                    if ui.selectable_label(active, text(&row["label"])).clicked() && !active {
-                        self.bridge.go(Action::Global("provider", json!({"service":row["id"]})));
-                    }
-                }
-                ui.weak("沿用已有模型连接。切换连接对新建会话生效。");
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("使用 ChatGPT 登录").clicked() {
-                        self.bridge.go(Action::Global("login", json!({"service":"chatgpt"})));
-                    }
-                    if ui.button("刷新连接").clicked() {
-                        self.bridge.go(Action::Settings);
-                        self.bridge.go(Action::Refresh);
-                    }
-                });
-                let signin = &self.settings["signin"];
-                if signin["error"].is_string() {
-                    ui.label("上次登录未完成，请重试。");
-                } else if let Some(url) = login_url(signin) {
-                    ui.hyperlink_to("打开 OpenAI 授权页", url);
-                    ui.label("在浏览器中完成授权，再点「刷新连接」选择 ChatGPT。");
-                }
-                ui.collapsing("添加 API Key", |ui| {
-                    ui.label("保存在本机现有凭据库，作为新会话的默认连接。");
-                    egui::ComboBox::from_id_salt("credential")
-                        .selected_text(&self.key_service)
-                        .show_ui(ui, |ui| {
-                            for row in rows(&self.settings["credentials"]) {
-                                if text(&row["label"]).ends_with(" API key") {
-                                    ui.selectable_value(
-                                        &mut self.key_service,
-                                        text(&row["id"]).to_owned(),
-                                        text(&row["label"]),
-                                    );
-                                }
-                            }
-                        });
-                    ui.add(
-                        TextEdit::singleline(&mut self.key_input)
-                            .password(true)
-                            .hint_text("API Key"),
-                    );
-                    if ui
-                        .add_enabled(!self.key_input.trim().is_empty(), Button::new("保存并使用"))
-                        .clicked()
-                    {
-                        let key = std::mem::take(&mut self.key_input);
-                        self.bridge.go(Action::Global(
-                            "login",
-                            json!({"service":self.key_service,"key":key,"default":true}),
-                        ));
-                    }
-                });
-                ui.separator();
-                ui.strong("会话目录");
-                ui.label(text(&self.settings["paths"]["sessions"]));
-            });
-        if !self.show_settings {
+        if !self.show_settings || !self.show_key || self.preference != 0 {
             self.key_input.clear();
+            self.show_key = false;
         }
     }
 }
@@ -1058,7 +1010,8 @@ fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && self.workbench.prevent_leave() {
+        if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.leave())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
@@ -1067,15 +1020,30 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
             self.sidebar = !self.sidebar;
         }
-        if self.sidebar {
-            self.sidebar(ctx);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
+            self.search_open = true;
+            self.sidebar = true;
+            self.show_settings = false;
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("search")));
         }
         self.activity(ctx);
-        self.header(ctx);
-        self.footer(ctx);
-        self.content(ctx);
+        if self.show_settings {
+            self.preferences(ctx);
+        } else {
+            if self.sidebar
+                && (!self.cards.editing() || (self.cards.is_graph() && ctx.content_rect().width() > 1300.))
+            {
+                self.sidebar(ctx);
+            }
+            if !self.cards.show(ctx, &mut self.drawings) {
+                self.header(ctx);
+                if !self.chat.messages.is_empty() {
+                    self.footer(ctx);
+                }
+                self.content(ctx);
+            }
+        }
         self.panels(ctx);
-        self.studio(ctx);
         #[cfg(feature = "window-test")]
         self.probe(ctx);
         // Never let model-authored Markdown open a local executable or a custom URL handler.

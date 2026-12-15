@@ -9,5 +9,11 @@ These independent programs run locally. Sources for the exact upstream releases:
 - [Eclipse Temurin](https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2)
   21.0.13.1+2 — OpenJDK GPLv2 with Classpath Exception; see `jre/legal/`.
 
+Native rendering and editing also use these Rust libraries (exact versions in `Cargo.lock`):
+
+- [mermaid-rs-renderer](https://crates.io/crates/mermaid-rs-renderer) — MIT.
+- [syntect](https://crates.io/crates/syntect) — MIT; see upstream notices for bundled syntaxes and themes.
+- [similar](https://crates.io/crates/similar) — Apache-2.0.
+
 This developer build is for local validation, not a distributable release. Review licenses and source distribution
 obligations, assemble the complete notices and perform platform signing before distribution.

@@ -1,0 +1,200 @@
+use crate::ripple::{Palette, rgb};
+use eframe::egui::{self, Color32, FontId, TextFormat, Ui, text::LayoutJob};
+use std::sync::LazyLock;
+use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
+
+fn append(job: &mut LayoutJob, text: &str, color: Color32, background: Color32) {
+    job.append(
+        text,
+        0.,
+        TextFormat {
+            font_id: FontId::monospace(13.),
+            color,
+            background,
+            line_height: Some(21.),
+            ..Default::default()
+        },
+    );
+}
+
+fn highlight(src: &str, language: &str, dark: bool) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let p = Palette::new(dark);
+    let clear = Color32::TRANSPARENT;
+    if src.len() > 128 * 1024 || src.lines().any(|line| line.len() > 4096) {
+        append(&mut job, src, p.ink, clear);
+        return job;
+    }
+    if matches!(language, "diff" | "patch") {
+        for line in src.split_inclusive('\n') {
+            let (ink, bg) = match line.as_bytes()[0] {
+                b'+' if dark => (rgb(0x90dccc), rgb(0x19372f)),
+                b'-' if dark => (rgb(0xf8a9ae), rgb(0x3d2328)),
+                b'+' => (rgb(0x116f62), rgb(0xe3f4ee)),
+                b'-' => (rgb(0xb03243), rgb(0xfcebed)),
+                b'@' => (p.accent, p.tint),
+                _ => (p.muted, clear),
+            };
+            append(&mut job, line, ink, bg);
+        }
+        return job;
+    }
+    if language.eq_ignore_ascii_case("mermaid") || language == "mmd" {
+        for piece in src.split_inclusive([' ', '\n', '|', ']', '}', ')']) {
+            let color = match piece.trim() {
+                "flowchart" | "graph" | "sequenceDiagram" | "LR" | "TD" | "TB" => {
+                    if dark {
+                        rgb(0xf2adc9)
+                    } else {
+                        rgb(0xac2864)
+                    }
+                }
+                s if s.contains("--") || s.contains('|') => p.accent,
+                _ => p.ink,
+            };
+            append(&mut job, piece, color, clear);
+        }
+        return job;
+    }
+    static SYNTAX: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+    static THEMES: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+    let Some(syntax) = SYNTAX.find_syntax_by_token(language) else {
+        append(&mut job, src, p.ink, clear);
+        return job;
+    };
+    let theme = &THEMES.themes[if dark { "base16-ocean.dark" } else { "InspiredGitHub" }];
+    let mut h = HighlightLines::new(syntax, theme);
+    for line in src.split_inclusive('\n') {
+        match h.highlight_line(line, &SYNTAX) {
+            Ok(spans) => {
+                for (style, text) in spans {
+                    let color = style.foreground;
+                    let color = if theme.settings.foreground == Some(color) {
+                        p.ink
+                    } else {
+                        Color32::from_rgb(color.r, color.g, color.b)
+                    };
+                    append(&mut job, text, color, clear);
+                }
+            }
+            Err(_) => append(&mut job, line, p.ink, clear),
+        }
+    }
+    job
+}
+
+#[derive(Default)]
+struct Highlighter;
+impl egui::util::cache::ComputerMut<(&str, &str, bool), LayoutJob> for Highlighter {
+    fn compute(&mut self, (src, lang, dark): (&str, &str, bool)) -> LayoutJob {
+        highlight(src, lang, dark)
+    }
+}
+
+fn job(ui: &Ui, text: &str, lang: &str) -> LayoutJob {
+    let dark = ui.visuals().dark_mode;
+    ui.ctx().memory_mut(|m| {
+        m.caches
+            .cache::<egui::util::cache::FrameCache<LayoutJob, Highlighter>>()
+            .get((text, lang, dark))
+    })
+}
+
+pub fn read(ui: &mut Ui, text: &str, lang: &str, wrap: bool) {
+    let scroll = if wrap {
+        egui::ScrollArea::vertical()
+    } else {
+        egui::ScrollArea::both()
+    };
+    scroll.max_height(390.).auto_shrink([false, true]).show(ui, |ui| {
+        let code = egui::Label::new(job(ui, text.strip_suffix('\n').unwrap_or(text), lang)).selectable(true);
+        ui.add(if wrap { code.wrap() } else { code.extend() });
+    });
+}
+
+pub fn edit(ui: &mut Ui, text: &mut String, lang: &str, id: egui::Id) {
+    let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
+        let mut job = job(ui, buffer.as_str(), lang);
+        job.wrap.max_width = width;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
+    egui::ScrollArea::both()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                let line_count = text.split('\n').count();
+                let mut lines = LayoutJob::default();
+                let numbers = (1..=line_count)
+                    .map(|i| format!("{i:>3}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                append(
+                    &mut lines,
+                    &numbers,
+                    ui.visuals().weak_text_color(),
+                    Color32::TRANSPARENT,
+                );
+                ui.add(egui::Label::new(lines).selectable(false).extend());
+                ui.add_space(10.);
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .code_editor()
+                        .frame(false)
+                        .margin(0)
+                        .id(id)
+                        .layouter(&mut layouter)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+        });
+}
+
+pub fn changes(original: &str, current: &str) -> String {
+    use similar::{ChangeTag, TextDiff};
+    if original == current {
+        return String::new();
+    }
+    if original.len() + current.len() > 262144 {
+        return "内容较长，请通过「查看原文」对照".into();
+    }
+    let mut result = String::new();
+    let diff = TextDiff::configure()
+        .timeout(std::time::Duration::from_millis(40))
+        .diff_lines(original, current);
+    for change in diff.iter_all_changes() {
+        result.push_str(match change.tag() {
+            ChangeTag::Equal => continue,
+            ChangeTag::Delete => "- ",
+            ChangeTag::Insert => "+ ",
+        });
+        result.push_str(change.value());
+        if change.missing_newline() {
+            result.push('\n');
+        }
+    }
+    result
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlights_java_and_diff_without_changing_copied_text() {
+        for dark in [false, true] {
+            let source = "public void review(Refund refund) { // 审核\n  return;\n}\n";
+            let job = highlight(source, "java", dark);
+            assert_eq!(job.text, source);
+            assert!(
+                job.sections
+                    .iter()
+                    .any(|s| s.format.color != job.sections[0].format.color)
+            );
+            let diff = highlight("-before\n+after\n", "diff", dark);
+            assert_eq!(diff.text, "-before\n+after\n");
+            assert_ne!(diff.sections[0].format.background, diff.sections[1].format.background);
+        }
+        assert_eq!(changes("one\ntwo\n", "one\nthree\n"), "- two\n+ three\n");
+    }
+}

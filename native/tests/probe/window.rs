@@ -1,6 +1,8 @@
 //! Opt-in visual regression probe. Not part of the normal or packaged binary.
 #[path = "baseline.rs"]
 mod baseline;
+#[path = "ripple.rs"]
+mod ripple;
 use super::*;
 use std::time::Duration;
 
@@ -23,6 +25,9 @@ impl App {
         assert!(self.error.is_empty(), "unexpected UI error: {}", self.error);
         if self.loading || self.sending || self.chat.busy() {
             return;
+        }
+        if std::env::var_os("NOIC_CARD_TEST").is_some() {
+            return self.ripple_probe(ctx, &dir);
         }
         if self.probe.step == 0 {
             self.projects.rename("", "绘图项目").unwrap();
@@ -87,7 +92,7 @@ impl App {
                 return;
             }
         }
-        if self.probe.step == 3 && !self.drawings.ready(&self.sample) {
+        if self.probe.step == 3 && !self.cards.preview_ready(&self.drawings, self.dark) {
             return;
         }
         if matches!(self.probe.step, 4 | 5) {
@@ -167,13 +172,7 @@ impl App {
             }
             2 => {
                 self.floating = false;
-                self.show_studio = true;
-                let (_, engine, source) = SAMPLES[1];
-                self.sample = Drawing {
-                    engine,
-                    source: source.into(),
-                };
-                self.preview = Some(self.sample.clone());
+                self.cards.open_studio(2);
             }
             8 | 12 => {
                 assert!(
@@ -186,7 +185,7 @@ impl App {
                 return;
             }
             _ => {
-                self.show_studio = false;
+                assert!(self.cards.leave());
                 self.bridge
                     .go(Action::Session("flag", json!({"name":"archived","on":true})));
                 self.bridge.go(Action::Archived);

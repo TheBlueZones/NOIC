@@ -1,10 +1,14 @@
 mod api;
 mod app;
 mod bridge;
+mod cards;
 mod chat;
 mod diagram;
 mod drawings;
+mod flow;
 mod kroki;
+mod ripple;
+mod snippet;
 mod workbench;
 
 fn resources() -> std::path::PathBuf {
@@ -28,13 +32,16 @@ fn check_install() -> Result<(), String> {
     if !core.status.success() || String::from_utf8_lossy(&core.stdout).trim() != expected {
         return Err("随包的 Python 核心未能启动或版本不一致".into());
     }
-    let mut service = kroki::Service::launch(&resources().join("kroki"))?;
+    let mut service = None;
     for &(label, engine, source) in drawings::SAMPLES {
-        let image = service.render(&diagram::Drawing {
-            engine,
-            source: source.into(),
-        })?;
-        if !image.pixels.iter().any(|pixel| pixel.a() > 0 && pixel.r() < 180) {
+        let image = kroki::render(
+            &mut service,
+            &diagram::Drawing {
+                engine,
+                source: source.into(),
+            },
+        )?;
+        if !image.pixels.pixels.iter().any(|pixel| pixel.a() > 0 && pixel.r() < 180) {
             return Err(format!("{label} 输出为空"));
         }
     }
@@ -61,6 +68,12 @@ fn main() -> eframe::Result {
         .with_inner_size([1152., 776.])
         .with_min_inner_size([800., 530.])
         .with_icon(icon);
+    #[cfg(feature = "window-test")]
+    let viewport = if std::env::var_os("NOIC_CARD_TEST").is_some() {
+        viewport.with_inner_size([1440., 940.])
+    } else {
+        viewport
+    };
     eframe::run_native(
         "NOIC",
         eframe::NativeOptions {

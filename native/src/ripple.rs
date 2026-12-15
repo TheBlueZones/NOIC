@@ -1,0 +1,298 @@
+//! Shared primitives for the native Ripple surfaces. Icon paths are from the approved prototype.
+use eframe::egui::{self, Align, Align2, Button, Color32, FontId, Frame, Layout, RichText, Stroke, Ui, vec2};
+
+pub fn rgb(hex: u32) -> Color32 {
+    let [_, r, g, b] = hex.to_be_bytes();
+    Color32::from_rgb(r, g, b)
+}
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub base: Color32,
+    pub side: Color32,
+    pub surface: Color32,
+    pub border: Color32,
+    pub accent: Color32,
+    pub tint: Color32,
+    pub ink: Color32,
+    pub muted: Color32,
+    pub code: Color32,
+    pub grid: Color32,
+    pub tile: Color32,
+    pub action: Color32,
+}
+
+impl Palette {
+    pub fn new(dark: bool) -> Self {
+        let [
+            base,
+            side,
+            surface,
+            border,
+            accent,
+            tint,
+            ink,
+            muted,
+            code,
+            grid,
+            tile,
+            action,
+        ] = if dark {
+            [
+                0x191a1d, 0x121315, 0x242529, 0x323339, 0x8bdbcf, 0x1e302f, 0xeeeff1, 0xa9acb7, 0x151619, 0x17181b,
+                0x202125, 0x96d9ce,
+            ]
+        } else {
+            [
+                0xfefefe, 0xf5f6f8, 0xffffff, 0xe0e3e8, 0x11776e, 0xe1f2ee, 0x212328, 0x626876, 0xf6f7f9, 0xfafbfd,
+                0xf7f8fa, 0x367e75,
+            ]
+        }
+        .map(rgb);
+        Self {
+            base,
+            side,
+            surface,
+            border,
+            accent,
+            tint,
+            ink,
+            muted,
+            code,
+            grid,
+            tile,
+            action,
+        }
+    }
+}
+
+pub fn palette(ui: &Ui) -> Palette {
+    Palette::new(ui.visuals().dark_mode)
+}
+
+pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
+    let p = Palette::new(dark);
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    v.panel_fill = p.base;
+    v.window_fill = p.tile;
+    v.extreme_bg_color = p.code;
+    v.faint_bg_color = p.surface;
+    v.selection.bg_fill = if dark { rgb(0x335654) } else { rgb(0xc7e8e3) };
+    v.selection.stroke = Stroke::new(1., p.accent);
+    v.hyperlink_color = p.accent;
+    v.error_fg_color = if dark { rgb(0xf4aba7) } else { rgb(0xad4853) };
+    v.weak_text_color = Some(p.muted);
+    v.code_bg_color = p.code;
+    let border = Stroke::new(1., p.border);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_stroke = border;
+    w.noninteractive.fg_stroke = Stroke::new(1., p.ink);
+    w.inactive.weak_bg_fill = if dark { rgb(0x2a2b30) } else { rgb(0xedeff2) };
+    w.inactive.bg_fill = p.tile;
+    w.inactive.fg_stroke = Stroke::new(1., p.ink);
+    w.inactive.bg_stroke = Stroke::NONE;
+    w.hovered.weak_bg_fill = if dark { rgb(0x34363b) } else { rgb(0xe6e8ed) };
+    w.hovered.bg_stroke = border;
+    w.active.bg_stroke = Stroke::new(1., p.accent);
+    w.active.weak_bg_fill = p.tint;
+    for widget in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        widget.corner_radius = 7.into();
+        widget.expansion = 0.;
+    }
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = vec2(7., 7.);
+        s.spacing.button_padding = vec2(9., 5.);
+        s.spacing.interact_size = vec2(28., 28.);
+        s.visuals.window_corner_radius = 14.into();
+        for (key, size) in [
+            (egui::TextStyle::Body, 15.),
+            (egui::TextStyle::Button, 14.),
+            (egui::TextStyle::Small, 12.),
+            (egui::TextStyle::Heading, 19.),
+        ] {
+            s.text_styles.insert(key, FontId::proportional(size));
+        }
+        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.));
+    });
+    p
+}
+
+pub fn centered(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.vertical_centered(|ui| {
+        let width = width.min(ui.available_width()).max(1.);
+        ui.allocate_ui_with_layout(vec2(width, 0.), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            add(ui);
+        });
+    });
+}
+
+pub fn bar(ui: &mut Ui, fill: Color32, draw: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .fill(fill)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().button_padding = vec2(6., 4.);
+                ui.set_min_height(28.);
+                draw(ui);
+            });
+        });
+}
+
+pub fn icon(ui: &Ui, name: &str, color: Color32, size: f32) -> egui::Image<'static> {
+    let id = egui::Id::new(("ripple-glyph", name));
+    let texture = ui
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let path = glyph(name);
+            let weight = if name == "more" { 3.5 } else { 1.6 };
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                <path d="{path}" fill="none" stroke="white" stroke-width="{weight}"
+                stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+            );
+            let pixels = crate::kroki::svg(svg.as_bytes(), 2., None).expect("embedded icon");
+            let texture = ui.ctx().load_texture(name, pixels, Default::default());
+            ui.ctx().data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
+        });
+    egui::Image::new((texture.id(), vec2(size, size))).tint(color)
+}
+
+pub fn tool(ui: &mut Ui, name: &str, title: &str) -> bool {
+    let image = icon(ui, name, palette(ui).muted, 16.);
+    ui.add(Button::image(image).frame_when_inactive(false).min_size(vec2(28., 28.)))
+        .on_hover_text(title)
+        .clicked()
+}
+
+pub fn caption(ui: &Ui, name: &str, text: &str) -> Button<'static> {
+    Button::image_and_text(icon(ui, name, palette(ui).ink, 15.), RichText::new(text).size(13.)).corner_radius(7)
+}
+
+pub fn nav(ui: &mut Ui, name: &str, title: &str, hint: &str, selected: bool) -> bool {
+    let p = palette(ui);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::click());
+    let color = if selected { p.accent } else { p.ink };
+    if selected || r.hovered() || r.has_focus() || name == "new" {
+        let bg = if selected {
+            p.tint
+        } else if r.hovered() || r.has_focus() {
+            ui.visuals().widgets.hovered.weak_bg_fill
+        } else {
+            ui.visuals().widgets.inactive.weak_bg_fill
+        };
+        ui.painter().rect_filled(rect, 9, bg);
+    }
+    let left = rect.left_center();
+    icon(ui, name, color, 18.).paint_at(ui, egui::Rect::from_center_size(left + vec2(21., 0.), vec2(18., 18.)));
+    ui.painter().text(
+        left + vec2(42., 0.),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(14.),
+        color,
+    );
+    ui.painter().text(
+        rect.right_center() - vec2(12., 0.),
+        Align2::RIGHT_CENTER,
+        hint,
+        FontId::proportional(12.),
+        p.muted,
+    );
+    r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+pub fn waves(ui: &mut Ui, logo: &egui::TextureHandle) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.), egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    for line in 0..12 {
+        let k = line as f32 / 11.;
+        let mut previous = None;
+        for i in 0..120 {
+            let t = i as f32 / 119.;
+            let x = rect.left() + rect.width() * t;
+            let y = (t * 12. + k * 0.8 - 1.9).sin() * 15. + (k - 0.5) * 42.;
+            let pt = egui::pos2(x, rect.center().y + y);
+            let intensity = (t * 6.).min(6. - t * 6.).min((t - 0.5).abs() * 6.).clamp(0., 1.);
+            let color = Color32::from_rgba_unmultiplied((84. + t * 63.) as u8, 168, 194, (38. * intensity) as u8);
+            if let Some(last) = previous {
+                painter.line_segment([last, pt], Stroke::new(0.75, color));
+            }
+            previous = Some(pt);
+        }
+    }
+    let width = (rect.width() * 0.30).min(156.);
+    let size = vec2(width, width * 74. / 253.);
+    egui::Image::new((logo.id(), size)).paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
+}
+
+pub fn glyph(name: &str) -> &'static str {
+    match name {
+        "git" => "M6 4v10M6 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM18 5v4q0 5-11 7",
+        "new" => {
+            "M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M10 14l.65-3.4L18 3.2a1.98,\
+                 1.98 0 0 1 2.8 2.8l-7.5 7.4Z"
+        }
+        "more" => "M5 12h.01M12 12h.01M19 12h.01",
+        "send" => "M12 19V5M5 12l7-7 7 7",
+        "close" => "M6 6l12 12M18 6L6 18",
+        "check" => "M5 12.5l4.5 4.5L19 7.5",
+        "plus" => "M12 5v14M5 12h14",
+        "search" => "M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM20 20l-4.4-4.4",
+        "down" => "M7 10l5 5 5-5",
+        "back" => "M15 6l-6 6 6 6",
+        "external" => "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+        "sun" => {
+            "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2.5v2M12 19.5v2M4.6 4.6L6 6M18 18l1.4 1.4M2.5,\
+                 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"
+        }
+        "moon" => "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
+        "trash" => "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+        "pencil" => "M4 20l4.5-1 10-10a2.1 2.1 0 0 0-3-3l-10 10L4 20zM14 7l3 3",
+        "copy" => "M11 8h8q2 0 2 2v9q0 2-2 2h-8q-2 0-2-2v-9q0-2 2-2ZM5 16q-2 0-2-2V5q0-2 2-2h9q2 0 2 2",
+        "download" => "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
+        "side" => "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16",
+        "file" => "M7 3h7l4 4v14H7zM14 3v4h4",
+        "folder" => "M3 18V6q0-2 2-2h4l2.5 3H19q2 0 2 2v9q0 2-2 2H5q-2 0-2-2Z",
+        "refresh" => "M20 5v5h-5M20 10a8 8 0 1 0-1 7",
+        "panel" => "M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM15 4v16",
+        "code" => "M6.5 7 2 12l4.5 5M17.5 7l4.5 5-4.5 5M14 4l-4 16",
+        "gear" => {
+            "M10.2 5.3L10.6 2.9h2.8l.4 2.4L15.5 6l1.9-1.4 2 2L18 8.5l.7 1.7 2.4.4v2.8l-2.4.4-.7 1\
+                .7 1.4 1.9-2 2L15.5 18l-1.7.7-.4 2.4h-2.8l-.4-2.4L8.5 18l-1.9 1.4-2-2L6 15.5l-.7-1.7\
+                -2.4-.4v-2.8l2.4-.4.7-1.7-1.4-1.9 2-2L8.5 6zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"
+        }
+        "inbox" => "M4 13h4.5l1.5 2.5h4l1.5-2.5H20M4 13l2.5-8h11L20 13v6H4z",
+        "activity" => "M3 12h4l3-7 4 14 3-7h4",
+        "wrap" => "M4 6h16M4 12h12.5a3 3 0 0 1 0 6H13M15 16l-2 2 2 2M4 18h5",
+        "checkCircle" => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8.5 12.5l2.5 2.5 4.5-5",
+        "flow" => "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",
+        "expand" => "M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6",
+        "shrink" => "M4 10h6V4M14 4v6h6M20 14h-6v6M10 20v-6H4",
+        "chat" => "M20.5 11.5A8.5 8.5 0 0 1 8.1 19l-5 1.6 1.6-5A8.5 8.5 0 1 1 20.5 11.5Z",
+        "minus" => "M5 12h14",
+        "pointer" => "M4 3l15 9-7 1.6L9.5 21Z",
+        "connect" => "M5 6h9a5 5 0 0 1 5 5v7M15 15l4 4 4-4M2 3h5v5H2Z",
+        "undo" => "M4 10h11a5.5 5.5 0 0 1 0 11h-4M10 4l-6 6 6 6",
+        "redo" => "M20 10H9a5.5 5.5 0 0 0 0 11h4M14 4l6 6-6 6",
+        "layers" => "m3 8 9-5 9 5-9 5ZM3 12l9 5 9-5M3 16l9 5 9-5",
+        "keyboard" => {
+            "M3 5h18v14H3zM6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M9 15\
+                h6"
+        }
+        "paperclip" => "M20 11 11 20A5.6 5.6 0 0 1 3 12L13 2a4 4 0 0 1 6 6L9 18a2.2 2.2 0 0 1-3-3l9-9",
+        "receipt" => "M5 21V3l3.5 2L12 3l3.5 2L19 3v18l-3.5-2-3.5 2-3.5-2ZM9 10h6M9 14h4",
+        "card" => "M4 5h16q1 0 1 2v10q0 2-2 2H5q-2 0-2-2V7q0-2 1-2ZM3 10h18M7 15h3",
+        _ => "M5 5h14v14H5z",
+    }
+}

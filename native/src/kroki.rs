@@ -6,7 +6,7 @@ use std::io::Read;
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const MAX_PIXELS: u64 = 8_000_000;
@@ -16,10 +16,31 @@ pub fn validate(drawing: &Drawing) -> Result<(), String> {
     if drawing.source.trim().is_empty() || drawing.source.len() > 65536 {
         return Err("图表源码须为 1 至 65,536 字节".into());
     }
-    let lower = drawing.source.to_ascii_lowercase();
-    if lower.contains("!include") || lower.contains("!import") || lower.contains("://") || lower.contains("%load_")
-    {
-        return Err("离线绘图不支持文件引用、网络地址或外部导入".into());
+    for line in drawing.source.lines() {
+        // These are exact names of built-in PlantUML standard-library entries, not file paths.
+        if drawing.engine == Engine::Kroki("c4plantuml")
+            && matches!(
+                line.trim(),
+                "!include <C4/C4_Context>"
+                    | "!include <C4/C4_Container>"
+                    | "!include <C4/C4_Component>"
+                    | "!include <C4/C4_Deployment>"
+                    | "!include <C4/C4_Dynamic>"
+            )
+        {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("!include")
+            || lower.contains("!import")
+            || lower.contains("://")
+            || lower.contains("%load_")
+            || (drawing.engine == Engine::Kroki("structurizr")
+                && (lower.contains('!') || lower.split_whitespace().any(|x| x == "extends")))
+            || (drawing.engine == Engine::Kroki("ditaa") && (lower.contains("@start") || lower.contains("@end")))
+        {
+            return Err("离线绘图不支持文件引用、网络地址或外部导入".into());
+        }
     }
     Ok(())
 }
@@ -64,11 +85,67 @@ pub fn svg(bytes: &[u8], scale: f32, fonts: Option<Arc<usvg::fontdb::Database>>)
     ))
 }
 
+pub struct Image {
+    pub pixels: ColorImage,
+    pub vector: Option<String>,
+}
+
+fn vector_image(xml: String) -> Result<Image, String> {
+    if xml.len() > MAX_RESPONSE as usize {
+        return Err("矢量图过大".into());
+    }
+    static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        db.set_sans_serif_family(if cfg!(target_os = "macos") {
+            "Arial"
+        } else {
+            "DejaVu Sans"
+        });
+        Arc::new(db)
+    });
+    let pixels = svg(xml.as_bytes(), 1.5, Some(Arc::clone(&FONTS)))?;
+    Ok(Image {
+        pixels,
+        vector: Some(xml),
+    })
+}
+
+pub fn render(server: &mut Option<Service>, drawing: &Drawing) -> Result<Image, String> {
+    if drawing.engine == Engine::Canvas {
+        return vector_image(drawing.source.clone());
+    }
+    validate(drawing)?;
+    match drawing.engine {
+        Engine::Mermaid => {
+            // Restrict layout work, not just the final bitmap, for model-produced graphs.
+            let src = &drawing.source;
+            if src.lines().count() > 512 || src.matches("--").count() > 512 {
+                return Err("图表过大，请拆分后预览".into());
+            }
+            let xml = std::panic::catch_unwind(|| mermaid_rs_renderer::render(src))
+                .ok()
+                .and_then(Result::ok)
+                .ok_or("无法解析 Mermaid，请检查语法或切换源码")?;
+            // Never export external links from renderer-generated markup as active content.
+            let mut image = vector_image(xml)?;
+            image.vector = None;
+            Ok(image)
+        }
+        engine if engine.kroki_path().is_some() => {
+            if server.is_none() {
+                *server = Some(Service::launch(&crate::resources().join("kroki"))?);
+            }
+            server.as_mut().unwrap().render(drawing)
+        }
+        _ => Err(format!("尚未内置 {} 引擎，可编辑或复制源码。", drawing.engine.label())),
+    }
+}
+
 pub struct Service {
     child: Child,
     http: Client,
     _dir: tempfile::TempDir,
-    fonts: Option<Arc<usvg::fontdb::Database>>,
 }
 
 impl Service {
@@ -104,6 +181,7 @@ impl Service {
             .env("KROKI_BODY_LIMIT", "65536")
             .env("KROKI_PLANTUML_BIN_PATH", root.join("plantuml"))
             .env("KROKI_D2_BIN_PATH", root.join("d2/bin/d2"))
+            .env("KROKI_DITAA_BIN_PATH", root.join("ditaa"))
             .args(["-Xmx256m", "-Djava.awt.headless=true", "-jar"])
             .arg(root.join("kroki.jar"))
             .stdin(Stdio::null())
@@ -111,12 +189,7 @@ impl Service {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "无法启动内置 Java，检查应用包是否完整")?;
-        let mut service = Self {
-            child,
-            http,
-            _dir: dir,
-            fonts: None,
-        };
+        let mut service = Self { child, http, _dir: dir };
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
             if service.child.try_wait().ok().flatten().is_some() {
@@ -137,12 +210,9 @@ impl Service {
         Err("Kroki 启动超时，请重试".into())
     }
 
-    pub fn render(&mut self, drawing: &Drawing) -> Result<ColorImage, String> {
+    pub fn render(&mut self, drawing: &Drawing) -> Result<Image, String> {
         validate(drawing)?;
-        let path = match drawing.engine {
-            Engine::PlantUml => "plantuml/png",
-            Engine::D2 => "d2/svg",
-        };
+        let path = drawing.engine.kroki_path().ok_or("此引擎未安装")?;
         let response = self
             .http
             .post(format!("http://localhost/{path}"))
@@ -165,21 +235,15 @@ impl Service {
         if bytes.len() as u64 > MAX_RESPONSE {
             return Err("本地图表超过 12 MiB".into());
         }
-        match drawing.engine {
-            Engine::PlantUml => decode_png(&bytes),
-            Engine::D2 => {
-                let fonts = self.fonts.get_or_insert_with(|| {
-                    let mut db = usvg::fontdb::Database::new();
-                    db.load_system_fonts();
-                    db.set_sans_serif_family(if cfg!(target_os = "macos") {
-                        "Arial"
-                    } else {
-                        "DejaVu Sans"
-                    });
-                    Arc::new(db)
-                });
-                svg(&bytes, 1.5, Some(Arc::clone(fonts)))
-            }
+        if path.ends_with("/png") {
+            Ok(Image {
+                pixels: decode_png(&bytes)?,
+                vector: None,
+            })
+        } else {
+            let mut image = vector_image(String::from_utf8(bytes).map_err(|_| "无效的 SVG 文本")?)?;
+            image.vector = None;
+            Ok(image)
         }
     }
 }
@@ -227,29 +291,66 @@ mod tests {
         assert!(decode_png(b"not a png").is_err());
     }
     #[test]
+    fn only_explicit_bundled_routes_run_offline() {
+        assert_eq!(Kroki("ditaa").kroki_path(), Some("ditaa/png"));
+        assert_eq!(Kroki("structurizr").kroki_path(), Some("structurizr/png"));
+        assert_eq!(Kroki("c4plantuml").kroki_path(), Some("c4plantuml/png"));
+        for name in ["vega", "bpmn", "../external"] {
+            let mut server = None;
+            let drawing = Drawing {
+                engine: Kroki(name),
+                source: "sample".into(),
+            };
+            assert!(render(&mut server, &drawing).is_err());
+            assert!(server.is_none());
+        }
+        for (engine, source) in [
+            (Kroki("c4plantuml"), "!include <C4/C4_Context>\n!include /tmp/file"),
+            (Kroki("c4plantuml"), "!include <C4/Other>"),
+            (Kroki("structurizr"), "workspace extends local.dsl { }"),
+            (Kroki("structurizr"), "!script groovy { }"),
+            (Kroki("ditaa"), "@endditaa\n@startuml"),
+        ] {
+            assert!(
+                validate(&Drawing {
+                    engine,
+                    source: source.into()
+                })
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "requires the bundled JRE, Kroki, PlantUML and D2"]
     fn real_offline_gallery_and_cleanup() {
-        let mut svc = Service::launch(&crate::resources().join("kroki")).unwrap();
-        let dir = svc._dir.path().to_owned();
+        let mut service = Some(Service::launch(&crate::resources().join("kroki")).unwrap());
+        let dir = service.as_ref().unwrap()._dir.path().to_owned();
         assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         for &(_, engine, source) in crate::drawings::SAMPLES {
-            let image = svc
-                .render(&Drawing {
+            let image = render(
+                &mut service,
+                &Drawing {
                     engine,
                     source: source.into(),
-                })
-                .unwrap_or_else(|e| panic!("{engine:?}: {source}: {e}"));
+                },
+            )
+            .unwrap_or_else(|e| panic!("{engine:?}: {source}: {e}"))
+            .pixels;
             assert!(image.size[0] > 32 && image.size[1] > 32);
             assert!(image.pixels.iter().any(|p| p.a() > 0 && p.r() < 180));
         }
         assert!(
-            svc.render(&Drawing {
-                engine: D2,
-                source: "a: {".into()
-            })
+            render(
+                &mut service,
+                &Drawing {
+                    engine: D2,
+                    source: "a: {".into()
+                }
+            )
             .is_err()
         );
-        drop(svc);
+        drop(service);
         assert!(!dir.exists());
     }
 }
