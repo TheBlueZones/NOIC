@@ -1,0 +1,22 @@
+[package]
+name = "noic-desktop"
+version = "0.1.5"
+rust-version = "1.88"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui_commonmark = { version = "0.22", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json"] }
+rfd = "0.15"
+serde_json = "1"
+tempfile = "3"
+resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
+pulldown-cmark = { version = "0.13", default-features = false }
+libc = "0.2"
+base64 = "0.22"
+
+[features]
+window-test = []

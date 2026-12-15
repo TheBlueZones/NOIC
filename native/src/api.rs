@@ -1,0 +1,223 @@
+use crate::resources;
+use reqwest::blocking::{Client, Response};
+use serde_json::Value;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+pub type Reply = Result<Value, String>;
+
+pub fn core_command() -> Command {
+    let mut cmd = Command::new(resources().join("core/freehand"));
+    if let Some(home) = std::env::var_os("HOME") {
+        cmd.current_dir(home);
+    }
+    cmd
+}
+
+#[derive(Clone)]
+pub struct Api {
+    client: Client,
+    origin: String,
+    bearer: String,
+}
+
+impl Api {
+    pub fn start(mut cli: Command) -> Result<Self, String> {
+        // The launcher's stdout contains a credential. Don't inherit, print, or include it in errors.
+        let output = cli
+            .args(["web", "--background"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|_| "无法启动随包的 Python 核心，请检查安装")?;
+        if !output.status.success() {
+            return Err("本地会话服务未能启动，请重试".into());
+        }
+        let data: Value = serde_json::from_slice(&output.stdout).map_err(|_| "无法识别本地服务")?;
+        Self::from_address(data["url"].as_str().unwrap_or_default())
+    }
+
+    fn from_address(address: &str) -> Result<Self, String> {
+        let bad = "仅允许连接由本机核心启动的回环地址";
+        let (origin, bearer) = address.split_once("/?token=").ok_or(bad)?;
+        let port = origin
+            .strip_prefix("http://127.0.0.1:")
+            .ok_or(bad)?
+            .parse::<u16>()
+            .map_err(|_| bad)?;
+        if port == 0
+            || bearer.is_empty()
+            || !bearer.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        {
+            return Err(bad.into());
+        }
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(None)
+            .build()
+            .map_err(|_| "无法初始化本地连接")?;
+        Ok(Self {
+            client,
+            origin: format!("http://127.0.0.1:{port}"),
+            bearer: bearer.to_string(),
+        })
+    }
+
+    fn reply(&self, req: reqwest::blocking::RequestBuilder) -> Reply {
+        let resp = req
+            .bearer_auth(&self.bearer)
+            .timeout(Duration::from_secs(40))
+            .send()
+            .map_err(|_| "本地服务连接中断")?;
+        let status = resp.status();
+        let data = resp.json::<Value>().map_err(|_| "本地服务返回格式错误")?;
+        if !status.is_success() {
+            return Err(data["error"].as_str().unwrap_or("本地请求未成功").to_owned());
+        }
+        Ok(data)
+    }
+
+    pub fn get(&self, path: &str) -> Reply {
+        self.query(path, &[])
+    }
+    pub fn query(&self, path: &str, query: &[(&str, &str)]) -> Reply {
+        self.reply(self.client.get(format!("{}/api/{path}", self.origin)).query(query))
+    }
+    pub fn post(&self, path: &str, body: &Value) -> Reply {
+        self.reply(
+            self.client
+                .post(format!("{}/api/{path}", self.origin))
+                .header("Origin", &self.origin)
+                .json(body),
+        )
+    }
+
+    pub fn archived(&self, project: Option<&str>) -> Reply {
+        let scope = project.map_or(("no_project", "1"), |path| ("path", path));
+        self.query("archived", &[scope])
+    }
+
+    pub fn events(&self, id: &str) -> Result<Events, String> {
+        let url = format!("{}/api/sessions/{id}/events", self.origin);
+        let response = self
+            .client
+            .get(url)
+            .bearer_auth(&self.bearer)
+            .send()
+            .and_then(Response::error_for_status)
+            .map_err(|_| "无法连接实时会话")?;
+        let mut events = Events(BufReader::new(response));
+        if events.next()?["type"] != "hello" {
+            return Err("未收到会话确认".to_string());
+        }
+        Ok(events)
+    }
+}
+
+pub struct Events(BufReader<Response>);
+impl Events {
+    // The service sends one JSON value per data line, with comment heartbeats between turns.
+    pub fn next(&mut self) -> Reply {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.0.read_line(&mut line).unwrap_or_default() == 0 {
+                return Err("会话连接已关闭".into());
+            }
+            if line.starts_with(':') {
+                return Ok(Value::Null);
+            }
+            if let Some(data) = line.strip_prefix("data: ") {
+                return serde_json::from_str(data).map_err(|_| "无法读取会话事件".into());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn local_origin_only() {
+        for address in [
+            "http://elsewhere:5050/",
+            "https://127.0.0.1:1234/",
+            "http://127.0.0.1:44/elsewhere",
+            "file:///tmp/nothing",
+            "http://127.0.0.1/",
+        ] {
+            assert!(Api::from_address(address).is_err());
+        }
+        assert!(Api::from_address("http://127.0.0.1:4000/").is_err());
+    }
+
+    #[test]
+    #[ignore = "uses the packaged Python service with a temporary home, never a model"]
+    fn real_local_service() {
+        let home = tempfile::tempdir().unwrap();
+        let mut cmd = core_command();
+        cmd.env("FREEHAND_HOME", home.path())
+            .env("FREEHAND_WEB_IDLE_S", "3")
+            .current_dir(home.path());
+        let api = Api::start(cmd).unwrap();
+        assert!(api.get("state?no_project=1").unwrap()["projects"].is_array());
+        let created = api.post("sessions", &json!({"no_project":true})).unwrap();
+        let id = created["id"].as_str().unwrap();
+        let path = format!("sessions/{id}");
+        assert!(api.get(&path).unwrap()["history"].is_array());
+        let mut stream = api.events(id).unwrap();
+        api.post(&format!("{path}/title"), &json!({"title":"本地工作区"}))
+            .unwrap();
+        assert_eq!(stream.next().unwrap()["type"], "title");
+        drop(stream);
+        assert_eq!(api.get(&path).unwrap()["state"]["title"], "本地工作区");
+        assert!(api.get("settings?no_project=1").unwrap()["credentials"].is_array());
+        for archived in [true, false] {
+            api.post(&format!("{path}/flag"), &json!({"name":"archived","on":archived}))
+                .unwrap();
+            let hits = api.archived(None).unwrap();
+            assert_eq!(api.get(&path).unwrap()["state"]["archived"], archived);
+            // Only sessions with turns are listed. The window probe covers archiving after a real exchange.
+            assert!(hits["hits"].as_array().unwrap().is_empty());
+        }
+        use crate::workbench::Page;
+        let project = home.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        assert!(
+            Command::new("git")
+                .arg("init")
+                .arg("-q")
+                .current_dir(&project)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let name = "demo.md";
+        std::fs::write(project.join(name), "NOIC local example").unwrap();
+        api.post("trust", &json!({"cwd":project,"trusted":false})).unwrap();
+        let session = api.post("sessions", &json!({"cwd":project})).unwrap();
+        let sid = session["id"].as_str().unwrap();
+        let dir = Page::Folder(".".into()).load(&api, sid).unwrap();
+        assert_eq!(dir["items"][0]["name"], name);
+        assert!(Page::Folder("..".into()).load(&api, sid).is_err());
+        let file = Page::Preview(dir["items"][0]["path"].as_str().unwrap().into())
+            .load(&api, sid)
+            .unwrap();
+        assert_eq!(file["text"], "NOIC local example");
+        let git = Page::Git.load(&api, sid).unwrap();
+        assert_eq!(git["files"][0]["path"], name);
+        let patch = Page::Diff {
+            path: name.into(),
+            staged: false,
+            untracked: true,
+        }
+        .load(&api, sid)
+        .unwrap();
+        assert_eq!(patch["patch"], "+NOIC local example");
+        assert!(api.post("shutdown", &json!({})).is_ok());
+    }
+}

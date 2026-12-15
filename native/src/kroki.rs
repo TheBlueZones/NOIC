@@ -1,0 +1,255 @@
+use crate::diagram::{Drawing, Engine};
+use eframe::egui::ColorImage;
+use reqwest::blocking::Client;
+use resvg::{tiny_skia, usvg};
+use std::io::Read;
+use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MAX_PIXELS: u64 = 8_000_000;
+const MAX_RESPONSE: u64 = 12 * 1024 * 1024;
+
+pub fn validate(drawing: &Drawing) -> Result<(), String> {
+    if drawing.source.trim().is_empty() || drawing.source.len() > 65536 {
+        return Err("图表源码须为 1 至 65,536 字节".into());
+    }
+    let lower = drawing.source.to_ascii_lowercase();
+    if lower.contains("!include") || lower.contains("!import") || lower.contains("://") || lower.contains("%load_")
+    {
+        return Err("离线绘图不支持文件引用、网络地址或外部导入".into());
+    }
+    Ok(())
+}
+
+pub fn decode_png(bytes: &[u8]) -> Result<ColorImage, String> {
+    let header = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let (w, h) = header.into_dimensions().map_err(|_| "无效的 PNG 图像")?;
+    if u64::from(w) * u64::from(h) > MAX_PIXELS || w > 8192 || h > 8192 {
+        return Err("图表尺寸过大，请拆分图表".into());
+    }
+    let raw = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .map_err(|_| "PNG 读取失败")?
+        .into_rgba8();
+    Ok(ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &raw))
+}
+
+pub fn svg(bytes: &[u8], scale: f32, fonts: Option<Arc<usvg::fontdb::Database>>) -> Result<ColorImage, String> {
+    let mut options = usvg::Options::default();
+    // No URLs, file references, scripts, nested SVGs or other embedded assets from model output.
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+    options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
+    if let Some(db) = fonts {
+        options.fontdb = db;
+        options.font_family = "Arial".into();
+    }
+    let tree = usvg::Tree::from_data(bytes, &options).map_err(|_| "矢量图解析失败")?;
+    let size = tree.size();
+    let w = (size.width() * scale).ceil() as u32;
+    let h = (size.height() * scale).ceil() as u32;
+    if u64::from(w) * u64::from(h) > MAX_PIXELS || w > 8192 || h > 8192 {
+        return Err("图表尺寸过大，请拆分图表".into());
+    }
+    let mut pixels = tiny_skia::Pixmap::new(w, h).ok_or("无效的矢量图尺寸")?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    Ok(ColorImage::from_rgba_premultiplied(
+        [w as usize, h as usize],
+        pixels.data(),
+    ))
+}
+
+pub struct Service {
+    child: Child,
+    http: Client,
+    _dir: tempfile::TempDir,
+    fonts: Option<Arc<usvg::fontdb::Database>>,
+}
+
+impl Service {
+    pub fn launch(root: &Path) -> Result<Self, String> {
+        let root = root.canonicalize().map_err(|_| "未找到随应用安装的 Kroki 组件")?;
+        // macOS limits Unix socket paths to 104 bytes, and the default temporary path can be longer.
+        let dir = tempfile::Builder::new()
+            .prefix("noic-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .map_err(|_| "无法创建渲染目录")?;
+        let socket = dir.path().join("kroki.sock");
+        let http = Client::builder()
+            .unix_socket(socket.clone())
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(25))
+            .build()
+            .map_err(|_| "无法创建本机连接")?;
+        let child = Command::new(root.join("jre/bin/java"))
+            .process_group(0)
+            .current_dir(dir.path())
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("TMPDIR", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("NOIC_KROKI", &root)
+            .env("KROKI_LISTEN", format!("unix://{}", socket.display()))
+            .env("KROKI_SAFE_MODE", "secure")
+            .env("KROKI_CONVERT_TIMEOUT", "20s")
+            .env("KROKI_PLANTUML_SECURITY_PROFILE", "SANDBOX")
+            .env("KROKI_PLANTUML_ALLOW_INCLUDE", "false")
+            .env("KROKI_BODY_LIMIT", "65536")
+            .env("KROKI_PLANTUML_BIN_PATH", root.join("plantuml"))
+            .env("KROKI_D2_BIN_PATH", root.join("d2/bin/d2"))
+            .args(["-Xmx256m", "-Djava.awt.headless=true", "-jar"])
+            .arg(root.join("kroki.jar"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "无法启动内置 Java，检查应用包是否完整")?;
+        let mut service = Self {
+            child,
+            http,
+            _dir: dir,
+            fonts: None,
+        };
+        let until = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < until {
+            if service.child.try_wait().ok().flatten().is_some() {
+                return Err("Kroki 启动时退出".into());
+            }
+            if socket.exists()
+                && service
+                    .http
+                    .get("http://localhost/health")
+                    .timeout(Duration::from_secs(1))
+                    .send()
+                    .is_ok_and(|r| r.status().is_success())
+            {
+                return Ok(service);
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        Err("Kroki 启动超时，请重试".into())
+    }
+
+    pub fn render(&mut self, drawing: &Drawing) -> Result<ColorImage, String> {
+        validate(drawing)?;
+        let path = match drawing.engine {
+            Engine::PlantUml => "plantuml/png",
+            Engine::D2 => "d2/svg",
+        };
+        let response = self
+            .http
+            .post(format!("http://localhost/{path}"))
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(drawing.source.clone())
+            .send()
+            .map_err(|_| "本地渲染超时或中断，请重试")?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "{} 渲染失败 ({})，检查源码和语法",
+                drawing.engine.label(),
+                response.status()
+            ));
+        }
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_RESPONSE + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "图表读取失败")?;
+        if bytes.len() as u64 > MAX_RESPONSE {
+            return Err("本地图表超过 12 MiB".into());
+        }
+        match drawing.engine {
+            Engine::PlantUml => decode_png(&bytes),
+            Engine::D2 => {
+                let fonts = self.fonts.get_or_insert_with(|| {
+                    let mut db = usvg::fontdb::Database::new();
+                    db.load_system_fonts();
+                    db.set_sans_serif_family(if cfg!(target_os = "macos") {
+                        "Arial"
+                    } else {
+                        "DejaVu Sans"
+                    });
+                    Arc::new(db)
+                });
+                svg(&bytes, 1.5, Some(Arc::clone(fonts)))
+            }
+        }
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // SAFETY: the unreaped child leads a process group created only for this renderer and its engines.
+            unsafe {
+                libc::killpg(self.child.id() as i32, libc::SIGKILL);
+            }
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagram::Engine::*;
+    #[test]
+    fn fail_closed_on_invalid_input_or_unbundled_runtime() {
+        assert!(Service::launch(std::path::Path::new("missing-kroki-resources")).is_err());
+        for source in [
+            "",
+            "   ",
+            "@startuml\n!include /tmp/file\n@enduml",
+            "!INCLUDEURL https://example.invalid",
+        ] {
+            assert!(
+                validate(&Drawing {
+                    engine: PlantUml,
+                    source: source.into()
+                })
+                .is_err()
+            );
+        }
+        assert!(
+            validate(&Drawing {
+                engine: D2,
+                source: "x".repeat(100_000)
+            })
+            .is_err()
+        );
+        assert!(decode_png(b"not a png").is_err());
+    }
+    #[test]
+    #[ignore = "requires the bundled JRE, Kroki, PlantUML and D2"]
+    fn real_offline_gallery_and_cleanup() {
+        let mut svc = Service::launch(&crate::resources().join("kroki")).unwrap();
+        let dir = svc._dir.path().to_owned();
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        for &(_, engine, source) in crate::drawings::SAMPLES {
+            let image = svc
+                .render(&Drawing {
+                    engine,
+                    source: source.into(),
+                })
+                .unwrap_or_else(|e| panic!("{engine:?}: {source}: {e}"));
+            assert!(image.size[0] > 32 && image.size[1] > 32);
+            assert!(image.pixels.iter().any(|p| p.a() > 0 && p.r() < 180));
+        }
+        assert!(
+            svc.render(&Drawing {
+                engine: D2,
+                source: "a: {".into()
+            })
+            .is_err()
+        );
+        drop(svc);
+        assert!(!dir.exists());
+    }
+}

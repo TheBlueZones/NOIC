@@ -1,0 +1,121 @@
+//! Opt-in visual regression probe. Not part of the normal or packaged binary.
+use super::*;
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct Probe {
+    step: u8,
+    waiting: bool,
+}
+
+impl App {
+    pub(super) fn probe(&mut self, ctx: &egui::Context) {
+        let Ok(dir) = std::env::var("NOIC_WINDOW_TEST") else {
+            return;
+        };
+        ctx.request_repaint_after(Duration::from_millis(100));
+        assert!(self.error.is_empty(), "unexpected UI error: {}", self.error);
+        if self.loading || self.sending || self.chat.busy() {
+            return;
+        }
+        if self.probe.step == 0 {
+            self.bridge.go(Action::Settings);
+            self.probe.step = 1;
+            return;
+        }
+        if self.settings.is_null() {
+            return;
+        }
+        // Fail before any model request unless the fresh profile points at the scripted loopback service.
+        let fake = std::env::var("NOIC_WINDOW_FAKE").expect("run tests/window.py");
+        assert!(
+            fake.strip_prefix("http://127.0.0.1:")
+                .and_then(|p| p.parse::<u16>().ok())
+                .is_some()
+        );
+        assert_eq!(self.settings["api_base"], fake);
+        let drawing = self.chat.messages.iter().find_map(|m| match m {
+            Message::Assistant(_, parts) => parts.iter().find_map(|p| match p {
+                Part::Drawing(d) => Some(d),
+                _ => None,
+            }),
+            _ => None,
+        });
+        if self.probe.step == 2 && !drawing.is_some_and(|d| self.drawings.ready(d)) {
+            return;
+        }
+        if self.probe.step == 3 && !self.drawings.ready(&self.sample) {
+            return;
+        }
+        if matches!(self.probe.step, 4 | 5) {
+            if self.archive.is_null() {
+                return;
+            }
+            let id = text(&self.chat.state["id"]).to_owned();
+            let archived = self.probe.step == 4;
+            assert_eq!(self.chat.state["archived"], archived);
+            assert_eq!(rows(&self.archive["hits"]).iter().any(|row| row["id"] == id), archived);
+            if archived {
+                self.archive = Value::Null;
+                self.bridge
+                    .go(Action::Session("flag", json!({"name":"archived","on":false})));
+                self.bridge.go(Action::Archived(None));
+            } else {
+                self.navigate(Action::Open(id));
+            }
+            self.probe.step += 1;
+            return;
+        }
+        if self.probe.step == 6 {
+            if drawing.is_some_and(|d| self.drawings.ready(d)) {
+                assert_eq!(
+                    self.chat
+                        .messages
+                        .iter()
+                        .filter(|m| matches!(m, Message::User(_)))
+                        .count(),
+                    1
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+        if !self.probe.waiting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            self.probe.waiting = true;
+            return;
+        }
+        let image = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        let Some(image) = image else { return };
+        let file = ["", "home.png", "chat.png", "studio.png"][self.probe.step as usize];
+        crate::drawings::save_png(&image, &std::path::Path::new(&dir).join(file)).unwrap();
+        match self.probe.step {
+            1 => {
+                self.draft.text = "画一张 NOIC 调用本地绘图服务的时序图。".into();
+                self.send();
+            }
+            2 => {
+                self.show_studio = true;
+                let (_, engine, source) = SAMPLES[1];
+                self.sample = Drawing {
+                    engine,
+                    source: source.into(),
+                };
+                self.preview = Some(self.sample.clone());
+            }
+            _ => {
+                self.show_studio = false;
+                self.bridge
+                    .go(Action::Session("flag", json!({"name":"archived","on":true})));
+                self.bridge.go(Action::Archived(None));
+            }
+        }
+        self.probe.step += 1;
+        self.probe.waiting = false;
+    }
+}
