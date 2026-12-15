@@ -65,7 +65,7 @@
   // The editor chosen in Settings, by name and, for VS Code, by its own blue mark.
   const EDITORS = { code: "VS Code", cursor: "Cursor", windsurf: "Windsurf", zed: "Zed" };
   function editorRow() {
-    const id = recall("freehand.editor", "code"), name = EDITORS[id];
+    const id = recall("noic.editor", "code"), name = EDITORS[id];
     let glyph = "code";
     if (id === "code" && typeof FILE_ICONS !== "undefined") {
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -448,7 +448,7 @@
   tabs.before(back);
   function openPanel(key) {
     if (!TABS.some(([tab]) => tab === key) || (key === "changes" && !view.session)) key = "files";
-    keep("freehand.panelTab", key);
+    keep("noic.panelTab", key);
     if (key === "changes") return guard(showChanges)();
     return window.freehandWorkbench.open(key);
   }
@@ -475,9 +475,9 @@
     if (!$("drawer").hidden) { closeDrawer(); return; }
     // what was looked at last, while it still has something to show: a preview only where a site was opened, and
     // changes only in a conversation; else what this conversation changed, if anything, or its files
-    const sid = view.session, saved = recall("freehand.panelTab", null);
+    const sid = view.session, saved = recall("noic.panelTab", null);
     const shows = { changes: Boolean(sid), files: true, git: Boolean(summary?.repo),
-      preview: Boolean(sid && recall("freehand.previewURLs", {})[sid]) };
+      preview: Boolean(sid && recall("noic.previewURLs", {})[sid]) };
     openPanel(saved && shows[saved] ? saved : sid && view.changes?.files?.length ? "changes" : "files");
   }
   panelToggle.addEventListener("click", togglePanel);
@@ -683,7 +683,7 @@
       () => { screen.write("\x1b[H\x1b[2J\x1b[3J"); draw(); send("\x0c"); keys.focus(); });
     hide.addEventListener("click", hideDock);
     // the drawer's height, dragged at its top edge and kept
-    const height = recall("freehand.termHeight", 260);
+    const height = recall("noic.termHeight", 260);
     document.documentElement.style.setProperty("--term-height", `${height}px`);
     grip.addEventListener("pointerdown", (event) => {
       event.preventDefault();
@@ -694,7 +694,7 @@
       };
       const up = (e) => {
         removeEventListener("pointermove", move); removeEventListener("pointerup", up);
-        keep("freehand.termHeight", Math.max(120, Math.min(innerHeight - 200, from + startY - e.clientY)));
+        keep("noic.termHeight", Math.max(120, Math.min(innerHeight - 200, from + startY - e.clientY)));
         fit();
       };
       addEventListener("pointermove", move); addEventListener("pointerup", up);

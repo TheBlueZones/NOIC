@@ -117,7 +117,7 @@ jobs:
         if: runner.os == 'macOS' && !inputs.allow_unsigned
         working-directory: desktop
         run: |
-          for app in dist/mac*/Freehand.app; do
+          for app in dist/mac*/"NOIC Desktop.app"; do
             codesign --verify --deep --strict "$app"
             spctl --assess --type execute "$app"
             xcrun stapler validate "$app"

@@ -106,8 +106,8 @@ def main() -> None:
     CACHE.mkdir(parents=True, exist_ok=True)
     if not args.reuse_core:
         subprocess.run(["sh", "desktop/scripts/bundle-cli.sh"], check=True)
-    src = ROOT / "desktop/runtime/freehand"
-    if not (src / "freehand").is_file():
+    src = ROOT / "desktop/runtime/noic"
+    if not (src / "noic").is_file():
         raise SystemExit("Missing CLI bundle. Run without --reuse-core.")
     shell = MAC and not args.resources_only
     out = BUILD / ("native-resources" if args.resources_only else "NOIC.app" if MAC else "NOIC")
@@ -130,7 +130,7 @@ def main() -> None:
                 subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
             # Test the staged executable before replacing a working build, without access to a developer profile.
             with tempfile.TemporaryDirectory() as home:
-                env = {"PATH": "/usr/bin:/bin", "HOME": home, "FREEHAND_HOME": home}
+                env = {"PATH": "/usr/bin:/bin", "HOME": home, "NOIC_HOME": home}
                 subprocess.run([bin_dir / "noic-desktop", "--check-install"], check=True, env=env, cwd=home,
                                timeout=90)
         if out.exists():

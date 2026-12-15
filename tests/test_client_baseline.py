@@ -41,9 +41,9 @@ def test_no_inheritance_or_dependency_on_installed_cli(tmp_path, monkeypatch):
     monkeypatch.setenv('FREEHAND_BIN', 'not-noic')
     monkeypatch.setenv('OPENAI_BASE_URL', 'https://example.invalid')
     env = baseline.environment(tmp_path, 'http://127.0.0.1:34937', tmp_path / 'core')
-    assert env['FREEHAND_BIN'] == str(tmp_path / 'core')
+    assert env['NOIC_BIN'] == str(tmp_path / 'core')
     assert env['HOME'] == str(tmp_path)
-    assert Path(env['FREEHAND_HOME']).parent == tmp_path
+    assert Path(env['NOIC_HOME']).parent == tmp_path
     assert 'OPENAI_BASE_URL' not in env
     assert not (tmp_path / 'other-project').exists()
     with pytest.raises(ValueError):

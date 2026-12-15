@@ -49,7 +49,7 @@ def run_against(tmp_path, handler, **config):
 
 @pytest.mark.parametrize("status, body, expected", [
     (401, {"error": {"message": "Incorrect API key provided: sk-te****1234.", "code": "invalid_api_key"}},
-     ["did not accept the API key (HTTP 401): Incorrect API key provided", "$OPENAI_API_KEY", "freehand login"]),
+     ["did not accept the API key (HTTP 401): Incorrect API key provided", "$OPENAI_API_KEY", "noic login"]),
     (402, {"error": {"message": "Add credits at https://example.com/credits", "code": 402}},
      ["no credit or quota left (HTTP 402): Add credits at https://example.com/credits"]),
     (403, [{"error": {"message": "User location is not supported.", "status": "FAILED_PRECONDITION"}}],

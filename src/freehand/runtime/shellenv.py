@@ -9,7 +9,7 @@ import fnmatch
 from typing import Any
 
 CORE_ENV = {"HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER", "TZ",
-            "FREEHAND_HOME", "FREEHAND_SESSION"}
+            "NOIC_HOME", "NOIC_SESSION"}
 DEFAULT_ENV_EXCLUDES = ("*KEY*", "*SECRET*", "*TOKEN*")
 
 

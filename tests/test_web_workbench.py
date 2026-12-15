@@ -60,7 +60,7 @@ def test_port_change_restores_text_attachments_preferences_and_session(client, c
     start(chrome_page, client, sid)
     chrome_page.eval("setInput('draft across a new port'); keepDraft(); "
                      "attach([new File(['attachment contents'], 'notes.txt', {type:'text/plain'})]); "
-                     "keep('freehand.sideWidth', 333)")
+                     "keep('noic.sideWidth', 333)")
     chrome_page.wait_for("view.files.length === 1")
     chrome_page.eval("saveDrafts(); freehandStorage.flush()")
     assert not chrome_page.eval("freehandStorage.error")
@@ -69,7 +69,7 @@ def test_port_change_restores_text_attachments_preferences_and_session(client, c
         chrome_page.navigate(server.address(second.httpd, second.hub))
         chrome_page.wait_for(f"view.session === {json.dumps(sid)} && input.value === 'draft across a new port'")
         assert chrome_page.eval("view.files[0].text") == "attachment contents"
-        assert chrome_page.eval("recall('freehand.sideWidth', 0)") == 333
+        assert chrome_page.eval("recall('noic.sideWidth', 0)") == 333
         assert not chrome_page.exceptions
     finally:
         second.close()
@@ -129,7 +129,7 @@ def test_native_and_page_search_use_the_same_switcher():
 def test_remapped_shortcut_replaces_default_and_handles_document_events(client, chrome_page):
     sid = create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("keep('freehand.keybindings',{switcher:'Alt+9'}); "
+    chrome_page.eval("keep('noic.keybindings',{switcher:'Alt+9'}); "
                      "document.dispatchEvent(new KeyboardEvent('keydown',"
                      "{key:'k',code:'KeyK',metaKey:true,bubbles:true}))")
     assert not chrome_page.eval("dialog.open")

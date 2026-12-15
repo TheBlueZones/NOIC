@@ -19,7 +19,7 @@ from fakes import make_session, meta, transcript
 
 @pytest.fixture(autouse=True)
 def no_copilot_credentials(monkeypatch):
-    for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FREEHAND_COPILOT_PYTHON"):
+    for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "NOIC_COPILOT_PYTHON"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(copilot, "available", lambda: True)
 
@@ -57,7 +57,7 @@ def test_login_default_models_logout_without_copying_tokens(monkeypatch, capsys,
 
 
 def test_missing_sdk_or_auth_has_actionable_error(monkeypatch):
-    assert "freehand login copilot" in session.credentials_problem({"provider": "copilot"})
+    assert "noic login copilot" in session.credentials_problem({"provider": "copilot"})
     monkeypatch.setattr(copilot, "available", lambda: False)
     assert "Python 3.11+" in session.credentials_problem({"provider": "copilot"})
     with pytest.raises(copilot.CopilotError, match="Install Copilot"):

@@ -261,7 +261,7 @@ def mutate(request: dict) -> dict:
             # signed by a sign-in, Copilot's or Google's, take none).
             if (not config.get("api_key_env") and not config.get("gateway") and cid != "current"
                     and config["provider"] != providers.COPILOT and config.get("auth") != "google"):
-                config["api_key_env"] = f"FREEHAND_CONNECTION_{cid.upper()}_API_KEY"
+                config["api_key_env"] = f"NOIC_CONNECTION_{cid.upper()}_API_KEY"
             previous = profiles.get(cid)
             check_required = (previous is None or identity(previous["config"]) != identity(config)
                               or bool(key) or request.get("remove_key", False))

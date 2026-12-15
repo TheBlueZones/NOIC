@@ -215,7 +215,7 @@ def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_pa
             "python3 - <<'PY'",
             "import json, os",
             "from pathlib import Path",
-            "h = Path(os.environ['FREEHAND_SESSION'])",
+            "h = Path(os.environ['NOIC_SESSION'])",
             "p = h / 'transcript.json'",
             "t = json.loads(p.read_text())",
             "summary = {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'Stage two complete; hello.txt verified.'}]}",
@@ -271,7 +271,7 @@ def test_context_suffix_edit_preserves_prefix_without_reloading_framework(tmp_pa
 
 def test_invalid_transcript_json_keeps_the_previous_context(tmp_path):
     srv = FakeResponses([
-        [call("bash", 1, command="echo 'not json' > \"$FREEHAND_SESSION/transcript.json\"")],
+        [call("bash", 1, command="echo 'not json' > \"$NOIC_SESSION/transcript.json\"")],
         [say("ok")],
     ])
     try:
@@ -294,7 +294,7 @@ def test_api_rejected_transcript_edit_restores_last_accepted_context(tmp_path, r
         "python3 - <<'PY'",
         "import json, os",
         "from pathlib import Path",
-        "p = Path(os.environ['FREEHAND_SESSION']) / 'transcript.json'",
+        "p = Path(os.environ['NOIC_SESSION']) / 'transcript.json'",
         "t = json.loads(p.read_text())",
         "t['items'] = t['items'][:1] + [{'type': 'function_call_output', 'call_id': 'orphan', 'output': 'invalid edit'}]",
         "p.write_text(json.dumps(t))",
@@ -380,7 +380,7 @@ IMAGE_INTO_TRANSCRIPT = "\n".join([
     "python3 - <<'PY'",
     "import base64, json, os",
     "from pathlib import Path",
-    "p = Path(os.environ['FREEHAND_SESSION']) / 'transcript.json'",
+    "p = Path(os.environ['NOIC_SESSION']) / 'transcript.json'",
     "t = json.loads(p.read_text())",
     "data = base64.b64encode(Path('img.png').read_bytes()).decode()",
     "t['items'].append({'type': 'message', 'role': 'user', 'content': [",

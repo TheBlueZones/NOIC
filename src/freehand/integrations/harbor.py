@@ -110,7 +110,7 @@ class FreehandAgent(BaseAgent):
 
     # The agent user is whatever the task image declares (USER in its Dockerfile); it is not always root,
     # and a non-root user cannot create a directory at / . Probe candidates and keep the first writable one.
-    _ROOT_CANDIDATES = ("$HOME/.freehand/session", "/tmp/.freehand/session", "/var/tmp/.freehand/session")
+    _ROOT_CANDIDATES = ("$HOME/.noic/session", "/tmp/.noic/session", "/var/tmp/.noic/session")
 
     async def _pick_root(self, environment: BaseEnvironment) -> None:
         cands = [self.root, *(c for c in self._ROOT_CANDIDATES if c != self.root)]
@@ -193,7 +193,7 @@ class FreehandAgent(BaseAgent):
 
         poller = asyncio.create_task(self._poll_meta(environment))
         try:
-            r = await environment.exec(f"bash {self.root}/src/run.sh", cwd=self.root, env={"FREEHAND_SESSION": self.root})
+            r = await environment.exec(f"bash {self.root}/src/run.sh", cwd=self.root, env={"NOIC_SESSION": self.root})
             log.info("freehand: run.sh exited %s", r.return_code)
         finally:
             poller.cancel()

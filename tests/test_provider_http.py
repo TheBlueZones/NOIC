@@ -43,7 +43,7 @@ def test_provider_http_user_agent_passes_gateway_check(tmp_path, monkeypatch, pr
         h = make_session(tmp_path, srv.url + "/v1", provider=provider, stream=stream)
         if standalone:
             result = subprocess.run([sys.executable, "-I", str(h / "src" / "agent.py")],
-                                    env={**os.environ, "FREEHAND_SESSION": str(h)},
+                                    env={**os.environ, "NOIC_SESSION": str(h)},
                                     capture_output=True, text=True, timeout=20)
             assert result.returncode == 0, result.stderr
         else:

@@ -109,7 +109,7 @@ def test_install_runs_the_fixed_npm_command_only_when_confirmed(client, tmp_path
 
 def test_the_sidebar_names_the_service_in_use(monkeypatch, tmp_path):
     from freehand import ui
-    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path))
+    monkeypatch.setenv("NOIC_HOME", str(tmp_path))
     assert ui.service_text({"provider": "anthropic"}) == "Anthropic API"
     for cfg in ({"provider": "anthropic", "api_base": "http://127.0.0.1:4000"},     # one gateway, three APIs
                 {"provider": "openai-responses", "api_base": "http://127.0.0.1:4000/v1"},

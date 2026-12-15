@@ -39,10 +39,10 @@ fn native_save_commit_and_publish() {
     local(&["init", "--bare", "-q", "-b", "main", bare.to_str().unwrap()]);
     local(&["remote", "add", "origin", bare.to_str().unwrap()]);
     let mut cmd = core_command();
-    cmd.env("FREEHAND_HOME", home.path().join("state"))
+    cmd.env("NOIC_HOME", home.path().join("state"))
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path())
-        .env("FREEHAND_WEB_IDLE_S", "10")
+        .env("NOIC_WEB_IDLE_S", "10")
         .current_dir(&root);
     let api = Api::start(cmd).unwrap();
     api.post("trust", &json!({"cwd":root,"trusted":false})).unwrap();

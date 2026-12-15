@@ -103,7 +103,7 @@ def test_chinese_draft_larger_than_keepalive_byte_limit_saves(client, chrome_pag
     assert chrome_page.eval(f"freehandStorage.flush({json.dumps(leaving)})")
     assert chrome_page.eval("!freehandStorage.error && document.querySelector('.draft-storage-status').hidden")
     data = wb.get(client, "state")[1]
-    assert json.loads(data["freehand.drafts"])[sid] == "草" * 30000
+    assert json.loads(data["noic.drafts"])[sid] == "草" * 30000
     assert not chrome_page.exceptions
 
 
@@ -125,7 +125,7 @@ def test_failed_draft_sync_retries_and_clears_the_warning(client, chrome_page, r
         click(chrome_page, ".draft-storage-status")
     chrome_page.wait_for("document.querySelector('.draft-storage-status').hidden")
     assert not chrome_page.eval("freehandStorage.error")
-    assert json.loads(wb.get(client, "state")[1]["freehand.drafts"])[sid] == "Draft stays safe"
+    assert json.loads(wb.get(client, "state")[1]["noic.drafts"])[sid] == "Draft stays safe"
     assert not chrome_page.exceptions
 
 

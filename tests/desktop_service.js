@@ -20,7 +20,7 @@ function harness(first) {
   const renderer = vm.createContext({
     document: { body: { inert: false }, documentElement: { lang: "en" } }, notice: (text) => h.notices.push(text),
     keepDraft() { h.events.push("keep"); },
-    saveDrafts() { h.events.push("save"); h.recovery = { "freehand.drafts": { s1: "unsent draft" } }; },
+    saveDrafts() { h.events.push("save"); h.recovery = { "noic.drafts": { s1: "unsent draft" } }; },
     window: { freehandStorage: { async flush() {
       h.events.push("flush");
       const result = await h.flush();
@@ -49,7 +49,7 @@ function harness(first) {
     isDestroyed() { return false; }
   }
   const context = vm.createContext({
-    __dirname: root, URL, AbortSignal, process: { env: { FREEHAND_BIN: "/fake/freehand" }, platform: "darwin" },
+    __dirname: root, URL, AbortSignal, process: { env: { NOIC_BIN: "/fake/freehand" }, platform: "darwin" },
     setTimeout() { return 1; }, clearTimeout() {},
     setInterval(fn, ms) { assert.equal(ms, 60_000); h.tick = fn; },
     async fetch(url, options) {
@@ -154,7 +154,7 @@ async function check() {
     assert.equal(h.inert(), false);
     assert.deepEqual(h.loads, [OLD + "#session/s1", NEW + "#session/s1"]);
     assert.deepEqual(h.events, ["start", "load", "keep", "save", "flush", "flushed", "start", "replay", "load"]);
-    assert.deepEqual(h.saved, { "freehand.drafts": { s1: "unsent draft" } });
+    assert.deepEqual(h.saved, { "noic.drafts": { s1: "unsent draft" } });
     await h.tick();
     assert.equal(h.starts.length, 2, "successful replacement clears the pending update");
   }

@@ -2,12 +2,12 @@
 
 `native/` 用 Rust、eframe/egui 和 OpenGL 绘制窗口，不加载网页。`desktop/` 仍是可回退的 Electron 版本。
 
-- 聊天通过随包的 Python 核心 `web --background` 访问回环 API 与事件流，沿用现有配置和会话。
+- 聊天通过随包的 Python 核心 `web --background` 访问回环 API 与事件流，共享 NOIC 的配置和会话。
   退出窗口不会中断正在运行的 Agent。设置中可选择已保存的连接或登录。
 - 打开或创建会话后，从右上角「工作台」进入「会话变更」「项目文件」或「Git」。
   新建会话用 `⌘/Ctrl + N`，收起侧栏用 `⌘/Ctrl + B`，发送用 `⌘/Ctrl + Enter`。
-- 首次打开时不迁移数据。要切回原版，退出本应用并启动原 Electron 客户端即可。
-  两端共用设置和会话，回退应用不会撤销你对项目或会话的更改。
+- 内置核心为 `core/noic`，不需要另装 CLI。设置和会话在 `~/.noic/`，可用 `NOIC_HOME` 覆盖。
+  可切换到本仓库的 NOIC Electron 版继续会话。两端均不读取或迁移上游 `~/.freehand/` 中的会话。
 
 ## 项目工作台
 

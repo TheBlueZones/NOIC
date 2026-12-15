@@ -441,7 +441,7 @@ wheels = [
 ]
 
 [[package]]
-name = "freehand-ai"
+name = "noic-ai"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },

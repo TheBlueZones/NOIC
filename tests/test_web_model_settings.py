@@ -320,7 +320,7 @@ def test_model_configuration_has_chinese_labels_without_translating_model_ids(cl
     session.save_setting("model", "my-model-id")
     sid = wb.create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("keep('freehand.appearance', {...recall('freehand.appearance',{}),language:'zh'})")
+    chrome_page.eval("keep('noic.appearance', {...recall('noic.appearance',{}),language:'zh'})")
     start(chrome_page, client, sid)
     chrome_page.eval("void openSettings('account', 'advanced')")
     chrome_page.wait_for("Boolean(document.querySelector('[data-section=models] [aria-label=默认模型]'))")

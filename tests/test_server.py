@@ -1,4 +1,4 @@
-"""`freehand web`: the local server's API over real sessions, and who it answers."""
+"""`noic web`: the local server's API over real sessions, and who it answers."""
 from __future__ import annotations
 
 import base64
@@ -196,7 +196,7 @@ def test_a_new_folder_is_asked_about_and_no_credentials_is_said_before_a_turn(tm
     status, made = client.request("/api/sessions", {})
     assert status == 200
     status, err = client.request(f"/api/sessions/{made['id']}/message", {"text": "hello"})
-    assert status == 409 and "freehand login" in err["error"]
+    assert status == 409 and "noic login" in err["error"]
     status, data = client.request(f"/api/sessions/{made['id']}")
     assert data["history"] == [] and data["state"]["busy"] is False
     assert client.request("/api/sessions/nope")[0] == 404 and client.request("/api/sessions/..")[0] == 404
@@ -211,7 +211,7 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     assert session.trust(client.hub.cwd) is None
 
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
-    with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `freehand web` opens
+    with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `noic web` opens
         html = page.read().decode()
         assert "<title>NOIC</title>" in html
         assert "default-src 'self'" in page.headers["Content-Security-Policy"]

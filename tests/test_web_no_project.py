@@ -258,7 +258,7 @@ def test_pinned_conversations_activity_and_sticky_section_headings(tmp_path, chr
         page.eval("document.querySelector('#pinned .side-head').click()")
         assert page.eval("$('pinned').classList.contains('folded') && !$('pinned-list').checkVisibility()")
         assert page.eval("document.querySelector('#pinned .side-head').getAttribute('aria-expanded')") == "false"
-        assert page.eval("JSON.parse(localStorage.getItem('sectionsFolded'))") == ["pinned"]
+        assert page.eval("JSON.parse(localStorage.getItem('noic.sectionsFolded'))") == ["pinned"]
         page.eval("document.querySelector('#pinned .side-head').click()")
         assert page.eval("$('pinned-list').checkVisibility()")
         # Activity is quiet with nothing to look at, and counts what is working or unread

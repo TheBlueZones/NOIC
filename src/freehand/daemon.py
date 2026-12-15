@@ -1,7 +1,7 @@
 """The browser interface's server kept running in the background, for the desktop app.
 
 Quitting the app (or closing its window) leaves the server, and every turn running in it, going; opening the app
-again finds the server through ~/.freehand/web.json and shows the same page. The server ends by itself once nothing
+again finds the server through ~/.noic/web.json and shows the same page. The server ends by itself once nothing
 has run in it and no page has been open for IDLE_S. A server of an older build is replaced when it is idle, and
 kept (and used) while it is working, so an update never cuts a running turn.
 """
@@ -22,8 +22,8 @@ from typing import Any
 
 from freehand.runtime import auth
 
-# a server with nothing running and no page open this long ends (FREEHAND_WEB_IDLE_S: for tests)
-IDLE_S = float(os.environ.get("FREEHAND_WEB_IDLE_S") or 600)
+# a server with nothing running and no page open this long ends (NOIC_WEB_IDLE_S: for tests)
+IDLE_S = float(os.environ.get("NOIC_WEB_IDLE_S") or 600)
 START_TIMEOUT_S = 45.0
 
 
@@ -33,8 +33,8 @@ def state_path() -> Path:
 
 def build_id() -> str:
     """What this installation's code is: changes with any file of the package, unlike the version number."""
-    if os.environ.get("FREEHAND_WEB_BUILD"):          # for tests: two builds without two installations
-        return os.environ["FREEHAND_WEB_BUILD"]
+    if os.environ.get("NOIC_WEB_BUILD"):          # for tests: two builds without two installations
+        return os.environ["NOIC_WEB_BUILD"]
     root = Path(__file__).resolve().parent
     h = hashlib.sha256()
     if getattr(sys, "frozen", False):

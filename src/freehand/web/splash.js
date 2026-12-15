@@ -22,7 +22,7 @@
     rise(brand).currentTime = now - started;
   };
 
-  const key = "freehand.splashed";
+  const key = "noic.splashed";
   try {
     if (sessionStorage.getItem(key)) return;
     sessionStorage.setItem(key, "1");

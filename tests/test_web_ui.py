@@ -280,7 +280,7 @@ def test_reading_position_resize_latest_and_mobile_layout(page):
     assert "New content" in page.eval("$('latest').textContent")
     page.eval("closeDrawer(); window.anchor=readingPosition(); "
               "document.querySelector('.resize-side').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}))")
-    assert page.eval("recall('freehand.sideWidth',0)") == 284
+    assert page.eval("recall('noic.sideWidth',0)") == 284
     assert abs(page.eval("anchor.range.getBoundingClientRect().top - anchor.top")) < 3
     page.eval("toBottom()")
     assert not page.eval("view.unseenContent")
@@ -344,12 +344,12 @@ def test_pointer_panel_resize_persists_and_keyboard_reset(page):
     page.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x - 70, "y": y, "button": "left", "buttons": 1})
     page.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x - 70, "y": y,
                                           "button": "left", "clickCount": 1})
-    assert abs(page.eval("recall('freehand.drawerWidth',0)") - original - 70) < 2
+    assert abs(page.eval("recall('noic.drawerWidth',0)") - original - 70) < 2
     page.wait_for("!document.body.classList.contains('resizing')")
     page.eval("document.querySelector('.resize-drawer').dispatchEvent(new KeyboardEvent('keydown',{key:'Home'}))")
     assert page.eval("$('drawer').getBoundingClientRect().width") == 340
     page.eval("document.querySelector('.resize-drawer').dispatchEvent(new MouseEvent('dblclick'))")
-    assert page.eval("recall('freehand.drawerWidth',null)") is None
+    assert page.eval("recall('noic.drawerWidth',null)") is None
 
 
 def test_file_link_style_does_not_style_type_icons_as_code_or_reserve_menu_space(page):

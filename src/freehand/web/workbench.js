@@ -6,7 +6,7 @@
     ["usage", "Usage", "用量"], ["trash", "Trash", "废纸篓"],
     ["skills", "Skills", "技能管理"], ["appearance", "Appearance", "外观"],
     ["health", "About", "关于"], ["compaction", "Context", "上下文"], ["shortcuts", "Shortcuts", "快捷键"]];
-  const prefs = recall("freehand.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
+  const prefs = recall("noic.appearance", { language: "en", font: "system", size: 14, density: "comfortable" });
   // The active language may change after the startup preferences were loaded.
   const tr = (en, zh) => document.documentElement.lang === "zh-CN" ? zh || en : en;
   const label = (key) => { const s = sections.find((s) => s[0] === key); return tr(s[1], s[2]); };
@@ -14,7 +14,7 @@
     files: "Alt+1", git: "Alt+2", terminal: "Mod+J", tasks: "Alt+4", health: "Alt+5", panel: "Mod+Alt+B" };
   let recordingKey = false;
   const syncKeys = () => {
-    const keys = { ...defaultKeys, ...recall("freehand.keybindings", {}) };
+    const keys = { ...defaultKeys, ...recall("noic.keybindings", {}) };
     desktop?.setShortcuts?.(keys).catch(() => toast("Native shortcut settings could not be updated."));
     const hint = $("new").querySelector("kbd");
     if (hint) hint.textContent = keys.new.replace("Mod+", MOD);
@@ -212,7 +212,7 @@
     })();
   }
   async function editor(path = ".", line = 1, sid = view.session) {
-    await post("editor", { path, line, editor: recall("freehand.editor", "code") }, sid);
+    await post("editor", { path, line, editor: recall("noic.editor", "code") }, sid);
   }
   async function saveAs(path, sid) {
     const name = path.split("/").pop();
@@ -799,7 +799,7 @@
       tabs.firstChild.classList.add("on"); views.Changes();
     },
     async preview(body, sid) {
-      const saved = recall("freehand.previewURLs", {});
+      const saved = recall("noic.previewURLs", {});
       const frame = el("iframe", "dev-preview"); frame.title = "Local development server";
       frame.setAttribute("sandbox", "allow-scripts allow-forms allow-same-origin allow-modals allow-downloads");
       frame.referrerPolicy = "no-referrer";
@@ -810,7 +810,7 @@
       const stage = el("div", "preview-stage");
       const problem = el("p", "preview-problem");
       // a page as wide as the panel, or as a phone is
-      let phone = recall("freehand.previewPhone", false);
+      let phone = recall("noic.previewPhone", false);
       const fit = () => {
         stage.classList.toggle("phone", phone);
         for (const [node, on] of [[wide, !phone], [narrow, phone]]) node.setAttribute("aria-pressed", String(on));
@@ -825,7 +825,7 @@
         // Cookies are host-scoped, not port-scoped. Never disclose this app's cookie to a development server.
         u.hostname = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
         frame.src = u.href;
-        saved[sid] = typed; keep("freehand.previewURLs", saved);
+        saved[sid] = typed; keep("noic.previewURLs", saved);
         stage.replaceChildren(frame);
         problem.textContent = tr("A blank page? The server may refuse to be framed: open it in your browser.",
           "页面空白？服务器可能禁止嵌入，请在浏览器中打开。");
@@ -833,9 +833,9 @@
       const connect = () => { try { load(); } catch (error) { problem.textContent = error.message; } };
       const form = el("form", "preview-bar");
       const wide = tool("monitor", tr("As wide as the panel", "与面板同宽"), () => { phone = false;
-        keep("freehand.previewPhone", false); fit(); }, "toggle");
+        keep("noic.previewPhone", false); fit(); }, "toggle");
       const narrow = tool("phone", tr("As wide as a phone", "手机宽度"), () => { phone = true;
-        keep("freehand.previewPhone", true); fit(); }, "toggle");
+        keep("noic.previewPhone", true); fit(); }, "toggle");
       const devices = el("span", "preview-devices");
       devices.append(wide, narrow);
       form.append(tool("refresh", tr("Load again", "重新加载"), connect), address, devices,
@@ -1437,8 +1437,8 @@
           // Vertex AI: Google's own tools keep the sign-in; there is no key to paste here
           if (p.config.auth === "google") return sub(tr("Google Cloud sign-in", "Google Cloud 登录"),
             p.credential?.ready ? tr("Found on this computer.", "已在本机找到。")
-              : tr("Run `gcloud auth application-default login`, and install freehand-ai[vertex].",
-                "请运行 `gcloud auth application-default login`，并安装 freehand-ai[vertex]。"));
+              : tr("Run `gcloud auth application-default login`, and install noic-ai[vertex].",
+                "请运行 `gcloud auth application-default login`，并安装 noic-ai[vertex]。"));
           const box = textBox("", "password", tr("Paste your API key", "粘贴 API 密钥"));
           box.autocomplete = "new-password";
           box.setAttribute("aria-label", "API key");
@@ -1838,8 +1838,8 @@
         };
         if (preset.id === "copilot") {
           const ready = data.items.some((p) => p.config.provider === "copilot" && p.credential?.ready);
-          nodes.push(actions(tr("Authorize with a GitHub device code. Requires freehand-ai[copilot].",
-            "通过 GitHub 设备码授权。需要安装 freehand-ai[copilot]。"),
+          nodes.push(actions(tr("Authorize with a GitHub device code. Requires noic-ai[copilot].",
+            "通过 GitHub 设备码授权。需要安装 noic-ai[copilot]。"),
           button(ready ? tr("Add", "添加") : tr("Sign in with GitHub", "使用 GitHub 登录"),
             () => ready ? create() : signIn(create, "copilot"), "ink")));
         } else if (preset.id === "chatgpt") {
@@ -2544,7 +2544,7 @@
       // the theme is kept by the server (every page and window shares it); the rest below is this browser's
       const themeNow = ["light", "dark"].includes(document.documentElement.dataset.theme)
         ? document.documentElement.dataset.theme : "system";
-      const change = (key, v) => { prefs[key] = v; keep("freehand.appearance", prefs); applyAppearance(); };
+      const change = (key, v) => { prefs[key] = v; keep("noic.appearance", prefs); applyAppearance(); };
       const font = select([["system", tr("System", "系统")], ["serif", tr("Serif", "衬线")],
         ["mono", tr("Monospace", "等宽")]], prefs.font, (v) => change("font", v));
       // a size to pick from a list, as in the system's own settings, not a number to type and check
@@ -2575,7 +2575,7 @@
     },
     async shortcuts(body) {
       body.replaceChildren();
-      const bindings = recall("freehand.keybindings", {});
+      const bindings = recall("noic.keybindings", {});
       for (const [id, fallback] of Object.entries(defaultKeys)) {
         const title = { new: tr("New conversation", "新建会话"), switcher: tr("Go anywhere", "快速跳转"),
           settings: tr("Settings", "设置"), sidebar: tr("Show or hide the sidebar", "显示或隐藏侧边栏"),
@@ -2601,7 +2601,7 @@
               toast("Choose a unique modified shortcut. Editing and system shortcuts are reserved.");
               bind.textContent = pretty(bindings[id] || fallback); return;
             }
-            bindings[id] = combo; keep("freehand.keybindings", bindings); bind.textContent = pretty(combo); syncKeys();
+            bindings[id] = combo; keep("noic.keybindings", bindings); bind.textContent = pretty(combo); syncKeys();
           };
           document.addEventListener("keydown", capture, true);
         }, "keys-button");
@@ -2609,7 +2609,7 @@
         bind.title = tr("Choose, then press the new keys. Esc keeps this one.", "点击后按下新的组合键，Esc 保持不变。");
         body.append(card(title, "", bind));
       }
-      body.append(actions("", button(tr("Restore defaults", "恢复默认"), () => { keep("freehand.keybindings", {});
+      body.append(actions("", button(tr("Restore defaults", "恢复默认"), () => { keep("noic.keybindings", {});
         syncKeys(); open("shortcuts"); }, "quiet-btn")));
     },
     async health(body) {
@@ -2671,7 +2671,7 @@
   }
   document.addEventListener("keydown", (event) => {
     if (recordingKey || event.isComposing || dialog.open) return;
-    const bindings = { ...defaultKeys, ...recall("freehand.keybindings", {}) };
+    const bindings = { ...defaultKeys, ...recall("noic.keybindings", {}) };
     const combo = chord(event), found = Object.entries(bindings).find(([, key]) => key === combo);
     // in the terminal every key is the shell's, but the ones that hide it or the panel
     if (event.target.closest?.(".termdock") && !(found && ["terminal", "panel"].includes(found[0]))) return;

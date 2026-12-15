@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Freehand runtime: one ReAct loop; the model decides everything else, including what stays in its context.
 
-A run lives in a session directory, $FREEHAND_SESSION (default /freehand). Only transcript edits are adopted at run
+A run lives in a session directory, $NOIC_SESSION (default /freehand). Only transcript edits are adopted at run
 time:
 
   prompt.md         system prompt; loaded once at startup
@@ -71,7 +71,7 @@ iter_sse, read_stream = _providers.iter_sse, _providers.read_stream
 image_mime = _providers.image_mime
 
 VERSION = "0.1.5"
-H = Path(os.environ.get("FREEHAND_SESSION", "/freehand"))
+H = Path(os.environ.get("NOIC_SESSION", "/freehand"))
 RUNTIME_DIR = Path(__file__).resolve().parent
 RETRY_DELAY_S = 0.2
 CONNECTION_RETRY_DELAY_S = 5.0
@@ -161,7 +161,7 @@ PRICING: dict[str, dict[str, Any]] = {
 
 
 def cached_pricing(model: str) -> dict[str, Any] | None:
-    """Per-token pricing from models.json (populated by `freehand models --sync`), when not in PRICING."""
+    """Per-token pricing from models.json (populated by `noic models --sync`), when not in PRICING."""
     try:
         data = json.loads((_auth.home() / "models.json").read_text(encoding="utf-8"))
         models = data.get("models") if isinstance(data, dict) else None
@@ -230,7 +230,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "api_base": "OpenAI-compatible Responses API base URL including the version; POST {api_base}/responses",
         "provider": "openai-responses | anthropic | openai-chat: the API, and the native format of transcript.json",
         "api_key_env": "environment variable holding the API key; unset = no key (e.g. behind a proxy)",
-        "auth": "auto | chatgpt | api_key | google | none: auto uses the ChatGPT sign-in (`freehand login`) when there "
+        "auth": "auto | chatgpt | api_key | google | none: auto uses the ChatGPT sign-in (`noic login`) when there "
                 "is one, otherwise the API key from api_key_env, otherwise no Authorization header; google sends an "
                 "access token from the Google Cloud sign-in (Vertex AI)",
         "stream": "stream responses as server-sent events; always on with a ChatGPT sign-in, which requires it",
@@ -755,7 +755,7 @@ class Agent:
         self.pre_bash_hook: Callable[[str], str | None] | None = None
         self.post_bash_hook: Callable[[str, int, float], Any] | None = None
         self.log_to_stderr = True
-        self.login_hint = "`freehand login`"          # how the person signs in again where they are (ui: /login)
+        self.login_hint = "`noic login`"          # how the person signs in again where they are (ui: /login)
         try:
             self.user = getpass.getuser()
         except Exception:  # noqa: BLE001
@@ -1226,7 +1226,7 @@ class Agent:
         if status == 0:
             return f"No answer from {host}{retried}: {detail}"
         if status == 401 and self.provider.name == _providers.COPILOT:
-            return "GitHub Copilot sign-in was not accepted. Run `freehand login copilot` to sign in again."
+            return "GitHub Copilot sign-in was not accepted. Run `noic login copilot` to sign in again."
         if status == 401:
             if not chatgpt and not env:
                 # nothing was sent to refuse: the provider's own key stays with the provider's own address
@@ -1516,7 +1516,7 @@ class Agent:
         Path(cwd).mkdir(parents=True, exist_ok=True)
         outfile = self.out_path(k)
         env = _shellenv.filter_env(dict(os.environ), self.cfg.get("shell_environment_policy"))
-        env["FREEHAND_SESSION"] = str(self.h)
+        env["NOIC_SESSION"] = str(self.h)
         if self.pre_bash_hook:
             blocked = self.pre_bash_hook(cmd)
             if blocked:

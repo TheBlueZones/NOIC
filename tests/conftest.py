@@ -80,11 +80,11 @@ def pytest_runtest_makereport(item, call):
 
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path, monkeypatch):
-    """Never read or write the real ~/.freehand (a real sign-in must not reach the fake servers)."""
+    """Never read or write the real ~/.noic (a real sign-in must not reach the fake servers)."""
     home = tmp_path / "freehand-home"
-    monkeypatch.setenv("FREEHAND_HOME", str(home))
-    monkeypatch.delenv("FREEHAND_AUTH_BASE", raising=False)
-    for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "FREEHAND_COPILOT_PYTHON"):
+    monkeypatch.setenv("NOIC_HOME", str(home))
+    monkeypatch.delenv("NOIC_AUTH_BASE", raising=False)
+    for key in ("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "NOIC_COPILOT_PYTHON"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)      # tests talk to fake servers only
     # naming a session takes a model call of its own, which scripted fake servers do not expect; tests of it turn it on

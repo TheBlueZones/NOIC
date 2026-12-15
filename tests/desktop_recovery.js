@@ -5,11 +5,11 @@ const recovery = require("../desktop/recovery");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "freehand-recovery-test-"));
 const file = path.join(root, "recovery.json");
 try {
-  recovery.save(file, { "freehand.drafts": { a: "first", b: "other" }, "freehand.sideWidth": "300" });
-  recovery.save(file, { "freehand.drafts": { a: "latest" } });
-  recovery.ack(file, { "freehand.drafts": { a: "first", b: "other" }, "freehand.sideWidth": "300" });
-  assert.deepEqual(recovery.read(file), { "freehand.drafts": { a: "latest" } });
-  recovery.ack(file, { "freehand.drafts": { a: "latest" } });
+  recovery.save(file, { "noic.drafts": { a: "first", b: "other" }, "noic.sideWidth": "300" });
+  recovery.save(file, { "noic.drafts": { a: "latest" } });
+  recovery.ack(file, { "noic.drafts": { a: "first", b: "other" }, "noic.sideWidth": "300" });
+  assert.deepEqual(recovery.read(file), { "noic.drafts": { a: "latest" } });
+  recovery.ack(file, { "noic.drafts": { a: "latest" } });
   assert.deepEqual(recovery.read(file), {});
   assert.throws(() => recovery.save(file, { credentials: "forbidden" }));
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);

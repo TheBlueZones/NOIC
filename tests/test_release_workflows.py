@@ -163,7 +163,7 @@ def test_packaging_uses_validated_sources_and_smoke_tests_the_native_bundle_inst
     for command in ("npm_audit.py", "npm run test:build-deps", "npm run bundle:cli", "npx electron-builder"):
         assert command in package
     bundle = (ROOT / "desktop" / "scripts" / "bundle-cli.sh").read_text()
-    assert 'FREEHAND_HOME="$(mktemp -d)" desktop/runtime/freehand/freehand --version' in bundle
+    assert 'NOIC_HOME="$profile" desktop/runtime/noic/noic --version' in bundle
 
 
 def test_desktop_publishing_joins_all_platforms_and_never_lets_builders_upload():
@@ -185,16 +185,14 @@ def test_desktop_publishing_joins_all_platforms_and_never_lets_builders_upload()
     assert "RELEASE_COMMIT: ${{ github.sha }}" in publishing
 
 
-def test_desktop_checks_use_persisted_channel_and_rosetta_architecture():
+def test_noic_desktop_never_checks_the_upstream_release_feed():
     source = (ROOT / "desktop/main.js").read_text()
-    assert 'metadata.freehandUpdateChannel' in source
-    assert 'metadata.freehandMacSigned === true' in source
-    assert 'app.runningUnderARM64Translation ? "arm64" : process.arch' in source
-    assert '"package-type"' in source and 'process.env.APPIMAGE' in source
+    assert 'require("./updates")' not in source
+    assert 'require("electron-updater")' not in source
+    assert "setTimeout(() => checkUpdates()" not in source
+    assert "microsoft/FreeHand" not in source
     package = json.loads((ROOT / "desktop/package.json").read_text())
-    assert package["freehandUpdateChannel"] == "preview"
-    assert package["freehandMacSigned"] is False
-    assert package["build"]["publish"][0]["channel"] == "latest"
+    assert package["build"]["publish"] is None
 
 
 def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_formats():
@@ -202,10 +200,6 @@ def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_format
     assert package["build"]["linux"]["target"] == ["AppImage", "deb", "rpm"]
     assert package["homepage"] == "https://github.com/microsoft/FreeHand"
     assert package["build"]["linux"]["maintainer"] == "Microsoft Corporation"
-    assert package["build"]["publish"] == [{
-        "provider": "github", "owner": "microsoft", "repo": "FreeHand", "releaseType": "draft", "channel": "latest",
-    }]
-
     source = (WORKFLOWS / "desktop-release.yml").read_text()
     packaging = job(source, "package")
     # The native Ubuntu runner is x64; the bundled CLI and Electron must have the same architecture.

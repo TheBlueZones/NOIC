@@ -1,5 +1,5 @@
 """Google Vertex AI: no key, but an access token from the person's Google Cloud sign-in (Application Default
-Credentials), read and refreshed by Google's own library (the optional freehand-ai[vertex]), which these tests stand
+Credentials), read and refreshed by Google's own library (the optional noic-ai[vertex]), which these tests stand
 in for. Gemini is reached through Vertex's Chat Completions, Claude through the Anthropic SDK's Vertex client."""
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def test_no_sign_in_or_a_revoked_one_asks_for_gcloud_and_an_unreachable_google_i
         auth.google_token()
     assert auth._google == {}                                    # read again once it is renewed
     monkeypatch.setitem(sys.modules, "google", None)
-    with pytest.raises(auth.NeedLogin, match=r"freehand-ai\[vertex\]"):
+    with pytest.raises(auth.NeedLogin, match=r"noic-ai\[vertex\]"):
         auth.google_token()
 
 
@@ -141,7 +141,7 @@ def test_without_the_library_or_with_a_project_that_cannot_be_nothing_changes(tm
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     monkeypatch.setattr(auth, "google_installed", lambda: False)
     assert login("vertex", "--project", "my-project") == 1
-    assert "pip install 'freehand-ai[vertex]'" in capsys.readouterr().err
+    assert "pip install 'noic-ai[vertex]'" in capsys.readouterr().err
     monkeypatch.setattr(auth, "google_installed", lambda: True)
     for project in ("", "evil.com/x", "My_Project", "1project"):
         assert login("vertex", *([f"--project={project}"] if project else [])) == 1

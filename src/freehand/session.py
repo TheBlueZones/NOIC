@@ -1,6 +1,6 @@
 """Sessions on disk, user settings, and the context the first message carries (environment, AGENTS.md).
 
-A session is a runtime directory under $FREEHAND_HOME/sessions/<id>/ with the runtime's usual layout (prompt.md,
+A session is a runtime directory under $NOIC_HOME/sessions/<id>/ with the runtime's usual layout (prompt.md,
 config.json, transcript.json, log/, .state/) plus session.json (cwd, created, mode).
 """
 from __future__ import annotations
@@ -53,7 +53,7 @@ PROVIDER_SETTINGS = ("model", "api_base", "auth", "api_key_env", "request_extra"
                      "max_output_tokens", "image_max_bytes", "model_options", "service_tier")
 PROJECT_FILES = ("AGENTS.md", "CLAUDE.md")     # per directory, the first that exists
 # Context windows reported by GET /v1/models on the ChatGPT plan, 2026-10-11; the cache in models.json is preferred.
-# Built-in service presets for `freehand login <service>` (label, provider, api_key_env, api_base, default_model).
+# Built-in service presets for `noic login <service>` (label, provider, api_key_env, api_base, default_model).
 SERVICES: dict[str, dict[str, Any]] = {
     "openai": {"label": "OpenAI", "provider": providers.RESPONSES, "api_key_env": "OPENAI_API_KEY"},
     "anthropic": {"label": "Anthropic", "provider": providers.ANTHROPIC, "api_key_env": "ANTHROPIC_API_KEY"},
@@ -393,7 +393,7 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
         from freehand.runtime import copilot
         if not copilot.available():
             return copilot.INSTALL
-        return None if copilot.ready() else "Not signed in with GitHub Copilot. Run `freehand login copilot`."
+        return None if copilot.ready() else "Not signed in with GitHub Copilot. Run `noic login copilot`."
     mode = str(cfg.get("auth") or "auto")
     env = str(providers.key_env(cfg, prov) or "")
     if mode == "google":
@@ -407,14 +407,14 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
     if mode in ("auto", "api_key") and providers.api_key(env):
         return None
     if name == providers.ANTHROPIC:
-        return (f"No Anthropic API key. Save one with `freehand login anthropic`, or set {env}.\n"
+        return (f"No Anthropic API key. Save one with `noic login anthropic`, or set {env}.\n"
                 "(Claude subscriptions cannot be used; Claude models need an API key.)")
     if mode == "chatgpt":
-        return "Not signed in with ChatGPT. Run `freehand login`."
-    return ("Not signed in. One of these sets Freehand up:\n"
-            "  freehand login             sign in with ChatGPT (uses your Plus or Pro plan)\n"
-            f"  freehand login openai      save an OpenAI API key (or set {env})\n"
-            "  freehand login anthropic   save an Anthropic API key and use Claude models")
+        return "Not signed in with ChatGPT. Run `noic login`."
+    return ("Not signed in. One of these sets NOIC up:\n"
+            "  noic login             sign in with ChatGPT (uses your Plus or Pro plan)\n"
+            f"  noic login openai      save an OpenAI API key (or set {env})\n"
+            "  noic login anthropic   save an Anthropic API key and use Claude models")
 
 
 def models_cache() -> dict[str, Any]:
@@ -427,7 +427,7 @@ def models_cache() -> dict[str, Any]:
 
 def refresh_models(token: str, api_base: str, provider: str = providers.RESPONSES,
                    timeout: float = 60) -> list[dict[str, Any]]:
-    """Fetch the model list with its metadata (context windows) and cache it in $FREEHAND_HOME/models.json."""
+    """Fetch the model list with its metadata (context windows) and cache it in $NOIC_HOME/models.json."""
     if provider == providers.ANTHROPIC:
         with providers.anthropic_client(token, api_base, max_retries=0, timeout=timeout) as client:
             # One page is enough for discovery; iterating the SDK pager can issue unbounded requests.
@@ -993,7 +993,7 @@ def environment(cwd: Path) -> str:
 
 
 def user_file() -> Path | None:
-    """The person's own instructions for every session: AGENTS.md in $FREEHAND_HOME."""
+    """The person's own instructions for every session: AGENTS.md in $NOIC_HOME."""
     f = auth.home() / "AGENTS.md"
     return f if f.is_file() else None
 
@@ -1026,7 +1026,7 @@ def skill_dirs(cwd: Path, project: bool = True) -> list[Path]:
     if project:
         cwd = cwd.resolve()
         for base in dict.fromkeys([git_root(cwd) or cwd, cwd]):
-            dirs += [base / ".agents" / "skills", base / ".freehand" / "skills"]
+            dirs += [base / ".agents" / "skills", base / ".noic" / "skills"]
     return dirs
 
 
@@ -1079,15 +1079,15 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
 
 
 def own_command() -> str:
-    """How a command the model runs reaches this Freehand: `freehand` when that name on PATH is this installation,
+    """How a command the model runs reaches this NOIC: `noic` when that name on PATH is this installation,
     else this interpreter (a source checkout, or a PATH without the installation's directory). The desktop app's
     bundled CLI is the program itself, not a Python that takes `-m`."""
     import shlex
     import shutil
     import sys
-    found = shutil.which("freehand")
+    found = shutil.which("noic")
     if found and Path(found).resolve().parent == Path(sys.executable).parent:
-        return "freehand"
+        return "noic"
     if getattr(sys, "frozen", False):
         return shlex.quote(sys.executable)
     return f"{shlex.quote(sys.executable)} -m freehand"

@@ -30,7 +30,7 @@ uv run --python 3.12 python scripts/client_baseline.py --clients cli print --run
 ## 采集口径
 
 - 轮换启动顺序，逐个运行。每个样本使用独立临时用户目录、配置、空会话和本地脚本化模型。
-  所有端共用 `build/native-resources/core/freehand`。不清除操作系统缓存，因此测的是新进程启动，
+  所有端共用 `build/native-resources/core/noic`。不清除操作系统缓存，因此测的是新进程启动，
   不是重启电脑后的冷启动。测试不依赖用户账号，不请求真实模型。
 - `ready_ms`：启动到交互 CLI 的 100×30 伪终端出现输入提示，或桌面端已收到可用的会话概览。
   不等欢迎动画结束，不等同于首个像素显示时间。Electron 用仓库源码入口，Rust 用带验收探针的优化构建。
@@ -43,7 +43,7 @@ uv run --python 3.12 python scripts/client_baseline.py --clients cli print --run
 - `print.total_ms`：非交互 CLI `-p` 从启动至返回同一条回复并退出的总耗时，不能与交互启动时间直接比较。
 
 配置、凭据、会话内容、进程命令行和完整本机路径不会写入报告。每个桌面样本退出时只关闭该样本的临时服务。
-本基线不改变日常应用的数据目录；需要并行隔离日常配置时，单独为 NOIC 进程指定 `FREEHAND_HOME`。
+本基线不改变日常应用的数据目录；需要并行隔离日常配置时，单独为 NOIC 进程指定 `NOIC_HOME`。
 
 ## 首份基线 · 2026-12-15
 

@@ -1,4 +1,4 @@
-"""`freehand web`: the sessions of this machine in a browser window, and what the desktop app shows.
+"""`noic web`: the sessions of this machine in a browser window, and what the desktop app shows.
 
 A small HTTP server on the loopback interface, standard library only. It serves the page in web/ and a JSON API over
 the same sessions the terminal interface uses (control.py runs them), with one stream of events per session
@@ -6,7 +6,7 @@ the same sessions the terminal interface uses (control.py runs them), with one s
 
 Whoever can call this API can run commands as you, so three things keep it to the person who started it:
 - it listens on 127.0.0.1 only;
-- every request needs the token made at startup. The address `freehand web` opens carries it once; the page keeps
+- every request needs the token made at startup. The address `noic web` opens carries it once; the page keeps
   it in this origin's storage and sends it with each request. URLs the browser loads itself (images, PDFs,
   EventSource, downloads and the UI bootstrap) use short-lived, path-scoped tickets instead of the token;
 - the Host header must be this server's own, so a foreign name that was pointed at 127.0.0.1 (DNS rebinding) is
@@ -550,7 +550,7 @@ class Hub:
                 "paths": {"config": str(session.settings_path()), "sessions": str(session.sessions_dir())}}
 
     def save_key(self, service: str, key: str, make_default: bool = False) -> None:
-        """An API key typed into the page: kept in auth.json like `freehand login <service>` keeps it. The only
+        """An API key typed into the page: kept in auth.json like `noic login <service>` keeps it. The only
         credential there is (or when *make_default* is set) becomes what new sessions use."""
         if service not in KEYS or not key.strip():
             raise ApiError(400, "No key was given.")
@@ -876,7 +876,7 @@ class Handler(BaseHTTPRequestHandler):
                                            "frame-ancestors 'none'"})
             return
         if not self.allowed(changing=False, query=query, path=url.path):
-            self.reply(403, b"Open Freehand with the address `freehand web` printed; this one carries no sign-in.\n",
+            self.reply(403, b"Open NOIC with the address `noic web` printed; this one carries no sign-in.\n",
                        "text/plain; charset=utf-8")
             return
         try:

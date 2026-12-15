@@ -1,4 +1,4 @@
-"""Real headless Chromium E2E + state-machine fuzz tests against `freehand web` + scripted FakeResponses.
+"""Real headless Chromium E2E + state-machine fuzz tests against `noic web` + scripted FakeResponses.
 
 Zero external dependencies: drives Chromium via Chrome DevTools Protocol using our own stdlib wsclient.py.
 """
@@ -1041,10 +1041,10 @@ def test_web_e2e_the_composer_does_not_lose_or_misread_what_the_person_does(tmp_
         chrome_page.eval("add(el('p', '', 'more'))")
         assert chrome_page.eval("log.scrollTop") == top and not chrome_page.eval("$('latest').hidden")
         # another tab's draft is not written over by this one's
-        chrome_page.eval("localStorage.setItem('freehand.drafts', JSON.stringify({other: 'from the other tab'}))")
+        chrome_page.eval("localStorage.setItem('noic.drafts', JSON.stringify({other: 'from the other tab'}))")
         _type(chrome_page, "mine")
         chrome_page.eval("saveDrafts()")
-        kept = chrome_page.eval("JSON.parse(localStorage.getItem('freehand.drafts'))")
+        kept = chrome_page.eval("JSON.parse(localStorage.getItem('noic.drafts'))")
         assert kept["other"] == "from the other tab" and "mine" in kept.values()
         assert not chrome_page.exceptions, f"JS exceptions: {chrome_page.exceptions}"
     finally:

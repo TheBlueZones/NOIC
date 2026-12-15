@@ -179,7 +179,7 @@ def test_settings_reads_as_a_preferences_window_of_grouped_rows(page):
 
 
 def test_the_side_panel_has_its_tabs_in_its_header_and_never_opens_on_an_empty_preview(page):
-    page.eval("keep('freehand.panelTab', 'preview'); window.freehandPanels.togglePanel()")
+    page.eval("keep('noic.panelTab', 'preview'); window.freehandPanels.togglePanel()")
     page.wait_for("!$('drawer').hidden && Boolean(document.querySelector('#drawer .workbench'))")
     # a preview nobody opened is not what the panel opens on: the files are
     assert page.eval("freehandWorkbench.selected()") == "files"
@@ -536,7 +536,7 @@ def test_a_local_server_and_a_custom_endpoint_are_really_connected(page, monkeyp
         team = next(p for p in connections.overview()["items"] if p["name"] == "Team proxy")
         assert team["config"]["api_base"] == "https://proxy.example/v1"
         assert team["config"]["provider"] == "anthropic" and team["config"]["auth"] == "api_key"
-        assert team["config"]["api_key_env"].startswith("FREEHAND_CONNECTION_")
+        assert team["config"]["api_key_env"].startswith("NOIC_CONNECTION_")
         assert auth.Store().api_keys()[team["config"]["api_key_env"]] == "sk-fixture-only"
     finally:
         local.shutdown()

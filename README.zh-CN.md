@@ -1,3 +1,5 @@
+> **NOIC** 是基于 Freehand 的独立项目。[安装与使用](#安装) · [Rust 原生客户端](native/README.md)。下方保留上游项目介绍。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-header-dark.svg?v=bold-2">
@@ -57,66 +59,31 @@ Freehand 得分最高、成本最低，平均耗时也最短。
 **原生 Windows：coming soon（即将支持）。** 桌面构建面向 macOS（Apple Silicon 和 Intel）及 Linux（x64），
 构建说明见 [desktop/README.md](desktop/README.md)。
 
-在 macOS 或 Linux 上安装：
+在本仓库根目录运行 `sh install.sh`，用独立的 uv 工具环境安装 `noic`（Python 3.12）。
+NOIC 和上游 Freehand 内部沿用相同的 Python 模块名，请勿将两个包安装进同一个 Python 环境。
 
-```bash
-curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh
-```
-
-也可以直接从 [PyPI](https://pypi.org/project/freehand-ai/) 安装（需 Python 3.10+）：
-
-```bash
-pip install freehand-ai
-# 或：uv tool install freehand-ai
-```
-
-脚本会在缺少 [uv](https://docs.astral.sh/uv/) 时先安装它，再安装 Freehand 及其自带的 Python 3.12。已经装了 uv 的话，等价命令是
-`uv tool install --python 3.12 git+https://github.com/microsoft/FreeHand`。通过 uv tool 安装的版本可用 `freehand update` 升级。
-如果要参与开发，见[开发](#开发)。
+默认配置、登录和会话分别保存在 `~/.noic/config.json`、`~/.noic/auth.json`、`~/.noic/sessions/`。
+只用 `NOIC_HOME` 指定其他数据目录。不会从 `~/.freehand` 导入旧数据；首次使用请单独登录。
 
 ## 快速开始
 
 ### 终端
 
 ```bash
-freehand login            # 用 ChatGPT（Plus 或 Pro）登录；或使用 API key：freehand login openai | anthropic
+noic login            # 用 ChatGPT（Plus 或 Pro）登录；或使用 API key：noic login openai | anthropic
 cd your/project
-freehand                  # 在当前目录开启交互会话
-freehand -c               # 继续这里的上一次会话
-freehand -p "fix the failing test"   # 无界面运行：过程输出到 stderr，最终总结输出到 stdout
-freehand web              # 在浏览器中打开同样的会话
+noic                  # 在当前目录开启交互会话
+noic -c               # 继续这里的上一次会话
+noic -p "fix the failing test"   # 无界面运行：过程输出到 stderr，最终总结输出到 stdout
+noic web              # 在浏览器中打开同样的会话
 ```
 
 全部命令、快捷键、斜杠命令和设置见 [docs/usage.md](docs/usage.md) 和 [docs/config.md](docs/config.md)（英文）。
 
-### 桌面应用（Beta）
+### 桌面应用
 
-<p align="center">
-  <img src="docs/assets/desktop-demo.webp" width="900" alt="Freehand 桌面应用启动时播放 logo 动画，随后在 textkit 项目中输入“Add a word_count function to textkit.py, with tests.”，GPT-6-astra 阅读代码，添加函数和七个测试并运行，最后报告 12 个测试全部通过。">
-  <br>
-  <sub>桌面应用中的 GPT-6-astra，从启动开始录制，模型工作的 22 秒以 2 倍速播放。</sub>
-</p>
-
-桌面应用是可选的：文件、改动、Git 和终端都在对话旁边，并且与终端版共用同一套会话和设置，在一边开始的会话可以在另一边继续。
-
-[GitHub Releases](https://github.com/microsoft/FreeHand/releases) 已提供未签名预览版安装包（macOS Apple Silicon
-`.dmg`/`.zip` 及 Linux `.AppImage`、`.deb` 与 `.rpm`）。由于正式的 Apple 签名公证安装包暂未发布，macOS 用户下载后请先将
-**Freehand.app** 拖入 **Applications**，首次打开前在终端执行一次以下命令解除隔离属性：
-
-```bash
-xattr -cr /Applications/Freehand.app
-```
-
-也可以从源码构建（需要 Node 22.12 及以上，以及按[安装](#安装)装好的 `freehand`）：
-
-```bash
-git clone https://github.com/microsoft/FreeHand.git && cd FreeHand/desktop
-npm install
-npm run app        # 构建 desktop/dist/mac-arm64/Freehand.app；用 `npm start` 可以不构建直接运行
-```
-
-在应用里登录，或使用 `freehand login`。更多说明见 [desktop/README.md](desktop/README.md)、
-[docs/web-ui.md](docs/web-ui.md) 和 [docs/workbench.md](docs/workbench.md)（英文）。
+[原生客户端](native/README.md) 构建产物为 `build/NOIC.app`（macOS）。NOIC 的 CLI、浏览器、Rust 和
+[Electron](desktop/README.md)（Node 22.12+）使用同一套 NOIC 数据，与原版 Freehand 分开运行。
 
 ## 理念
 
@@ -147,7 +114,7 @@ https://github.com/user-attachments/assets/ed6a45ba-9923-444d-b872-0a55e5368f16
 任务开始前，模型看到的只有约 0.35K 个 token 和一个工具。每一轮结束后，模型还能看到自己的用量：上下文大小、token 数
 （含缓存命中部分）、费用和已用时间。
 
-面向模型的部分刻意保持这么小；面向人的部分则很完整：桌面应用（Beta）、浏览器界面（`freehand web`）和终端界面，支持流式
+面向模型的部分刻意保持这么小；面向人的部分则很完整：桌面应用（Beta）、浏览器界面（`noic web`）和终端界面，支持流式
 Markdown、随时中断、会话与恢复、逐轮撤销、切换模型、费用和上下文显示以及导出 HTML。
 
 ## 结果
@@ -181,9 +148,9 @@ Harness 以及同样只用 bash 的 mini-swe-agent。在同一批机器、同一
 
 | 服务商 | 登录方式 |
 |---|---|
-| OpenAI（默认） | `freehand login` 使用 ChatGPT Plus 或 Pro 订阅，或 `freehand login openai` 使用 API key |
-| Anthropic | `freehand login anthropic`，然后 `freehand --provider anthropic` |
-| 任意兼容 OpenAI Chat Completions 的接口 | `freehand --provider openai-chat --api-base <url> --api-key-env <VAR>` |
+| OpenAI（默认） | `noic login` 使用 ChatGPT Plus 或 Pro 订阅，或 `noic login openai` 使用 API key |
+| Anthropic | `noic login anthropic`，然后 `noic --provider anthropic` |
+| 任意兼容 OpenAI Chat Completions 的接口 | `noic --provider openai-chat --api-base <url> --api-key-env <VAR>` |
 | LiteLLM 等网关，用一个 key 访问 GPT、Claude 和 Gemini | [docs/gateway.md](docs/gateway.md) |
 
 在运行中的会话里用 `/model` 切换模型，服务商会随之切换。
@@ -203,7 +170,7 @@ Freehand 是一个以你的权限运行的本地工具。它没有沙箱，也�
 ## 开发
 
 ```bash
-git clone https://github.com/microsoft/FreeHand.git && cd FreeHand
+# 在 NOIC 仓库根目录执行。
 uv sync --extra dev
 uv run pyflakes src tests
 uv run pytest -q

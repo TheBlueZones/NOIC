@@ -121,7 +121,7 @@ def test_chatgpt_hint_and_mobile_layout(client, chrome_page):
 def test_tier_control_is_translated_and_can_save_in_chinese(client, chrome_page):
     sid = wb.create(client)
     start(chrome_page, client, sid)
-    chrome_page.eval("keep('freehand.appearance', {...recall('freehand.appearance',{}),language:'zh'})")
+    chrome_page.eval("keep('noic.appearance', {...recall('noic.appearance',{}),language:'zh'})")
     start(chrome_page, client, sid)
     chrome_page.eval("void openSettings('account', 'advanced')")
     chrome_page.wait_for("Boolean(document.querySelector('[data-section=models] select[aria-label=处理档位]'))")

@@ -213,7 +213,7 @@ def test_real_bundled_metadata_in_chinese_desktop_and_mobile(client, chrome_page
         "provider": "openai-chat", "api_base": "https://gateway.example/v1", "auth": "none", "model": "Qwen/Qwen3-32B"})
     assert status == 200
     start(chrome_page, client, wb.create(client))
-    chrome_page.eval("keep('freehand.appearance', {...recall('freehand.appearance',{}),language:'zh'})")
+    chrome_page.eval("keep('noic.appearance', {...recall('noic.appearance',{}),language:'zh'})")
     chrome_page.eval("window.freehandStorage.flush()")
     chrome_page.call("Page.reload")
     # Reload can briefly expose a document without its root element on CI browsers.

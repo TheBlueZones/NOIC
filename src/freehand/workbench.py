@@ -456,7 +456,7 @@ class Workbench:
         if action in ("usage", "tasks"):
             from freehand import ui                 # here, not at the top: ui is heavy and imports half the package
             rows = []
-            seen = json.loads(workbench_state.read().get("freehand.seen", "{}"))
+            seen = json.loads(workbench_state.read().get("noic.seen", "{}"))
             for s in self.hub.listed_sessions():
                 row = self.hub.row(s)
                 meta = s.get("meta") or {}

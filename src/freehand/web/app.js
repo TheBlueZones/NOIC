@@ -1,4 +1,4 @@
-// The page of `freehand web` and of the desktop app. No dependencies: it talks to server.py with fetch and one
+// The page of `noic web` and of the desktop app. No dependencies: it talks to server.py with fetch and one
 // EventSource per open session, and draws what control.py reports. md.js turns text into markup.
 "use strict";
 
@@ -98,10 +98,10 @@ const recall = (key, fallback) => {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 };
 const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* not kept */ } };
-view.folded = new Set(recall("folded", []));
-view.sectionsFolded = new Set(recall("sectionsFolded", []));   // Pinned, Conversations or Projects, folded
+view.folded = new Set(recall("noic.folded", []));
+view.sectionsFolded = new Set(recall("noic.sectionsFolded", []));   // Pinned, Conversations or Projects, folded
 view.unfolded = new Set();                            // projects showing every session, not only the latest few
-view.next = recall("next", null);                     // the model and effort picked before there is a session
+view.next = recall("noic.next", null);                     // the model and effort picked before there is a session
 
 // One fetch's answer, as api() and the group fetches both read one: a 401/403 is the page outliving its server
 // (STALE), anything else not-ok raises the server's message. The group fetches share this so they cannot show
@@ -127,8 +127,8 @@ async function api(path, body) {
   }
   return readResponse(response);
 }
-const GONE = "Freehand's server cannot be reached. Is `freehand web` still running? What you typed is kept.";
-const STALE = "This page is from a server that has since restarted. Open the address `freehand web` printed "
+const GONE = "NOIC's server cannot be reached. Is `noic web` still running? What you typed is kept.";
+const STALE = "This page is from a server that has since restarted. Open the address `noic web` printed "
   + "(running it again prints it); what you typed is kept.";
 const at = (path) => `/api/sessions/${view.session}/${path}`;
 const withTicket = (path, ticket) => `${path}${path.includes("?") ? "&" : "?"}ticket=${encodeURIComponent(ticket)}`;
@@ -1293,7 +1293,7 @@ function userNode(ev) {
 async function fileAction(sid, path, action) {
   try {
     await api(`/api/sessions/${sid}/file-action`, { path, action,
-      ...(action === "editor" ? { editor: recall("freehand.editor", "code") } : {}) });
+      ...(action === "editor" ? { editor: recall("noic.editor", "code") } : {}) });
   }
   catch (err) { toast(err.message); }
 }
@@ -2576,10 +2576,10 @@ function initPanelResize() {
       handle.setAttribute("aria-valuemin", String(min));
       handle.setAttribute("aria-valuemax", String(Math.max(min, limit)));
       handle.setAttribute("aria-valuenow", String(size));
-      if (save) keep(`freehand.${id}Width`, size);
+      if (save) keep(`noic.${id}Width`, size);
       restoreReading(reading);
     };
-    const stored = recall(`freehand.${id}Width`, null);
+    const stored = recall(`noic.${id}Width`, null);
     if (typeof stored === "number") set(stored, false);
     else {
       handle.setAttribute("aria-valuemin", String(min));
@@ -2610,7 +2610,7 @@ function initPanelResize() {
     handle.addEventListener("dblclick", () => {
       const reading = readingPosition();
       $("app").style.removeProperty(prop);
-      keep(`freehand.${id}Width`, null);
+      keep(`noic.${id}Width`, null);
       handle.setAttribute("aria-valuenow", String(Math.round(panel.getBoundingClientRect().width)));
       restoreReading(reading);
     });
@@ -2912,14 +2912,14 @@ async function loadOverview(cwd, current = () => true) {
   if (view.next?.model && view.next.models_scope !== data.models_scope) {
     delete view.next.model;                          // a draft's model belongs to the connection it was picked on
     delete view.next.models_scope;
-    keep("next", view.next);
+    keep("noic.next", view.next);
   }
   syncModels();
   const moved = view.cwd !== data.cwd;
   view.cwd = data.cwd;
   if (moved) queueMicrotask(() => dispatchEvent(new Event("freehand-state")));
   if (!view.models) prefetchModels();               // so the model picker opens with its list
-  try { localStorage.setItem("freehand.cwd", data.cwd); } catch { /* not kept */ }
+  try { localStorage.setItem("noic.cwd", data.cwd); } catch { /* not kept */ }
   applyTheme(data.theme);
   if (!view.state || pickerName() !== previousName) drawModel();
   $("about").textContent = "";                        // the version is in Settings, About
@@ -2960,16 +2960,16 @@ const SHOWN = 6;                                      // leave room for both con
 
 // Which sessions the person has seen finished, kept in this browser: a session that ends while they are elsewhere
 // gets a green dot until they open it. One met for the first time counts as seen as it is.
-const seen = (() => { try { return JSON.parse(localStorage.getItem("freehand.seen") || "{}"); } catch { return {}; } })();
+const seen = (() => { try { return JSON.parse(localStorage.getItem("noic.seen") || "{}"); } catch { return {}; } })();
 function markSeen(id, at) {
   seen[id] = Math.max(seen[id] || 0, at || Date.now() / 1000);
-  try { localStorage.setItem("freehand.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
+  try { localStorage.setItem("noic.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
 }
 
 // Undoing "Mark reviewed" in Activity: the time it was seen goes back to what it was (0, never, makes it unread).
 function unmarkSeen(id, at) {
   seen[id] = at || 0;
-  try { localStorage.setItem("freehand.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
+  try { localStorage.setItem("noic.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
 }
 
 // what sessionRow is about to show: a session met for the first time, or open in sight, counts as seen
@@ -3100,7 +3100,7 @@ function projectHead(p, open) {
   }
   const fold = () => {
     if (open) view.folded.add(p.path); else view.folded.delete(p.path);
-    keep("folded", [...view.folded]);
+    keep("noic.folded", [...view.folded]);
     drawSessions();
   };
   head.addEventListener("click", fold);
@@ -3263,7 +3263,7 @@ function setupSection(id) {
     box.classList.toggle("folded", on);
     head.setAttribute("aria-expanded", String(!on));
     if (on) view.sectionsFolded.add(id); else view.sectionsFolded.delete(id);
-    keep("sectionsFolded", [...view.sectionsFolded]);
+    keep("noic.sectionsFolded", [...view.sectionsFolded]);
   };
   const act = () => {
     const where = stuck(id);
@@ -3531,8 +3531,8 @@ function stopListening() {
 
 // What is typed (and the images attached) belongs to the session it was typed in, a new session included: switching
 // keeps it there and brings back the other one's. The text outlives a reload (localStorage), the images do not.
-const drafts = (() => { try { return JSON.parse(localStorage.getItem("freehand.drafts") || "{}"); } catch { return {}; } })();
-const draftImages = recall("freehand.draftImages", {}), draftFiles = recall("freehand.draftFiles", {});
+const drafts = recall("noic.drafts", {});
+const draftImages = recall("noic.draftImages", {}), draftFiles = recall("noic.draftFiles", {});
 for (const images of Object.values(draftImages)) {
   for (const image of images) {
     const mime = image.mime || (/\.png$/i.test(image.name) ? "image/png" : "image/jpeg");
@@ -3545,18 +3545,18 @@ const draftsTouched = new Set();                      // only these are this tab
 function saveDrafts() {
   clearTimeout(draftTimer);
   try {
-    const stored = JSON.parse(localStorage.getItem("freehand.drafts") || "{}");
+    const stored = JSON.parse(localStorage.getItem("noic.drafts") || "{}");
     for (const key of draftsTouched) { if (key in drafts) stored[key] = drafts[key]; else delete stored[key]; }
     draftsTouched.clear();
     const keys = Object.keys(stored);
     for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete stored[key];   // bounded
-    localStorage.setItem("freehand.drafts", JSON.stringify(stored));
-    keep("freehand.draftImages", draftImages);
-    keep("freehand.draftFiles", draftFiles);
+    localStorage.setItem("noic.drafts", JSON.stringify(stored));
+    keep("noic.draftImages", draftImages);
+    keep("noic.draftFiles", draftFiles);
   } catch { /* full or private */ }
 }
 addEventListener("storage", (event) => {               // typed in another tab: known here, for a switch to it
-  if (event.key !== "freehand.drafts") return;
+  if (event.key !== "noic.drafts") return;
   try {
     const stored = JSON.parse(event.newValue || "{}");
     for (const key of Object.keys(drafts)) if (!(key in stored) && !draftsTouched.has(key)) delete drafts[key];
@@ -3607,7 +3607,7 @@ function putInInput(text) {
 function clearSession(loading = false) {
   window.freehandSuggestions?.leave();
   if (!loading) keepDraft();
-  keep("freehand.lastSession", "");
+  keep("noic.lastSession", "");
   stopListening();
   clearTimeout(view.retryTimer);
   Object.assign(view, { retry: null, callNodes: new Set(), session: null, stream: null,
@@ -3662,7 +3662,7 @@ async function openSession(id, carry = false) {
     }
   }
   markSeen(id);
-  keep("freehand.lastSession", id);
+  keep("noic.lastSession", id);
   if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);    // Back goes to the one before
   setState(null);
   drawHistory(data.history, atWork(data.state));
@@ -3778,7 +3778,7 @@ async function ensureSession() {
   if (!(await openSession(id, true))) return false;
   const chosen = view.next || {};                     // picked on the new-session page: now the session's
   view.next = null;
-  keep("next", null);
+  keep("noic.next", null);
   for (const key of ["model", "reasoning_effort"]) {
     if (chosen[key] && chosen[key] !== view.state[key]
         && (key !== "model" || chosen.models_scope === view.state.models_scope)) {
@@ -3794,7 +3794,7 @@ const input = $("input");
 // ↑ and ↓ go through what you sent, as in a shell and in the terminal: this session's messages first (read back from
 // the session, so in any browser), then what this browser sent in other sessions. Past the newest, ↓ brings back
 // what you were typing.
-const SENT_KEY = "freehand.sent";
+const SENT_KEY = "noic.sent";
 const backlog = { at: -1, list: [], draft: "" };
 function sentElsewhere() {
   try {
@@ -4342,7 +4342,7 @@ async function send(mode = "steer") {
     view.sentPics = null;
     giveBack();
     notice(err.message);
-    if (/freehand login/.test(err.message)) connect("chatgpt");
+    if (/noic login/.test(err.message)) connect("chatgpt");
   } finally {
     view.sending = false;
   }
@@ -4526,7 +4526,7 @@ const nextModel = () => ({ model: view.next?.model || view.overview?.model,
 const chooseNext = (key, value, scope) => {
   view.next = { ...(view.next || {}), [key]: value };
   if (key === "model") view.next.models_scope = scope ?? view.overview?.models_scope;
-  keep("next", view.next);
+  keep("noic.next", view.next);
   drawModel();
 };
 
@@ -4579,8 +4579,8 @@ const modelNow = () => (view.state ? view.state.pending?.model || view.state.mod
 // Recent and favorite models are kept per connection: one model ID on two services is two different choices.
 // The lists kept before, one for every connection, are what a connection shows until its own list is first
 // written, so nothing starred disappears; from then on each connection's lists are its own.
-const MODEL_LISTS = { recent: ["freehand.recentByConnection", "freehand.recentModels"],
-                      favorites: ["freehand.favoritesByConnection", "freehand.favoriteModels"] };
+const MODEL_LISTS = { recent: ["noic.recentByConnection", "noic.recentModels"],
+                      favorites: ["noic.favoritesByConnection", "noic.favoriteModels"] };
 const pickerConnection = () => (view.state ? view.state.connection : view.overview?.connection) || "current";
 const pickerName = () => view.overview?.connection_names?.[pickerConnection()]
   || (view.state || view.overview)?.service || "";
@@ -5080,7 +5080,7 @@ const refreshChanged = guard(async () => {
 let changedTimer = 0;
 const refreshChangedSoon = () => { clearTimeout(changedTimer); changedTimer = setTimeout(refreshChanged, 700); };
 
-const diffPreferences = { split: recall("freehand.diffSplit", false), wrap: recall("freehand.diffWrap", false) };
+const diffPreferences = { split: recall("noic.diffSplit", false), wrap: recall("noic.diffWrap", false) };
 let diffKey = "", diffData = null;
 const showChanges = guard(async (commit, to, background = false) => {
   if (!view.session) { toast("no session yet"); return; }
@@ -5202,7 +5202,7 @@ function drawChanges(preserve = true) {
     button.setAttribute("aria-label", key === "split" ? "Side-by-side diff" : "Wrap diff lines");
     button.addEventListener("click", () => {
       diffPreferences[key] = !diffPreferences[key];
-      keep(key === "split" ? "freehand.diffSplit" : "freehand.diffWrap", diffPreferences[key]);
+      keep(key === "split" ? "noic.diffSplit" : "noic.diffWrap", diffPreferences[key]);
       drawChanges();
       $("drawer-tools").querySelectorAll("button")[key === "split" ? 0 : 1]?.focus({ preventScroll: true });
     });
@@ -5568,7 +5568,7 @@ const SETTINGS_HEADS = {
   shortcuts: ["Shortcuts", "Keys for what you do most. Choose one and press the new keys."],
   account: ["Models", "The model new conversations use, and how Freehand reaches it. Open conversations keep theirs."],
   context: ["Context", "What happens when a long conversation outgrows the model's context window."],
-  mcp: ["MCP servers", "Tools from MCP servers. The model reaches them from bash with freehand mcp."],
+  mcp: ["MCP servers", "Tools from MCP servers. The model reaches them from bash with noic mcp."],
   skills: ["Skills", "Instructions you keep for particular kinds of task, read by the model when one matches."],
   usage: ["Usage", "What your conversations cost, estimated from the tokens they used."],
   workspaces: ["Workspaces", "Folders Freehand made so a conversation could work apart from your checkout."],
@@ -5774,7 +5774,7 @@ async function openSettings(tab = null, adding = null) {
               });
             } else {
               shown = el("span", "hand", "Restart required");
-              detail += " Stop and restart freehand web, then reopen its address.";
+              detail += " Stop and restart noic web, then reopen its address.";
             }
           }
           const row = card(words.title, detail, shown);
@@ -5823,9 +5823,9 @@ async function openSettings(tab = null, adding = null) {
           option.value = value;
           editors.append(option);
         }
-        editors.value = recall("freehand.editor", "code");
+        editors.value = recall("noic.editor", "code");
         editors.setAttribute("aria-label", "Open files in");
-        editors.addEventListener("change", () => keep("freehand.editor", editors.value));
+        editors.addEventListener("change", () => keep("noic.editor", editors.value));
         pane.append(card("Open files in", "The editor that Open in editor uses", editors));
         pane.append(el("h3", "", "Notifications"));
         const blocked = "Notifications are blocked for this page: allow them in the browser's settings for this "
@@ -5963,8 +5963,8 @@ async function openSettings(tab = null, adding = null) {
           row.querySelector(".what span")?.classList.add("mono");
           pane.append(row);
         }
-        pane.append(el("p", "lede", "The terminal has the same conversations: freehand -c continues the latest one "
-          + "here, freehand --resume picks one."));
+        pane.append(el("p", "lede", "The terminal has the same conversations: noic -c continues the latest one "
+          + "here, noic --resume picks one."));
       },
     };
 
@@ -6172,7 +6172,7 @@ function toggleSide() {
   else {
     const hide = !app.classList.contains("noside");
     app.classList.toggle("noside", hide);
-    keep("noside", hide);
+    keep("noic.noside", hide);
     $("side").classList.toggle("entering", !hide);
     if (!hide) setTimeout(() => $("side").classList.remove("entering"), 320);
   }
@@ -6195,7 +6195,7 @@ function drawSideButtons() {
   $("menu").setAttribute("aria-label", hidden ? "Show the sidebar" : "Sessions");
   $("menu").setAttribute("aria-expanded", String(docked ? !hidden : app.classList.contains("nav")));
 }
-if (recall("noside", false)) app.classList.add("noside");
+if (recall("noic.noside", false)) app.classList.add("noside");
 drawSideButtons();
 addEventListener("resize", drawSideButtons);
 $("menu").addEventListener("click", toggleSide);
@@ -6539,10 +6539,11 @@ window.addEventListener("hashchange", () => {
 
 (async function start() {
   const initialLoad = sessionLoad;
-  const wanted = location.hash.slice(1) || recall("freehand.lastSession", "");             // read now: a first message sent meanwhile sets the hash too
+  // A first message sent meanwhile sets the hash too.
+  const wanted = location.hash.slice(1) || recall("noic.lastSession", "");
   try {
     // the folder last looked at (a server kept in the background was started in some other one)
-    const last = (() => { try { return localStorage.getItem("freehand.cwd"); } catch { return null; } })();
+    const last = (() => { try { return localStorage.getItem("noic.cwd"); } catch { return null; } })();
     const saved = desktop?.lastFolder ? await desktop.lastFolder() : desktop ? null : undefined;
     const folder = last === "null" ? null : last || saved;
     await loadOverview(folder).catch(() => loadOverview(desktop ? null : undefined));

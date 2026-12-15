@@ -155,7 +155,7 @@ def test_api_key_is_used_when_auto_finds_no_sign_in(tmp_path, monkeypatch):
 
 def test_401_refreshes_the_sign_in_once_and_retries(tmp_path, isolated_home, monkeypatch):
     fake_auth = FakeAuth()
-    monkeypatch.setenv("FREEHAND_AUTH_BASE", fake_auth.url)
+    monkeypatch.setenv("NOIC_AUTH_BASE", fake_auth.url)
     signed_in_store(isolated_home, access="stale-token")
     seen = []
 
@@ -192,7 +192,7 @@ def test_signed_out_run_stops_with_a_login_hint(tmp_path, isolated_home):
         srv.close()
     assert not srv.requests
     m = meta(h)
-    assert m["status"] == "error" and "run `freehand login`" in m["finish_summary"]
+    assert m["status"] == "error" and "run `noic login`" in m["finish_summary"]
 
 
 def test_a_stream_without_content_type_is_read_as_a_stream(tmp_path):

@@ -1,11 +1,11 @@
-"""Human-side lifecycle hooks, configured only in ~/.freehand/config.json (never from a repository).
+"""Human-side lifecycle hooks, configured only in ~/.noic/config.json (never from a repository).
 
 Hooks let the person wire notifications, audit logs or policy checks without changing the model's tools or prompt:
 
     {"hooks": {
-        "pre_bash":  [{"command": "~/.freehand/hooks/check.sh", "timeout_s": 10}],
-        "post_bash": ["~/.freehand/hooks/log.sh"],
-        "post_turn": ["~/.freehand/hooks/notify.sh"]
+        "pre_bash":  [{"command": "~/.noic/hooks/check.sh", "timeout_s": 10}],
+        "post_bash": ["~/.noic/hooks/log.sh"],
+        "post_turn": ["~/.noic/hooks/notify.sh"]
     }}
 
 Each hook receives a JSON event object on stdin. A non-zero exit from `pre_bash` blocks the command and returns its

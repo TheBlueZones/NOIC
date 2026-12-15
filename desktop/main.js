@@ -1,10 +1,10 @@
-// Freehand's desktop app: a window around `freehand web`.
+// NOIC's desktop app: a window around `noic web`.
 //
 // The shell has no agent logic. It asks the bundled (or development) CLI for the browser interface's server running
-// in the background (`freehand web --background`, which starts one when there is none), and shows its page. The
+// in the background (`noic web --background`, which starts one when there is none), and shows its page. The
 // server outlives the app: quitting it, or closing its window, leaves running turns running, and opening it again
 // shows them. The server ends by itself once idle. Sessions, settings and credentials are the terminal's, in
-// ~/.freehand.
+// ~/.noic.
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, nativeImage, nativeTheme, screen } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -14,11 +14,10 @@ const path = require("node:path");
 const ICON = path.join(__dirname, "build", "icon.png");
 // macOS draws an icon as it is given, so the Dock's has the margin every Mac icon has; the full one would look large
 const DOCK_ICON = path.join(__dirname, "build", "icon-mac.png");
-const DEVELOPMENT = !app.isPackaged || Boolean(require("./package.json").freehandDevelopment);
-const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, report, quit: for checking a build
+const SMOKE = process.env.NOIC_DESKTOP_SMOKE === "1";   // load the page, report, quit: for checking a build
 const recovery = require("./recovery");
 const { createNotices } = require("./notice");
-const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
+const INSTALL = "sh install.sh (from the NOIC checkout)";
 let win = null;
 let unseenTurns = 0;
 let serviceBin = null, restarting = null, serviceStale = false;
@@ -26,22 +25,22 @@ let address = null;                                   // the page's address, tok
 let allowedOrigin = null;                             // updated whenever keepServer starts a server on a new port
 
 // An app started from the Finder or a launcher does not get the shell's PATH, so the usual install locations are
-// looked at too. FREEHAND_BIN names the command outright.
-function findFreehand() {
-  if (process.env.FREEHAND_BIN) return process.env.FREEHAND_BIN;
+// looked at too. NOIC_BIN names the command outright.
+function findNoic() {
+  if (process.env.NOIC_BIN) return process.env.NOIC_BIN;
   if (!app.isPackaged) {
     const local = path.join(__dirname, "..", ".venv", process.platform === "win32" ? "Scripts" : "bin",
-      process.platform === "win32" ? "freehand.exe" : "freehand");
+      process.platform === "win32" ? "noic.exe" : "noic");
     try { fs.accessSync(local, fs.constants.X_OK); return local; } catch { /* use the installed CLI */ }
   }
-  const bundled = path.join(process.resourcesPath || __dirname, "freehand", "freehand");
+  const bundled = path.join(process.resourcesPath || __dirname, "noic", "noic");
   try { fs.accessSync(bundled, fs.constants.X_OK); return bundled; } catch { /* development checkout */ }
   const chosen = readState().cli;
   if (chosen) { try { fs.accessSync(chosen, fs.constants.X_OK); return chosen; } catch { /* moved */ } }
   const dirs = [...(process.env.PATH || "").split(path.delimiter), path.join(os.homedir(), ".local", "bin"),
                 "/opt/homebrew/bin", "/usr/local/bin"];
   for (const dir of dirs) {
-    const candidate = path.join(dir, "freehand");
+    const candidate = path.join(dir, "noic");
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
       return candidate;
@@ -106,7 +105,7 @@ function startServer(bin) {
           throw new Error("The CLI returned an invalid local service address.");
         resolve({ url: url.href, stale: server.stale === true });
       } catch {
-        reject(new Error(err.trim() || `freehand web --background exited with status ${code}`));
+        reject(new Error(err.trim() || `noic web --background exited with status ${code}`));
       }
     });
   });
@@ -232,7 +231,7 @@ function createWindow(url) {
     if (app.dock) app.dock.setBadge("");
     win.flashFrame(false);
   });
-  // The window shows Freehand's own page and nothing else: links the model writes open in the browser.
+  // The window shows NOIC's own page and nothing else: links the model writes open in the browser.
   win.webContents.setWindowOpenHandler(({ url: target }) => {
     if (/^https?:\/\//.test(target)) shell.openExternal(target);
     return { action: "deny" };
@@ -257,8 +256,8 @@ function createWindow(url) {
         "workspaceOverview: Boolean(document.querySelector('.workspace-menu.icon')), " +
         "ready: typeof view !== 'undefined' && Boolean(view.overview), " +
         "signedIn: !location.search.includes('token=')})");
-      if (process.env.FREEHAND_DESKTOP_SHOT) {        // a picture of the window, for looking at a build
-        fs.writeFileSync(process.env.FREEHAND_DESKTOP_SHOT, (await win.webContents.capturePage()).toPNG());
+      if (process.env.NOIC_DESKTOP_SHOT) {        // a picture of the window, for looking at a build
+        fs.writeFileSync(process.env.NOIC_DESKTOP_SHOT, (await win.webContents.capturePage()).toPNG());
       }
       console.log(JSON.stringify(report));
       app.exit(report.page && report.ready && report.bridge === "function" ? 0 : 1);
@@ -296,7 +295,7 @@ ipcMain.on("focus", (event) => {                     // a notification of the pa
   win.show();
   win.focus();
 });
-// A turn ended out of sight, with notifications on: Freehand's own card (notice.js), which needs no signature.
+// A turn ended out of sight, with notifications on: NOIC's own card (notice.js), which needs no signature.
 const notices = createNotices({ BrowserWindow, screen, platform: process.platform, onOpen(id) {
   if (!win) return;
   if (win.isMinimized()) win.restore();
@@ -322,7 +321,7 @@ ipcMain.on("attention", (event) => {                 // a turn ended while the p
 
 // A check of a build is an app of its own: with the app's folder it would find the open app's lock and quit at once,
 // reporting nothing, as if it had passed (and bring the open app's window forward).
-if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freehand-smoke-")));
+if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "noic-smoke-")));
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -390,7 +389,7 @@ async function restartService(stop = true, bin = serviceBin) {
 async function launchWithRecovery() {
   let error = "";
   while (true) {
-    serviceBin = findFreehand();
+    serviceBin = findNoic();
     if (serviceBin) {
       try {
         const server = await startServer(serviceBin);
@@ -399,20 +398,19 @@ async function launchWithRecovery() {
         await replayRecovery();
         createWindow(address + (readState().session || ""));
         keepServer(serviceBin);
-        if (!DEVELOPMENT && !SMOKE) setTimeout(() => checkUpdates(), 15000);
         return;
       } catch (failure) { error = failure.message; }
-    } else error = "The bundled CLI is missing. Reinstall Freehand, or choose an existing CLI for development.";
-    const answer = await dialog.showMessageBox({ type: "error", title: "Freehand recovery",
+    } else error = "The bundled CLI is missing. Reinstall NOIC, or choose an existing CLI for development.";
+    const answer = await dialog.showMessageBox({ type: "error", title: "NOIC recovery",
       message: "The local service could not start",
       detail: error + "\n\nConversations and credentials were not removed.",
       buttons: ["Retry", "Choose CLI…", "Open data folder", "Installation help", "Quit"], defaultId: 0, cancelId: 4 });
     if (answer.response === 4) { app.quit(); return; }
     if (answer.response === 1) {
-      const chosen = await dialog.showOpenDialog({ title: "Choose the freehand executable", properties: ["openFile"] });
+      const chosen = await dialog.showOpenDialog({ title: "Choose the noic executable", properties: ["openFile"] });
       if (!chosen.canceled && chosen.filePaths[0]) remember({ cli: chosen.filePaths[0] });
     }
-    if (answer.response === 2) await shell.openPath(process.env.FREEHAND_HOME || path.join(os.homedir(), ".freehand"));
+    if (answer.response === 2) await shell.openPath(process.env.NOIC_HOME || path.join(os.homedir(), ".noic"));
     if (answer.response === 3) await dialog.showMessageBox({ type: "info", message: "Development installation",
       detail: "Released builds include the CLI. For a source checkout, install it with:\n\n" + INSTALL });
   }
@@ -448,30 +446,9 @@ ipcMain.handle("ack-ui-state", (event, changes) => {
   if (!trusted(event)) throw new Error("Untrusted window");
   recovery.ack(recoveryPath(), changes);
 });
-let installedUpdates = null;
+// The upstream release feed cannot install NOIC. Never offer a cross-product update.
 async function checkUpdates() {
-  if (DEVELOPMENT) return { message: "Updates are available in installed releases, not development builds." };
-  if (!installedUpdates) {
-    const metadata = require("./package.json");
-    let packageType = process.env.APPIMAGE ? "AppImage" : "";
-    if (process.platform === "linux" && !packageType) {
-      try { packageType = fs.readFileSync(path.join(process.resourcesPath, "package-type"), "utf8").trim(); }
-      catch { /* unpacked Linux builds use manual downloads */ }
-    }
-    const { createUpdates, prepareMacInstall } = require("./updates");
-    installedUpdates = createUpdates({ currentVersion: app.getVersion(),
-      channel: metadata.freehandUpdateChannel, macSigned: metadata.freehandMacSigned === true,
-      platform: process.platform, arch: app.runningUnderARM64Translation ? "arm64" : process.arch, packageType,
-      getUpdater: () => require("electron-updater").autoUpdater,
-      showDialog: (options) => dialog.showMessageBox(win, options), openExternal: (url) => shell.openExternal(url),
-      callService, prepareInstall: () => prepareMacInstall(require("electron").autoUpdater),
-      recoverService: () => restartService(false), saveDrafts: async () => {
-        if (!win || win.isDestroyed()) throw new Error("No window to save");
-        await win.webContents.executeJavaScript("keepDraft(); saveDrafts(); window.freehandStorage?.flush()");
-      },
-    });
-  }
-  return installedUpdates();
+  return { message: "Update NOIC from your NOIC checkout." };
 }
 ipcMain.handle("check-updates", (event) => {
   if (!trusted(event)) throw new Error("Untrusted window");

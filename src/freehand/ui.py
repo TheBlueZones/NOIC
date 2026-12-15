@@ -271,7 +271,7 @@ def plan_text(agent: Agent) -> str:
     if provider == "anthropic":
         key = key_text(env)
         return (f"Anthropic API{via} · {key}" if key else f"Anthropic API · {unnamed}" if unnamed
-                else "Anthropic API · no key: freehand login anthropic")
+                else "Anthropic API · no key: noic login anthropic")
     if provider == providers.COPILOT:
         return "Using GitHub Copilot subscription (official SDK)"
     if provider == "openai-chat":
@@ -1326,7 +1326,7 @@ class Interactive:
         self.asking: str | None = None                    # the question on screen in place of the input, by its title
         self.open(session_dir)
         self.setup_due = session.credentials_problem(self.agent.cfg) is not None   # the sign-in is offered once
-        # `freehand "task"`: sent at once, or waiting in the input while the person signs in first
+        # `noic "task"`: sent at once, or waiting in the input while the person signs in first
         self.first = None if self.setup_due else first
         if first and self.setup_due:
             self.prefill = first
@@ -1688,7 +1688,7 @@ class Interactive:
         used = [f"{kfmt(m['input_tokens'])} in · {kfmt(m['output_tokens'])} out"] if m.get("input_tokens") else []
         cost = cost_text(self.agent, long=False)
         return " · ".join(["Session saved", *used, *([cost] if cost else []),
-                           f"freehand -c resumes it here (or --resume {self.dir.name})"])
+                           f"noic -c resumes it here (or --resume {self.dir.name})"])
 
     def follow_output(self) -> None:
         """With ctrl+o open, the running command's whole output grows in the log as it comes."""
@@ -1744,7 +1744,7 @@ class Interactive:
             self.wait_stage(cut=True)
             self.release()
         if self.log is None:
-            self.renderer.notice("Session saved · freehand -c resumes it here")
+            self.renderer.notice("Session saved · noic -c resumes it here")
         return 0
 
     def compose(self, text: str) -> tuple[str, list[tuple[str, bytes]], list[str], list[str]]:
@@ -2555,7 +2555,7 @@ class Interactive:
             grid.add_column(style="dim")
             for s in found:
                 grid.add_row(s["name"], s["description"])
-            self.renderer.info(grid if found else Text("No skills: `freehand skills` says where they go.", style="dim"))
+            self.renderer.info(grid if found else Text("No skills: `noic skills` says where they go.", style="dim"))
         elif cmd == "/new":
             self.open(session.create(self.cwd, interactive=True, overrides={**self.overrides, **self.permissions()}))
             self.forget_inputs()
@@ -2631,13 +2631,13 @@ class Interactive:
                 return self.adopt_credentials()
             self.say("A gateway (LiteLLM, OpenRouter) or a local server (Ollama, vLLM) is named in "
                      f"{short_path(session.settings_path())}: \"api_base\" and \"provider\", or \"gateway\" for one "
-                     "that serves several model families. `freehand login --key-env NAME` saves its key.\n"
+                     "that serves several model families. `noic login --key-env NAME` saves its key.\n"
                      f"How to: docs/gateway.md · {GATEWAY_DOC}")
             return not missing
         if pick == 4:
             import argparse
             from freehand.runtime import copilot
-            # The question `freehand login copilot` asks, put before any device code is shown.
+            # The question `noic login copilot` asks, put before any device code is shown.
             if self.select("Keep the GitHub sign-in in a file?", [("Continue", "shows a GitHub device code next"),
                                                                  ("Cancel", "nothing is saved")],
                            filterable=False, subtitle=copilot.storage_notice()) == 0:
@@ -2680,12 +2680,12 @@ class Interactive:
             return
         acct, first = got
         if not acct.get("plan_usage"):
-            self.say("Plan usage was not granted, so Freehand cannot use your ChatGPT plan with this sign-in. "
+            self.say("Plan usage was not granted, so NOIC cannot use your ChatGPT plan with this sign-in. "
                      "/login again and allow it, or save an API key.", "warn")
             return
         self.say(f"Signed in with ChatGPT as {acct.get('email') or acct.get('subject')}.", "ok")
         if first:
-            self.say("You're using your ChatGPT plan — Freehand's requests count toward your ChatGPT plan "
+            self.say("You're using your ChatGPT plan — NOIC's requests count toward your ChatGPT plan "
                      f"usage. Manage usage: {auth.USAGE_URL}", "bold")
 
     def ask_places(self, service: str, label: str) -> dict[str, str] | None:
@@ -2755,7 +2755,7 @@ class Interactive:
             self.say(f"{name} is set in the environment and comes first; the saved key is used when it is not.", "dim")
         if other_default and self.select(f"Use {label} for new sessions?", [
                 ("Yes", f"new sessions use {label} and its models"),
-                ("No", f"keep the provider you have; `freehand --provider {provider}` uses this key")],
+                ("No", f"keep the provider you have; `noic --provider {provider}` uses this key")],
                 filterable=False) == 0:
             dropped = session.set_default_provider(str(provider), session.service_settings(service, places, model))
             where = short_path(session.settings_path())
@@ -2818,12 +2818,12 @@ class Interactive:
     # ---- /mcp, /diff, /copy ---------------------------------------------------------------------------------------- #
     def mcp(self, arg: str = "") -> None:
         """The person's MCP servers; one of them, asked for its tools. Looking only: the model reaches a server from
-        bash, and servers are added and removed with `freehand mcp`."""
+        bash, and servers are added and removed with `noic mcp`."""
         from freehand import mcp
         known = mcp.servers(session.load_settings())
         if not known:
-            self.say("No MCP servers. Add one from a shell: `freehand mcp add NAME -- COMMAND [ARGS...]` or "
-                     "`freehand mcp add NAME --url URL`.", "dim")
+            self.say("No MCP servers. Add one from a shell: `noic mcp add NAME -- COMMAND [ARGS...]` or "
+                     "`noic mcp add NAME --url URL`.", "dim")
             return
         names = list(known)
         if arg and arg not in known:
@@ -2832,7 +2832,7 @@ class Interactive:
         if not arg:
             pick = self.select("MCP servers", [(n, mcp.describe(known[n])) for n in names],
                                subtitle="Enter asks a server for its tools. The model reaches them from bash "
-                                        "(freehand mcp tools, freehand mcp call).")
+                                        "(noic mcp tools, noic mcp call).")
             if pick is None:
                 return
             arg = names[pick]
@@ -2971,7 +2971,7 @@ class Interactive:
         self.forget_inputs()
         self.start_over()
         self.say(f"Forked into {d.name}; the conversation goes on here. {before} is kept as it was: "
-                 f"/resume or freehand --resume {before}.", "dim")
+                 f"/resume or noic --resume {before}.", "dim")
 
     def resume(self) -> None:
         """This folder's sessions to switch to; ctrl+a every folder's. ctrl+r renames the one marked, ctrl+d moves
@@ -3176,7 +3176,7 @@ def _fetch_models(cfg: dict[str, Any]) -> list[str]:
     key = None if cfg.get("auth") == "none" else providers.api_key(str(cfg.get("api_key_env") or ""))
     if provider == "anthropic":
         if not key:
-            raise connections.DiscoveryGuidance("No Anthropic API key: `freehand login anthropic` saves one "
+            raise connections.DiscoveryGuidance("No Anthropic API key: `noic login anthropic` saves one "
                                                 f"(or set ${cfg.get('api_key_env')}).")
         return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider, timeout=5)]
     can_list = key or provider == "openai-chat" or cfg.get("auth") == "none"
@@ -3275,7 +3275,7 @@ def session_rows(found: list[dict[str, Any]], folders: bool = False) -> list[tup
 
 
 class JsonEvents:
-    """`freehand -p --json`: one JSON object per line on stdout for what the agent does."""
+    """`noic -p --json`: one JSON object per line on stdout for what the agent does."""
 
     STREAM = {"response.output_text.delta": "text", "response.reasoning_summary_text.delta": "reasoning"}
 

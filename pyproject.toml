@@ -3,9 +3,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-# Published as freehand-ai because "freehand" is taken on PyPI; the command, the import package and the harness are
-# all called freehand.
-name = "freehand-ai"
+# The public distribution and console script are independent of the internal import name.
+name = "noic-ai"
 dynamic = ["version"]
 description = "An agent harness that leaves the decisions to the model, including what stays in its context."
 readme = "README.md"
@@ -38,7 +37,7 @@ Homepage = "https://github.com/microsoft/FreeHand"
 Issues = "https://github.com/microsoft/FreeHand/issues"
 
 [project.scripts]
-freehand = "freehand.cli:main"
+noic = "freehand.cli:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyflakes>=3"]

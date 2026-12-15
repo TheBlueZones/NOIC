@@ -1911,7 +1911,7 @@ def key_env(cfg: dict[str, Any], provider: Any) -> str | None:
 
 
 def api_key(env_name: str | None) -> str | None:
-    """The key named *env_name*: from the environment, else the one saved under that name with `freehand login
+    """The key named *env_name*: from the environment, else the one saved under that name with `noic login
     <provider>` (auth.json)."""
     if not env_name:
         return None

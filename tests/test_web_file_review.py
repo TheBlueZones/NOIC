@@ -316,7 +316,7 @@ def test_html_source_refresh_tabs_browser_actions_and_mobile(review, launches):
         assert launches[-1][0][1].startswith('http://127.0.0.1:')
     click(page, '#log .file-open[data-file="review/example.py"]')
     page.wait_for("activeFile?.path === 'review/example.py' && !activeFile.loading")
-    page.eval("localStorage.setItem('freehand.editor', JSON.stringify('cursor'))")
+    page.eval("localStorage.setItem('noic.editor', JSON.stringify('cursor'))")
     right_click(page, '.file-tab.current .tab-name')
     menu_item(page, 'Open in editor')
     wait_until(lambda: len(launches) == 5, what='selected editor command')

@@ -1,4 +1,4 @@
-"""`freehand web`'s API for what the page does beyond a turn: following another process's turn, a reply stopped
+"""`noic web`'s API for what the page does beyond a turn: following another process's turn, a reply stopped
 midway, images sent again, slash commands that are messages, pins and archives, a long sidebar."""
 from __future__ import annotations
 

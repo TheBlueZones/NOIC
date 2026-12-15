@@ -298,7 +298,7 @@ def test_daily_round_trip_preserves_each_draft_and_attachment(client, chrome_pag
     page = chrome_page
     start(page, client, first)
     page.set_viewport(width, 800)
-    page.eval(f"keep('freehand.appearance', {{language:{json.dumps(language)}}}); freehandStorage.flush()")
+    page.eval(f"keep('noic.appearance', {{language:{json.dumps(language)}}}); freehandStorage.flush()")
     page.eval("window.dailyReloadMarker = true")
     page.call("Page.reload")
     page.wait_for("!window.dailyReloadMarker && document.readyState === 'complete' && typeof view !== 'undefined'")

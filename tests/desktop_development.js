@@ -76,24 +76,29 @@ async function check() {
   assert.equal(await upstream.text(), "data: hi\n");
 
   const main = fs.readFileSync(path.join(__dirname, "..", "desktop", "main.js"), "utf8");
-  const accessible = new Set(["/repo/.venv/bin/freehand", "/resources/freehand/freehand", "/installed/freehand"]);
+  const accessible = new Set(["/repo/.venv/bin/noic", "/resources/noic/noic", "/installed/noic"]);
   const context = vm.createContext({ __dirname: "/repo/desktop", path, os, app: { isPackaged: false },
     process: { env: { PATH: "/installed" }, platform: "darwin", resourcesPath: "/resources" },
     fs: { constants: { X_OK: 1 }, accessSync(file) { if (!accessible.has(file)) throw new Error("missing"); } },
     readState: () => ({}),
   });
-  vm.runInContext(main.slice(main.indexOf("function findFreehand()"), main.indexOf("const statePath =")), context);
-  const cli = () => vm.runInContext("findFreehand()", context);
-  assert.equal(cli(), "/repo/.venv/bin/freehand");
-  context.process.env.FREEHAND_BIN = "/explicit/freehand";
-  assert.equal(cli(), "/explicit/freehand");
-  delete context.process.env.FREEHAND_BIN;
+  vm.runInContext(main.slice(main.indexOf("function findNoic()"), main.indexOf("const statePath =")), context);
+  const cli = () => vm.runInContext("findNoic()", context);
+  assert.equal(cli(), "/repo/.venv/bin/noic");
+  context.process.env.NOIC_BIN = "/explicit/noic";
+  assert.equal(cli(), "/explicit/noic");
+  delete context.process.env.NOIC_BIN;
   context.app.isPackaged = true;
-  assert.equal(cli(), "/resources/freehand/freehand");
+  assert.equal(cli(), "/resources/noic/noic");
   context.app.isPackaged = false;
-  accessible.delete("/repo/.venv/bin/freehand");
-  accessible.delete("/resources/freehand/freehand");
-  assert.equal(cli(), "/installed/freehand");
+  accessible.delete("/repo/.venv/bin/noic");
+  accessible.delete("/resources/noic/noic");
+  assert.equal(cli(), "/installed/noic");
+
+  accessible.delete("/installed/noic");
+  accessible.add("/installed/freehand");
+  context.process.env.FREEHAND_BIN = "/installed/freehand";
+  assert.equal(cli(), null);  // The upstream executable is not a fallback, even on PATH.
 
   let setShortcuts, remembered;
   const shortcuts = vm.createContext({ trusted: () => true, buildMenu() {},

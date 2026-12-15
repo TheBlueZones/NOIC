@@ -156,8 +156,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: FREEHAND_INSTALL_SPEC="$PWD" sh install.sh
-      - run: ~/.local/bin/freehand --version
+      - run: sh install.sh
+      - run: ~/.local/bin/noic --version
 
   desktop-dependencies:
     needs: [scope, quality]

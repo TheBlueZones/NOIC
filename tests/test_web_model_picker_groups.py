@@ -389,7 +389,7 @@ def test_settings_changes_show_up_when_the_panel_is_opened_again(client, chrome_
     page = chrome_page
     a, b, c = services(client, monkeypatch)
     # A's saved key variable (mutate gives custom connections their own), so its group lists models once not default
-    monkeypatch.setenv(f"FREEHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
+    monkeypatch.setenv(f"NOIC_CONNECTION_{a.upper()}_API_KEY", "fake-env")
     start(page, client, wb.create(client))
     new_page(page)
     open_picker(page, 3)
@@ -618,7 +618,7 @@ def click_at(page, x, y):
 def test_a_late_group_answer_does_not_move_rows_under_the_pointer(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
-    monkeypatch.setenv(f"FREEHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
+    monkeypatch.setenv(f"NOIC_CONNECTION_{a.upper()}_API_KEY", "fake-env")
     gate = gate_models(monkeypatch, B_BASE)
     try:
         start(page, client, wb.create(client))
@@ -648,7 +648,7 @@ def test_a_late_group_answer_does_not_move_rows_under_the_pointer(client, chrome
 def test_short_windows_keep_the_panel_off_the_chip(client, chrome_page, monkeypatch):
     page = chrome_page
     a, b, c = services(client, monkeypatch)
-    monkeypatch.setenv(f"FREEHAND_CONNECTION_{a.upper()}_API_KEY", "fake-env")
+    monkeypatch.setenv(f"NOIC_CONNECTION_{a.upper()}_API_KEY", "fake-env")
     lists = ui.models_now
     many = [f"a-model-{k}" for k in range(40)]
     monkeypatch.setattr(ui, "models_now", lambda cfg: many if cfg["api_base"] == A_BASE else list(lists(cfg)))

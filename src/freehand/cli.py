@@ -18,10 +18,9 @@ from freehand.runtime import agent as runtime
 from freehand.runtime import auth, providers
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
-DIST = "freehand-ai"                 # the distribution name; the command and the package are called freehand
-SOURCE = "git+https://github.com/microsoft/FreeHand"     # where install.sh builds it from; not on PyPI yet
+DIST = "noic-ai"
 CHECK_MODEL = "gpt-6.1-sol"          # live checks use this model by default, not the benchmark model (gpt-6-astra)
-# `freehand login <service>` saves an API key under the variable the provider reads it from.
+# `noic login <service>` saves an API key under the variable the provider reads it from.
 KEY_SERVICES = {
     "openai": ("OpenAI", providers.RESPONSES, "OPENAI_API_KEY"),
     "anthropic": ("Anthropic", providers.ANTHROPIC, "ANTHROPIC_API_KEY"),
@@ -48,7 +47,7 @@ KEY_SERVICES = {
 GOOGLE_SERVICES = {"vertex": ("Google Vertex AI", providers.CHAT),
                    "vertex-claude": ("Vertex AI Claude", providers.ANTHROPIC)}
 UNTRUSTED_HEADLESS = ("This folder is not trusted, so its AGENTS.md and project skills are left out. To load them, "
-                      "run `freehand` here once and trust the folder.")
+                      "run `noic` here once and trust the folder.")
 CHECK_TASK = ("This is a connectivity check of the Freehand harness. Call the bash tool with command "
               "'echo freehand-check && cat check_token.txt' right now, then reply with its output.")
 
@@ -203,7 +202,7 @@ def login_key(args: argparse.Namespace, label: str, provider: str | None, name: 
         flags = f"--provider {provider}" + (
             f" --api-base {extra['api_base']} --api-key-env {name}" if extra.get("api_base") else "") + (
             f" --model {extra['model']}" if preset.get("deployment") else "")
-        print(f"Use it with `freehand {flags}`, or make it the default: `freehand login {args.service} --default`.")
+        print(f"Use it with `noic {flags}`, or make it the default: `noic login {args.service} --default`.")
     return 0
 
 
@@ -258,7 +257,7 @@ def login_copilot(args: argparse.Namespace) -> int:
         from freehand import session
         session.set_default_provider(providers.COPILOT)
     else:
-        print("Use `freehand --provider copilot`, or sign in with --default for new sessions.")
+        print("Use `noic --provider copilot`, or sign in with --default for new sessions.")
     return 0
 
 
@@ -282,12 +281,12 @@ def cmd_login(args: argparse.Namespace) -> int:
         return 1
     print(f"Signed in with ChatGPT as {acct.get('email') or acct['subject']}.")
     if not acct.get("plan_usage"):
-        print("Plan usage was not granted, so Freehand cannot use your ChatGPT plan with this sign-in. Run "
-              "`freehand login` again and allow it, or use your own API key (`freehand login openai`).")
+        print("Plan usage was not granted, so NOIC cannot use your ChatGPT plan with this sign-in. Run "
+              "`noic login` again and allow it, or use your own API key (`noic login openai`).")
         return 1
     if first:
         print("\nYou're using your ChatGPT plan\n"
-              "Freehand's requests count toward your ChatGPT plan usage. You can cap Freehand's weekly share or check "
+              "NOIC's requests count toward your ChatGPT plan usage. You can cap NOIC's weekly share or check "
               f"your usage at {auth.USAGE_URL}\n")
     print(plan_line())
     if args.default:
@@ -321,7 +320,7 @@ def cmd_logout(args: argparse.Namespace) -> int:
     if auth.logout(store):
         print("Signed out; the refresh token was revoked.")
     else:
-        print("Signed out locally, but revocation could not be confirmed. To be sure, disconnect Freehand in ChatGPT "
+        print("Signed out locally, but revocation could not be confirmed. To be sure, disconnect NOIC in ChatGPT "
               "Settings > Security and login > Sign in with ChatGPT.")
     return 0
 
@@ -339,18 +338,18 @@ def cmd_status(args: argparse.Namespace) -> int:
         if acct.get("plan_usage"):
             print(plan_line())
         else:
-            print("Plan usage is not enabled for this sign-in; run `freehand login` again and allow it.")
+            print("Plan usage is not enabled for this sign-in; run `noic login` again and allow it.")
         left = float(acct.get("expires_at") or 0) - time.time()
         print(f"Access token: {'valid for %d min' % (left // 60) if left > 0 else 'expired'} (refreshed automatically)")
     else:
-        print("Not signed in with ChatGPT (`freehand login`).")
+        print("Not signed in with ChatGPT (`noic login`).")
     saved = store.api_keys()
     names = sorted({v[2] for v in KEY_SERVICES.values()} | set(saved))
     found = [(n, "environment" if os.environ.get(n) else "saved") for n in names if os.environ.get(n) or n in saved]
     for name, where in found:
         print(f"API key {name}: {where}")
     if not found:
-        print("No API keys (`freehand login openai`, `freehand login anthropic`, or the environment).")
+        print("No API keys (`noic login openai`, `noic login anthropic`, or the environment).")
     from freehand.runtime import copilot
     copilot_ready = copilot.ready()
     if copilot_ready:
@@ -583,7 +582,7 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
     if resume:
         d = session.find(resume)
         if d is None:
-            print(f"No single session matches {resume!r} (see `freehand sessions --all`).", file=sys.stderr)
+            print(f"No single session matches {resume!r} (see `noic sessions --all`).", file=sys.stderr)
             return 2
     elif cont or resume is not None:
         found = session.for_cwd(cwd, interactive_only=False)
@@ -624,7 +623,7 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
                                    + task + "\n", encoding="utf-8")
         rc, summary = ui.run_headless(d, console=console, json_out=json_out)
     if summary:
-        # the answer is what stdout is for: `x=$(freehand -p ...)` must not take an error for one
+        # the answer is what stdout is for: `x=$(noic -p ...)` must not take an error for one
         print(summary, file=sys.stdout if rc == 0 else sys.stderr)
     return rc
 
@@ -633,7 +632,7 @@ VALUE_OPTIONS = {"-p", "--print", "--model", "--effort", "--provider", "--api-ba
 
 
 def first_message(argv: list[str], commands: set[str]) -> tuple[list[str], str | None]:
-    """`freehand "fix the failing test"`: a first word that is not a subcommand is treated as the session's first
+    """`noic "fix the failing test"`: a first word that is not a subcommand is treated as the session's first
     message. Returns the arguments without it, and the message."""
     i = 0
     while i < len(argv):
@@ -687,7 +686,7 @@ def pick_session(cwd: Path, wanted: str | None, latest: bool) -> Path | None:
 
 def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, Any]) -> int:
     if not sys.stdin.isatty():
-        print("The interactive session needs a terminal; use `freehand -p \"<task>\"` for scripts.", file=sys.stderr)
+        print("The interactive session needs a terminal; use `noic -p \"<task>\"` for scripts.", file=sys.stderr)
         return 2
     from freehand import session, ui
     d = pick_session(cwd, args.resume or None, args.cont) if (args.cont or args.resume is not None) else None
@@ -716,7 +715,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     if args.action in ("rm", "export"):
         d = session.find(args.id) if args.id else None
         if d is None:
-            print(f"No single session matches {args.id!r} (see `freehand sessions`).", file=sys.stderr)
+            print(f"No single session matches {args.id!r} (see `noic sessions`).", file=sys.stderr)
             return 1
         if args.action == "export":
             from freehand import export
@@ -761,7 +760,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
         here = session.for_cwd(Path.cwd(), interactive_only=False)
         d = Path(here[0]["path"]) if here else None
     if d is None:
-        print(f"No single session matches {args.id!r} (see `freehand sessions`)." if args.id
+        print(f"No single session matches {args.id!r} (see `noic sessions`)." if args.id
               else "No session here yet (pass a session ID).", file=sys.stderr)
         return 1
     r = calltrace.Reader(calltrace.trace_dir(d))
@@ -804,7 +803,7 @@ def cmd_trace(args: argparse.Namespace) -> int:
         what = (f"ok · {u.get('input_tokens', 0):,} in, {u.get('output_tokens', 0):,} out" if o.get("ok")
                 else f"failed: {o.get('status') or o.get('error_type') or 'no answer'}" if o else "no outcome (cut short)")
         print(f"{n:>4}  {rec['turn']:>4}  {rec['items']:>5}  {len(rec['add']):>4}  {what}")
-    print("freehand trace ID --request N prints a request exactly as sent; --verify checks them all.")
+    print("noic trace ID --request N prints a request exactly as sent; --verify checks them all.")
     return 0
 
 
@@ -834,10 +833,10 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     raw = settings.get("mcp_servers") if isinstance(settings.get("mcp_servers"), dict) else {}
     known = mcp.servers(settings)
     action = args.action or "list"
-    if action in ("list", "tools", "call") and os.environ.get("FREEHAND_SESSION"):
+    if action in ("list", "tools", "call") and os.environ.get("NOIC_SESSION"):
         from freehand import acp_mcp
         try:
-            known = acp_mcp.servers(settings, Path(os.environ["FREEHAND_SESSION"]))
+            known = acp_mcp.servers(settings, Path(os.environ["NOIC_SESSION"]))
         except mcp.McpError as exc:
             print(exc, file=sys.stderr)
             return 1
@@ -847,8 +846,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
             label = "ACP session server" if "_acp_socket" in spec else mcp.describe(spec)
             print(f"{name}  {label}{tag}")
         if not known:
-            print("No MCP servers. Add one with `freehand mcp add NAME -- COMMAND [ARGS...]` or "
-                  "`freehand mcp add NAME --url URL`.")
+            print("No MCP servers. Add one with `noic mcp add NAME -- COMMAND [ARGS...]` or "
+                  "`noic mcp add NAME --url URL`.")
         return 0
     if action == "add":
         pairs = {}
@@ -869,7 +868,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
                  **({"persistent": True} if getattr(args, "persistent", False) else {})})
         session.save_setting("mcp_servers", {**raw, args.server: spec})
         print(f"Added {args.server}: {mcp.describe(spec)}\nNew sessions are told about it; "
-              f"`freehand mcp tools {args.server}` checks that it answers.")
+              f"`noic mcp tools {args.server}` checks that it answers.")
         return 0
     if action == "remove":
         if args.server not in raw:
@@ -881,7 +880,7 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     spec = known.get(args.server)
     if spec is None:
         print(f"No MCP server is called {args.server!r}" + (f"; there are: {', '.join(known)}." if known else
-              "; none is set up (`freehand mcp add`)."), file=sys.stderr)
+              "; none is set up (`noic mcp add`)."), file=sys.stderr)
         return 2
     if action == "_daemon":
         return mcp.serve_daemon(args.server, spec)
@@ -1039,7 +1038,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     cfg = session.new_config(Path.cwd(), interactive=True)
     prob = session.credentials_problem(cfg)
     row(prob is None, "credentials",
-        "configured" if prob is None else "not configured — run `freehand login` or set an API key")
+        "configured" if prob is None else "not configured — run `noic login` or set an API key")
     home = auth.home()
     for fname in ("auth.json", "web.json"):
         fp = home / fname
@@ -1054,17 +1053,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     editor = _os.environ.get("VISUAL") or _os.environ.get("EDITOR") or "unset"
     clip = ("osascript" if sys.platform == "darwin" else shutil.which("wl-paste") or shutil.which("xclip") or "none")
     row(True, "tools", f"editor={editor}, clipboard={clip}, node={'yes' if shutil.which('node') else 'no'}")
-    # 5. Disk usage under ~/.freehand
+    # 5. Disk usage under ~/.noic
     sizes = {name: _dir_bytes(home / name) for name in ("sessions", "trace", "snapshots", "trash", "web.log")}
     total = sum(sizes.values())
     parts = ", ".join(f"{k} {_fmt_bytes(v)}" for k, v in sizes.items() if v)
     detail = f"{_fmt_bytes(total)} ({parts})" if parts else "0 B (empty)"
-    row(None if total > 1_000_000_000 else True, "disk", detail + (" — run `freehand gc`" if total > 1e9 else ""))
+    row(None if total > 1_000_000_000 else True, "disk", detail + (" — run `noic gc`" if total > 1e9 else ""))
     return 0 if ok else 1
 
 
 def cmd_gc(args: argparse.Namespace) -> int:
-    """Reclaim disk space under ~/.freehand (old trash, orphan traces, stale snapshots, rotated logs, old outputs)."""
+    """Reclaim disk space under ~/.noic (old trash, orphan traces, stale snapshots, rotated logs, old outputs)."""
     from freehand import session
     home = auth.home()
     cutoff = time.time() - max(0.0, float(args.days)) * 86400.0
@@ -1175,8 +1174,7 @@ def update_command(prefix: Path, package_file: Path) -> list[str] | None:
         return ["uv", "tool", "upgrade", DIST]
     if (prefix / "pipx_metadata.json").exists():
         return ["pipx", "upgrade", DIST]
-    # pip keeps an installation from a Git URL whose version has not changed, which is most new commits
-    return [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall", SOURCE]
+    return None  # A pip installation does not identify a trusted NOIC update source.
 
 
 def cmd_update(args: argparse.Namespace) -> int:
@@ -1184,7 +1182,10 @@ def cmd_update(args: argparse.Namespace) -> int:
     cmd = update_command(Path(sys.prefix), Path(freehand.__file__))
     if cmd is None:
         root = Path(freehand.__file__).resolve().parents[2]
-        print(f"{DISPLAY_NAME} {__version__} runs from a source checkout at {root}; update it with git pull.")
+        if (root / "pyproject.toml").is_file():
+            print(f"{DISPLAY_NAME} {__version__} runs from a source checkout at {root}; update it with git pull.")
+        else:
+            print("Update NOIC from its checkout with sh install.sh, or rebuild the desktop app.")
         return 0
     if not shutil.which(cmd[0]) and not Path(cmd[0]).is_absolute():
         print(f"{DISPLAY_NAME} was installed with {cmd[0]}, which is not on PATH. Run: {' '.join(cmd)}",
@@ -1202,12 +1203,12 @@ def main(argv: list[str] | None = None) -> int:
             f"Run {DISPLAY_NAME} inside WSL2 instead:\n"
             "  1. PowerShell: wsl --install\n"
             "  2. Inside WSL2: "
-            "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh",
+            "run sh install.sh in the NOIC checkout",
             file=sys.stderr,
         )
         return 2
     parser = argparse.ArgumentParser(
-        prog="freehand", description=f"{DISPLAY_NAME}: an agent harness that leaves the decisions to the model. "
+        prog="noic", description=f"{DISPLAY_NAME}: an agent harness that leaves the decisions to the model. "
         "Run without a command for an interactive session in the current directory.")
     parser.add_argument("--version", action="version", version=f"{DISPLAY_NAME} {__version__}")
     parser.add_argument("-p", "--print", dest="task", metavar="TASK", help="run TASK without the interactive UI; "
@@ -1247,7 +1248,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=auth.DEFAULT_PORT, help="local callback port (default 1455)")
     p.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening a browser")
     p.add_argument("--allow-plaintext", action="store_true", help="copilot: agree, without being asked, that the "
-                   "GitHub sign-in is kept under ~/.freehand instead of the system keychain")
+                   "GitHub sign-in is kept under ~/.noic instead of the system keychain")
     p.set_defaults(func=cmd_login)
     p = sub.add_parser("logout", help="revoke and remove the ChatGPT sign-in, or remove a saved API key")
     p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES])
@@ -1322,7 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_stats)
     sub.add_parser("doctor", help="offline environment and security self-check (no API calls)").set_defaults(
         func=cmd_doctor)
-    p = sub.add_parser("gc", help="reclaim disk space under ~/.freehand (old trash, orphan traces, snapshots)")
+    p = sub.add_parser("gc", help="reclaim disk space under ~/.noic (old trash, orphan traces, snapshots)")
     p.add_argument("--days", type=float, default=30,
                    help="clean trash and outputs older than this many days (default 30)")
     p.add_argument("--dry-run", action="store_true", help="show what would be removed without deleting anything")

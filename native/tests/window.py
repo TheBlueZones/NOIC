@@ -42,7 +42,7 @@ def main():
                 (home / "config.json").write_text(json.dumps(config))
                 keep = {"PATH", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HOME"}
                 env = {k: v for k, v in os.environ.items() if k in keep}
-                env.update(FREEHAND_HOME=str(home), FREEHAND_WEB_IDLE_S="25", NOIC_WINDOW_FAKE=server.url,
+                env.update(NOIC_HOME=str(home), NOIC_WEB_IDLE_S="25", NOIC_WINDOW_FAKE=server.url,
                            NOIC_WINDOW_TEST=str(home), NO_PROXY="*")
                 subprocess.run([target / "debug/noic-desktop"], env=env, cwd=root, check=True, timeout=60)
                 for name in ("home", "chat", "studio", "editor", "git", "confirm"):

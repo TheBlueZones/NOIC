@@ -634,7 +634,7 @@ def test_mcp_lists_the_servers_and_the_tools_of_the_one_picked(tmp_path, monkeyp
     drv = Session(session.create(tmp_path, interactive=True), tmp_path)
     drv.back()
     drv.send("/mcp\r")
-    said(drv, "No MCP servers. Add one from a shell: `freehand mcp add NAME")
+    said(drv, "No MCP servers. Add one from a shell: `noic mcp add NAME")
     session.save_setting("mcp_servers", {"files": {"command": sys.executable, "args": [str(script)]},
                                          "gone": {"command": str(tmp_path / "no-such-server")}})
     drv.send("/mcp\r")

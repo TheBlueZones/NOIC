@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build'
 RESOURCES = BUILD / 'native-resources'
-CORE = RESOURCES / 'core' / 'freehand'
+CORE = RESOURCES / 'core' / 'noic'
 ELECTRON = ROOT / 'desktop/node_modules/electron/dist'
 CLIENTS = ['cli', 'electron', 'rust', 'print']
 PROMPT, REPLY = 'NOIC check', 'NOICBENCHOK'
@@ -44,7 +44,7 @@ def environment(root, url, core):
     (home / 'config.json').write_text(json.dumps(config), encoding='utf-8')
     keep = ('PATH', 'DISPLAY', 'XDG_RUNTIME_DIR', 'WAYLAND_DISPLAY')
     env = {key: os.environ[key] for key in keep if key in os.environ}
-    env.update(HOME=str(root), FREEHAND_HOME=str(home), FREEHAND_BIN=str(core), FREEHAND_WEB_IDLE_S='20',
+    env.update(HOME=str(root), NOIC_HOME=str(home), NOIC_BIN=str(core), NOIC_WEB_IDLE_S='20',
                NOIC_WINDOW_FAKE=url, NOIC_CLIENT_BASELINE='1', NO_PROXY='*', TMPDIR=str(root / 'tmp'),
                LANG='en_US.UTF-8', TERM='xterm-256color')
     return env

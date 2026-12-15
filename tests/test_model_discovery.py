@@ -134,7 +134,7 @@ def test_missing_anthropic_key_keeps_freehands_own_guidance(client, monkeypatch)
     for route in ["/api/models", f"/api/sessions/{sid}/models"]:
         status, result = client.request(route)
         assert status == 502 and result["code"] == "discovery_credentials"
-        assert "freehand login anthropic" in result["error"] and variable in result["error"]
+        assert "noic login anthropic" in result["error"] and variable in result["error"]
 
 
 def test_terminal_picker_uses_safe_error(client, model_service):

@@ -1,3 +1,6 @@
+> **NOIC** is an independent project based on Freehand. [Install NOIC](#install) · [Native desktop](native/README.md).
+> Upstream project information is retained below.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-header-dark.svg?v=bold-2">
@@ -57,69 +60,32 @@ Supported platforms: **macOS and Linux**. The CLI and web interface also run in 
 **Native Windows: coming soon.** Desktop builds target macOS (Apple Silicon and Intel) and Linux (x64);
 see [desktop/README.md](desktop/README.md) for build details.
 
-On macOS or Linux:
+Run `sh install.sh` from this checkout. It installs `noic` into a private uv tool environment (Python 3.12).
+NOIC and upstream Freehand share a Python import name. Do not install both packages in the same environment.
 
-```bash
-curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh
-```
-
-Or install from [PyPI](https://pypi.org/project/freehand-ai/) (Python 3.10+):
-
-```bash
-pip install freehand-ai
-# or: uv tool install freehand-ai
-```
-
-The script installs [uv](https://docs.astral.sh/uv/) if it is missing, then Freehand with its own Python 3.12. If you
-already have uv, the same thing is `uv tool install --python 3.12 git+https://github.com/microsoft/FreeHand`.
-`freehand update` upgrades the uv tool installation. To work on Freehand itself, see [Development](#development).
+The default profile is `~/.noic/`: settings in `config.json`, sign-in in `auth.json`, history in `sessions/`.
+Use `NOIC_HOME` for a different profile. There is no import from `~/.freehand`; sign in separately.
 
 ## Quick start
 
 ### Terminal
 
 ```bash
-freehand login            # Continue with ChatGPT (Plus or Pro); or an API key: freehand login openai | anthropic
+noic login            # Continue with ChatGPT (Plus or Pro); or an API key: noic login openai | anthropic
 cd your/project
-freehand                  # interactive session in this directory
-freehand -c               # continue the last session here
-freehand -p "fix the failing test"   # headless: activity on stderr, the final summary on stdout
-freehand web              # the same sessions in a browser window
+noic                  # interactive session in this directory
+noic -c               # continue the last session here
+noic -p "fix the failing test"   # headless: activity on stderr, the final summary on stdout
+noic web              # the same sessions in a browser window
 ```
 
 Every command, key, slash command and setting is in [docs/usage.md](docs/usage.md) and
 [docs/config.md](docs/config.md).
 
-### Desktop app (beta)
+### Desktop app
 
-<p align="center">
-  <img src="docs/assets/desktop-demo.webp" width="900" alt="The Freehand desktop app opens with its animated logo. In the textkit project, the request 'Add a word_count function to textkit.py, with tests.' GPT-6-astra reads the code, adds the function and seven tests, runs them, and reports that all 12 tests pass.">
-  <br>
-  <sub>GPT-6-astra in the desktop app, from launch. The model's 22 seconds of work play at 2× speed.</sub>
-</p>
-
-The desktop app is optional. It puts files, changes, Git and a terminal next to the conversation, and shares its
-sessions and settings with the terminal, so a session started in one continues in the other.
-
-Unsigned preview installers (macOS Apple Silicon `.dmg`/`.zip` and Linux `.AppImage`, `.deb` and `.rpm`) are
-available on [GitHub Releases](https://github.com/microsoft/FreeHand/releases). Because signed and notarized macOS
-builds are not published yet, drag **Freehand.app** into **Applications** and clear the quarantine attribute once
-before opening:
-
-```bash
-xattr -cr /Applications/Freehand.app
-```
-
-Or build it from source (Node 22.12 or later, and `freehand` from [Install](#install)):
-
-```bash
-git clone https://github.com/microsoft/FreeHand.git && cd FreeHand/desktop
-npm install
-npm run app        # builds desktop/dist/mac-arm64/Freehand.app; `npm start` runs it without building
-```
-
-Sign in from the app, or with `freehand login`. More in [desktop/README.md](desktop/README.md),
-[docs/web-ui.md](docs/web-ui.md) and [docs/workbench.md](docs/workbench.md).
+Build the [native client](native/README.md) for `build/NOIC.app` on macOS. NOIC's CLI, web interface, Rust app
+and [Electron shell](desktop/README.md) (Node 22.12+) share the NOIC profile, separate from upstream Freehand.
 
 ## The idea
 
@@ -153,9 +119,9 @@ Before the task begins the model sees about 0.35K tokens and one tool. After eve
 context size, tokens (with the cached share), cost and elapsed time.
 
 The model-facing side stays this small on purpose. The human-facing side is complete: the desktop app (beta), a
-browser interface (`freehand web`) and a terminal interface, with streaming Markdown, interrupt, sessions and resume,
+browser interface (`noic web`) and a terminal interface, with streaming Markdown, interrupt, sessions and resume,
 per-turn undo, model switching, cost and context display, and HTML export.
-[`freehand acp`](docs/acp.md) also exposes the same agent over ACP v1 for editors and other local clients.
+[`noic acp`](docs/acp.md) also exposes the same agent over ACP v1 for editors and other local clients.
 
 ## Results
 
@@ -191,13 +157,13 @@ run the benchmarks with Freehand.
 
 | Provider | How to sign in |
 |---|---|
-| OpenAI (default) | `freehand login`, with a ChatGPT Plus or Pro plan, or `freehand login openai` with an API key |
-| Anthropic | `freehand login anthropic`, then `freehand --provider anthropic` |
-| GitHub Copilot (experimental) | [Install the optional SDK](docs/copilot.md), then `freehand login copilot` |
-| Amazon Bedrock | `freehand login bedrock` (Claude) or `freehand login bedrock-openai`, with a Bedrock API key and a region |
-| Azure OpenAI, Claude in Microsoft Foundry | `freehand login azure` or `freehand login azure-claude`, with an API key, the resource and the deployment |
-| Google Vertex AI | `pip install 'freehand-ai[vertex]'` and `gcloud auth application-default login`, then `freehand login vertex` (Gemini) or `freehand login vertex-claude`, with the project |
-| Any OpenAI-compatible Chat Completions API | `freehand --provider openai-chat --api-base <url> --api-key-env <VAR>` |
+| OpenAI (default) | `noic login`, with a ChatGPT Plus or Pro plan, or `noic login openai` with an API key |
+| Anthropic | `noic login anthropic`, then `noic --provider anthropic` |
+| GitHub Copilot (experimental) | [Install the optional SDK](docs/copilot.md), then `noic login copilot` |
+| Amazon Bedrock | `noic login bedrock` (Claude) or `noic login bedrock-openai`, with a Bedrock API key and a region |
+| Azure OpenAI, Foundry Claude | `noic login azure` or `noic login azure-claude` (key, resource, deployment) |
+| Google Vertex AI | See [Vertex AI setup](docs/config.md#vertex-ai) and `noic login vertex` or `vertex-claude` |
+| Any OpenAI-compatible Chat Completions API | `noic --provider openai-chat --api-base <url> --api-key-env <VAR>` |
 | A gateway such as LiteLLM, for GPT, Claude and Gemini behind one key | [docs/gateway.md](docs/gateway.md) |
 
 `/model` switches the model, and the provider with it, in a running session.
@@ -220,7 +186,7 @@ report a vulnerability, see [SECURITY.md](SECURITY.md).
 ## Development
 
 ```bash
-git clone https://github.com/microsoft/FreeHand.git && cd FreeHand
+# Run from the NOIC checkout.
 uv sync --extra dev
 uv run pyflakes src tests
 uv run pytest -q

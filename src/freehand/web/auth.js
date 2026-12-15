@@ -4,7 +4,7 @@
 // bootstrap) get a short-lived path-scoped ticket, never the session token.
 (() => {
   "use strict";
-  const KEY = "freehandAuthToken";
+  const KEY = "noicAuthToken";
   const params = new URLSearchParams(location.search);
   const given = params.get("token");
   const stored = () => {

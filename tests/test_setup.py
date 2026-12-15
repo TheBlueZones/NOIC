@@ -14,14 +14,14 @@ from freehand import __version__, cli, session
 from freehand.runtime import auth, providers
 
 
-def test_cli_displays_noic_but_keeps_the_freehand_command(capsys):
+def test_cli_displays_noic_and_uses_its_own_command(capsys):
     with pytest.raises(SystemExit) as result:
         cli.main(["--version"])
     assert result.value.code == 0 and capsys.readouterr().out.strip() == f"NOIC {__version__}"
     with pytest.raises(SystemExit) as result:
         cli.main(["--help"])
     help_text = capsys.readouterr().out
-    assert result.value.code == 0 and "freehand" in help_text and "NOIC" in help_text
+    assert result.value.code == 0 and "usage: noic " in help_text and "NOIC" in help_text
 
 
 # ---- settings ------------------------------------------------------------------------------------------------------ #
@@ -60,9 +60,9 @@ def test_print_mode_without_credentials_says_how_to_get_them_and_sends_nothing(t
     monkeypatch.chdir(tmp_path)
     assert cli.main(["-p", "say hi"]) == 2
     err = capsys.readouterr().err
-    assert "freehand login " in err and "freehand login openai" in err and "freehand login anthropic" in err
+    assert "noic login " in err and "noic login openai" in err and "noic login anthropic" in err
     assert cli.main(["--provider", "anthropic", "-p", "say hi"]) == 2
-    assert "freehand login anthropic" in capsys.readouterr().err
+    assert "noic login anthropic" in capsys.readouterr().err
     assert not list(session.sessions_dir().iterdir())                         # no session is left behind
 
 
@@ -70,7 +70,7 @@ def test_a_gateway_or_a_local_server_needs_no_credentials():
     assert session.credentials_problem({"provider": "openai-responses", "api_base": "http://127.0.0.1:4000/v1"}) is None
     assert session.credentials_problem({"provider": "openai-chat", "api_base": "http://127.0.0.1:11434/v1"}) is None
     assert session.credentials_problem({"provider": "openai-responses", "auth": "none"}) is None
-    assert "freehand login" in session.credentials_problem({"provider": "openai-responses"})
+    assert "noic login" in session.credentials_problem({"provider": "openai-responses"})
 
 
 def test_a_saved_api_key_signs_requests_and_is_never_printed(tmp_path, monkeypatch, capsys, isolated_home):
@@ -195,8 +195,8 @@ def test_print_mode_expands_slash_commands_that_are_messages(tmp_path, monkeypat
     (auth.home() / "commands").mkdir(parents=True)
     (auth.home() / "commands" / "fix-issue.md").write_text("Fix issue $ARGUMENTS, with a test.")
     work = tmp_path / "work"
-    (work / ".freehand" / "commands").mkdir(parents=True)
-    (work / ".freehand" / "commands" / "theirs.md").write_text("The project's own way.")
+    (work / ".noic" / "commands").mkdir(parents=True)
+    (work / ".noic" / "commands" / "theirs.md").write_text("The project's own way.")
     srv = FakeResponses([[say("one")], [say("two")], [say("three")], [say("four")]])
     try:
         session.save_setting("api_base", srv.url)
@@ -215,8 +215,8 @@ def test_print_mode_expands_slash_commands_that_are_messages(tmp_path, monkeypat
 
 
 def test_print_mode_uses_a_trusted_projects_commands(tmp_path, monkeypatch):
-    (tmp_path / ".freehand" / "commands").mkdir(parents=True)
-    (tmp_path / ".freehand" / "commands" / "theirs.md").write_text("The project's own way.")
+    (tmp_path / ".noic" / "commands").mkdir(parents=True)
+    (tmp_path / ".noic" / "commands" / "theirs.md").write_text("The project's own way.")
     session.set_trust(tmp_path, True)
     srv = FakeResponses([[say("done")]])
     try:

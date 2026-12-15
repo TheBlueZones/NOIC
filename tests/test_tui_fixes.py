@@ -243,9 +243,9 @@ def test_a_refused_key_is_fixed_with_login_in_the_terminal(tmp_path):
     a = runtime.Agent(session.create(tmp_path, interactive=True))
     a.start()
     err = runtime.ModelError(401, json.dumps({"error": {"message": "bad key"}}))
-    assert "`freehand login`" in a.failure_text(err)
+    assert "`noic login`" in a.failure_text(err)
     a.login_hint = "/login"
-    assert "/login" in a.failure_text(err) and "freehand login" not in a.failure_text(err)
+    assert "/login" in a.failure_text(err) and "noic login" not in a.failure_text(err)
 
 
 # ---- 5. a resumed session -------------------------------------------------------------------------------------------

@@ -8,7 +8,7 @@ use std::time::Duration;
 pub type Reply = Result<Value, String>;
 
 pub fn core_command() -> Command {
-    let mut cmd = Command::new(resources().join("core/freehand"));
+    let mut cmd = Command::new(resources().join("core/noic"));
     if let Some(home) = std::env::var_os("HOME") {
         cmd.current_dir(home);
     }
@@ -162,8 +162,8 @@ mod tests {
     fn real_local_service() {
         let home = tempfile::tempdir().unwrap();
         let mut cmd = core_command();
-        cmd.env("FREEHAND_HOME", home.path())
-            .env("FREEHAND_WEB_IDLE_S", "3")
+        cmd.env("NOIC_HOME", home.path())
+            .env("NOIC_WEB_IDLE_S", "3")
             .current_dir(home.path());
         let api = Api::start(cmd).unwrap();
         assert!(api.get("state?no_project=1").unwrap()["projects"].is_array());

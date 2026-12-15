@@ -1,6 +1,6 @@
 """Per-turn snapshots of the working directory, for /undo.
 
-Every folder worked in has one private git repository under ~/.freehand/snapshots/, shared by all its sessions: its
+Every folder worked in has one private git repository under ~/.noic/snapshots/, shared by all its sessions: its
 work tree is the folder, and before every turn the current files are committed there; /undo compares that
 checkpoint with the files now and restores what the turn changed. A session only keeps the list of its own
 checkpoints (snapshots.json), so a second session in a folder adds what changed, not another copy of everything.
@@ -60,7 +60,7 @@ def store_for(workdir: Path) -> Path:
         from freehand.runtime.auth import home
         root = home()
     except ImportError:                              # pragma: no cover  (the runtime copied without its package)
-        root = Path.home() / ".freehand"
+        root = Path.home() / ".noic"
     key = hashlib.sha256(str(workdir.resolve()).encode("utf-8")).hexdigest()[:16]
     return root / "snapshots" / f"{workdir.resolve().name or 'root'}-{key}"
 
@@ -146,7 +146,7 @@ class Snapshots:
 
     def _git(self, *args: str, check: bool = True) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        # The repository sits on FREEHAND_HOME's file system. Where the work tree's ignores case and that one does
+        # The repository sits on NOIC_HOME's file system. Where the work tree's ignores case and that one does
         # not (a Windows drive in WSL), git must compare names as the work tree does: otherwise a case-only rename
         # looks like a new file beside the old one, and undo deletes the only copy. Given on every call, so
         # repositories made before this are covered too.

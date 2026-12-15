@@ -18,7 +18,7 @@ from freehand import session
 class Peer:
     def __init__(self):
         env = {k: v for k, v in os.environ.items()
-               if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FREEHAND_SESSION"))}
+               if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "NOIC_SESSION"))}
         env["ACP_TEST_KEY"] = "offline-test"
         self.proc = subprocess.Popen([sys.executable, "-m", "freehand", "acp"], env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -206,7 +206,7 @@ def test_session_mcp_stdio_is_real_private_and_literal(peers, tmp_path, monkeypa
         assert "FAKE_TOKEN" not in (directory / ".state/acp-mcp.json").read_text()
         assert "mcp_servers" not in session.load_settings()
         peer.close()
-        env = {**os.environ, "FREEHAND_SESSION": str(directory)}
+        env = {**os.environ, "NOIC_SESSION": str(directory)}
         result = subprocess.run([sys.executable, "-m", "freehand", "mcp", "tools", "host"],
                                 env=env, capture_output=True, timeout=5)
         assert result.returncode == 1 and b"reconnect" in result.stderr
@@ -430,7 +430,7 @@ def test_cancel_while_waiting_for_model_response(peers, tmp_path):
 
 def test_a_client_that_does_not_read_stdout_cannot_hold_the_agent_open():
     env = {k: v for k, v in os.environ.items()
-           if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FREEHAND_SESSION"))}
+           if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "NOIC_SESSION"))}
     proc = subprocess.Popen([sys.executable, "-m", "freehand", "acp"], env=env,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:

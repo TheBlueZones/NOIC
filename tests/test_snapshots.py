@@ -35,7 +35,7 @@ def test_undo_keeps_a_file_renamed_only_in_case_where_the_work_tree_ignores_case
     (tmp_path / "session").mkdir()
     snaps = Snapshots(tmp_path / "session", work)
     assert snaps.checkpoint("rename")
-    # The repository as it is under a case-sensitive FREEHAND_HOME (the WSL case); macOS's git init would say true.
+    # The repository as it is under a case-sensitive NOIC_HOME (the WSL case); macOS's git init would say true.
     git(work, f"--git-dir={snaps.git_dir}", "config", "core.ignorecase", "false")
     (work / "Foo.txt").rename(work / "tmp.txt")
     (work / "tmp.txt").rename(work / "foo.txt")

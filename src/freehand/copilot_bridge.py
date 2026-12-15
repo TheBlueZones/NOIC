@@ -230,7 +230,7 @@ async def login(client: Any, sdk: Any, internal: Any, emit: Callable[[dict], Any
                     raise CopilotError(
                         "GitHub authorized the sign-in, but it was not saved. Freehand runs the Copilot runtime with "
                         f"its system keychain turned off, so the sign-in can only be kept in a file under {storage()}"
-                        ", and that needs your agreement. Run `freehand login copilot` and agree, or use a supported "
+                        ", and that needs your agreement. Run `noic login copilot` and agree, or use a supported "
                         "environment token; see docs/copilot.md.")
                 decision = answered = True
             elif kind == "device-code":
@@ -239,7 +239,7 @@ async def login(client: Any, sdk: Any, internal: Any, emit: Callable[[dict], Any
                 emit({"login": {"url": data["verificationUri"], "code": data["userCode"]}})
             elif kind != "awaiting":
                 if kind == "error":
-                    raise CopilotError("GitHub authorization failed or expired. Run `freehand login copilot` again.")
+                    raise CopilotError("GitHub authorization failed or expired. Run `noic login copilot` again.")
                 if outcome == "declined":
                     raise CopilotError("The GitHub sign-in was declined; nothing was saved.")
                 if outcome == "needs-account-selection":
@@ -255,7 +255,7 @@ async def login(client: Any, sdk: Any, internal: Any, emit: Callable[[dict], Any
                 # only selects the message here; it is never shown, because it may carry service details.
                 if decision is None and "expired" in str(exc).lower():
                     raise CopilotError("The GitHub device code expired before it was authorized. "
-                                       "Run `freehand login copilot` again.") from None
+                                       "Run `noic login copilot` again.") from None
                 raise
     finally:
         if flow:
@@ -289,7 +289,7 @@ async def serve(emit: Callable[[dict], Any]) -> None:
                 else:
                     info = await status(client)
                     if not info["authenticated"]:
-                        raise CopilotError("Not signed in with GitHub Copilot. Run `freehand login copilot`.", 401)
+                        raise CopilotError("Not signed in with GitHub Copilot. Run `noic login copilot`.", 401)
                     if operation == "models":
                         result = {"status": info, "models": [{"slug": m.id, "name": m.name}
                                                              for m in await client.list_models()]}

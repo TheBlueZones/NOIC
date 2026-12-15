@@ -286,7 +286,7 @@ def test_the_models_card_speaks_chinese(client, chrome_page):
                                                 "api_base": "http://localhost:9000/v1"}, default=True)
     save_list(client, cid, ["my-model", "extra"])
     start(chrome_page, client, wb.create(client))
-    chrome_page.eval("keep('freehand.appearance', {...recall('freehand.appearance',{}), language:'zh'})")
+    chrome_page.eval("keep('noic.appearance', {...recall('noic.appearance',{}), language:'zh'})")
     start(chrome_page, client, wb.create(client))
     open_models(chrome_page)
     open_connection(chrome_page, cid)

@@ -192,7 +192,7 @@ def branch_name(raw: Any) -> str:
 
 def new_worktree(project: Path, branch: str, base: str = "") -> Path:
     """A worktree of *project*'s repository on a new *branch* (from *base*, else from what is checked out), in
-    ~/.freehand/worktrees/<repository>/: its own files and index, the same history."""
+    ~/.noic/worktrees/<repository>/: its own files and index, the same history."""
     root = git_root(project)
     branch = branch_name(branch)
     git(root, "check-ref-format", "--branch", branch)

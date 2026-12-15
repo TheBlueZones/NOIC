@@ -19,7 +19,7 @@ except ImportError:
     import auth
 
 IDLE_SECONDS = 60
-INSTALL = 'Install Copilot support with Python 3.11+: uv tool install --python 3.12 "freehand-ai[copilot]".'
+INSTALL = 'Install Copilot support with Python 3.11+: uv tool install --python 3.12 "noic-ai[copilot]".'
 
 
 class CopilotError(Exception):
@@ -29,7 +29,7 @@ class CopilotError(Exception):
 
 
 def available() -> bool:
-    return bool(os.environ.get("FREEHAND_COPILOT_PYTHON")) or (
+    return bool(os.environ.get("NOIC_COPILOT_PYTHON")) or (
         sys.version_info >= (3, 11) and importlib.util.find_spec("copilot") is not None)
 
 
@@ -97,7 +97,7 @@ class Bridge:
         for key in list(env):
             if key.startswith("COPILOT_PROVIDER") or key in ("GITHUB_COPILOT_API_TOKEN", "COPILOT_API_URL"):
                 env.pop(key)
-        python = env.get("FREEHAND_COPILOT_PYTHON") or sys.executable
+        python = env.get("NOIC_COPILOT_PYTHON") or sys.executable
         try:
             proc = subprocess.Popen([python, "-u", "-m", "freehand.copilot_bridge"],
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

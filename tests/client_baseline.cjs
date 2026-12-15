@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const env = process.env;
 if (!env.NOIC_CLIENT_BASELINE || !/^http:\/\/127\.0\.0\.1:\d+$/.test(env.NOIC_WINDOW_FAKE)) process.exit(2);
-const home = env.FREEHAND_HOME;
+const home = env.NOIC_HOME;
 const config = JSON.parse(fs.readFileSync(path.join(home, "config.json"), "utf8"));
 if (config.api_base !== env.NOIC_WINDOW_FAKE || config.auth !== "none") process.exit(2);
 app.setPath("userData", path.join(home, "electron"));
