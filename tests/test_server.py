@@ -213,7 +213,7 @@ def test_only_the_page_that_holds_the_token_is_answered(client):
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     with opener.open(f"{client.base}/?token={client.hub.token}", timeout=20) as page:   # what `freehand web` opens
         html = page.read().decode()
-        assert "<title>Freehand</title>" in html
+        assert "<title>NOIC</title>" in html
         assert "default-src 'self'" in page.headers["Content-Security-Policy"]
         assert "Set-Cookie" not in page.headers
     with pytest.raises(urllib.error.HTTPError) as refused:
@@ -366,7 +366,7 @@ def test_the_web_command_prints_its_address_as_json_and_stops_on_an_interrupt(tm
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
         with opener.open(started["url"], timeout=20) as page:
             html = page.read().decode()
-        assert "<title>Freehand</title>" in html
+        assert "<title>NOIC</title>" in html
         for name in ("app.js", "app.css", "favicon.svg", "logo-on-light.svg", "logo-on-dark.svg"):
             assert name in html
             with opener.open(started["url"].split("/?")[0] + "/" + name, timeout=20) as asset:   # each one is served
@@ -655,6 +655,8 @@ def test_the_page_comes_in_the_chosen_theme_before_any_script_runs(client):
 
 def test_every_file_of_the_page_is_served_and_the_page_names_them(client):
     page = client.raw("/")[1].decode()
+    assert page.count('alt="NOIC"') == 2
+    assert 'src="/splash.js"' in page
     for name in ("app.css", "app.js", "md.js", "timeline.js", "favicon.svg", "logo-on-light.svg", "logo-on-dark.svg"):
         assert name in page
     for name, kind in (("md.js", "text/javascript; charset=utf-8"), ("timeline.js", "text/javascript; charset=utf-8"),

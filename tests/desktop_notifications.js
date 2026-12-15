@@ -13,7 +13,7 @@ class FakeWindow extends EventEmitter {
   constructor(options = {}) {
     super();
     this.options = options;
-    if (options.title === "Freehand notice") notices.push(this); else window = this;
+    if (options.title === "NOIC notice") notices.push(this); else window = this;
     this.focused = false;
     this.minimized = false;
     this.flashes = [];
@@ -90,6 +90,8 @@ desktop.attention();
 desktop.focus();
 assert.deepEqual(badges, [], "no window means no notification badge");
 vm.runInContext("createWindow('http://127.0.0.1:8123/')", context, { timeout: 1000 });
+assert.equal(window.options.title, "NOIC");
+assert.equal(window.options.icon, path.join(root, "build", "icon.png"));
 for (let count = 1; count <= 12; count++) {
   desktop.attention();
   if (app.dock) assert.equal(badges.at(-1), String(count), "show the count, including multiple digits, not a dot");

@@ -171,7 +171,8 @@ def test_settings_reads_as_a_preferences_window_of_grouped_rows(page):
     assert page.eval("document.querySelector('#dialog .keys-button').dataset.combo") == "Mod+N"
     # About has the version, and the sidebar no longer does
     page.eval("document.querySelector('#dialog nav button[data-tab=\"about\"]').click()")
-    page.wait_for("document.querySelector('#dialog .about-hero')?.textContent.startsWith('Freehand ')")
+    page.wait_for("document.querySelector('#dialog .about-hero')?.textContent.startsWith('NOIC ')")
+    assert page.eval("document.querySelector('.about-hero img').getAttribute('src')") == "favicon.svg"
     assert page.eval("$('about').textContent") == ""
     page.eval("document.querySelector('#dialog .settings-close').click()")
     assert not page.eval("dialog.open")

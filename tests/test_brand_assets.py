@@ -24,28 +24,40 @@ def colors(root):
     return tuple(g.find(NS + "stop").get("stop-color") for g in root.iter(NS + "radialGradient"))
 
 
-def test_signature_and_original_spectrum_match_in_both_themes_and_readme():
+def test_readme_headers_keep_the_original_signature_and_spectrum():
     paths = []
     for theme in ("light", "dark"):
-        logo = svg(f"src/freehand/web/logo-on-{theme}.svg")
         header = svg(f"docs/assets/readme-header-{theme}.svg")
-        assert colors(logo) == colors(header) == PALETTE
-        logo_paths = list(logo.iter(NS + "path"))
-        header_paths = list(header.iter(NS + "path"))
-        mark = logo_paths[0].get("d")
-        assert all(p.get("d") == mark for p in logo_paths[:10] + header_paths[:10])
-        assert len(logo_paths) == 11 and len(header_paths) == 12
-        assert logo_paths[10].get("d") == header_paths[10].get("d")
-        for wordmark in (logo_paths[10], header_paths[10]):
-            assert wordmark.get("stroke") == wordmark.get("fill")
-            assert wordmark.get("stroke-width") == "4"
-            assert wordmark.get("stroke-linejoin") == "round"
-        paths.append((mark, logo_paths[10].get("d"), logo.get("viewBox")))
+        assert colors(header) == PALETTE
+        shapes = list(header.iter(NS + "path"))
+        assert len(shapes) == 12
+        mark = shapes[0].get("d")
+        assert all(p.get("d") == mark for p in shapes[:10])
+        wordmark = shapes[10]
+        assert wordmark.get("stroke") == wordmark.get("fill")
+        assert wordmark.get("stroke-width") == "4"
+        assert wordmark.get("stroke-linejoin") == "round"
+        paths.append((mark, wordmark.get("d")))
+    assert paths[0] == paths[1]
+
+
+def test_noic_ripple_uses_one_gradient_across_the_wordmark_and_the_same_n_on_the_icon():
+    paths = []
+    for theme, palette in [("light", ["#459F99", "#459EAF", "#498ABE", "#737FBA"]),
+                           ("dark", ["#97E2CF", "#7ED4DE", "#8CBFEA", "#B6B7EA"])]:
+        logo = svg(f"src/freehand/web/logo-on-{theme}.svg")
+        assert logo.get("aria-label") == "NOIC"
+        gradient = logo.find(f".//{NS}linearGradient[@id='ink']")
+        assert gradient.get("gradientUnits") == "userSpaceOnUse"
+        assert [stop.get("stop-color") for stop in gradient] == palette
+        letters = logo.findall(f"{NS}g/{NS}path")
+        assert len(letters) == 5  # N, O, the water inside the O, I and C
+        assert all("url(#ink)" in (p.get("stroke"), p.get("fill")) for p in letters)
+        paths.append((logo.get("viewBox"), [p.get("d") for p in letters]))
     assert paths[0] == paths[1]
     icon = svg("src/freehand/web/favicon.svg")
-    assert colors(icon) == PALETTE
-    assert icon.find(NS + "path").get("fill") == "#FFFFFF"
-    assert all(rect.get("rx") == "115.2" for rect in icon.findall(NS + "rect"))
+    assert icon.get("aria-label") == "NOIC" and icon.get("viewBox") == "0 0 100 100"
+    assert icon.find(f"{NS}g/{NS}path").get("d") == paths[0][1][0]
 
 
 def test_desktop_rasters_are_current_and_have_the_expected_canvas():

@@ -74,6 +74,7 @@ a:hover { text-decoration: underline; text-underline-offset: 3px; }
 kbd { font: 11px/1 var(--mono); color: var(--faint); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .hand { color: var(--muted); font-size: 13px; }
+.on-light { display: block; }
 .on-dark { display: none; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .on-dark { display: block; }
@@ -1123,9 +1124,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* the opening animation (splash.js): the page's background, light or dark, until the logo flies to the sidebar */
 #splash { position: fixed; inset: 0; z-index: 2147483000; display: grid; place-items: center; background: var(--bg);
           -webkit-app-region: no-drag; }
-#splash svg { display: block; width: min(56vw, 600px); height: auto; overflow: visible; transform-origin: 0 0;
-              will-change: transform; }
-#splash .word { opacity: 0; }
+#splash .logo { width: min(56vw, 480px); transform-origin: 0 0; }
+#splash img, .welcome-brand img { width: 100%; height: auto; }
 .splashing #side .logo { visibility: hidden; }
 
 /* ---- how it feels: one clock and one curve for everything that moves, so nothing appears or leaves abruptly ----
@@ -1752,16 +1752,7 @@ dialog:not(.settings):not(.rewind-dialog) .row .btn.danger { background: var(--r
 dialog:not(.settings):not(.rewind-dialog) .row .btn.danger:hover { background: color-mix(in srgb, var(--red) 86%,
   black); }
 
-/* The README lettering is outlined, so it stays identical offline on every platform. */
-.welcome-brand { width: min(300px, 70%); margin: 0 auto 22px; }
-.welcome-brand img { width: 100%; height: auto; }
-.welcome-tagline { width: min(390px, 90%); margin: 0 auto 12px; }
-.welcome-tagline img { display: block; width: 100%; height: auto; }
-/* welcome-motion.js: a drawing over the logo and the lettering while they are written, the images hidden under it */
-.welcome-brand, .welcome-tagline { position: relative; }
-.welcome-brand.writing > img, .welcome-tagline.writing > img { visibility: hidden; }
-.welcome-motion { position: absolute; left: 0; top: 0; width: 100%; height: auto; overflow: visible;
-                  pointer-events: none; }
+.welcome-brand { display: block; width: min(300px, 70%); margin: 0 auto 22px; }
 
 .turn.live > summary > .shimmer { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

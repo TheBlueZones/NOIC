@@ -2038,13 +2038,13 @@ function ended(id, title, body) {
     return;
   }
   if (desktop && desktop.notify) {                    // the app's own card (desktop/notice.js), in the page's look
-    desktop.notify(title || "Freehand", body, id, { ok: body === "The model is done.",
+    desktop.notify(title || "NOIC", body, id, { ok: body === "The model is done.",
       dark: getComputedStyle(document.documentElement).colorScheme === "dark", lang: document.documentElement.lang });
     return;
   }
   if (!window.Notification || Notification.permission !== "granted") return;
   try {
-    const note = new Notification(title || "Freehand", { body, tag: `freehand-${id}` });
+    const note = new Notification(title || "NOIC", { body, tag: `freehand-${id}`, icon: "favicon.svg" });
     note.onclick = () => {
       window.focus();
       if (desktop && desktop.focus) desktop.focus();
@@ -2703,7 +2703,7 @@ function drawTitle() {
   // the open session by its live state: its row is only as fresh as the last overview
   const busy = atWork(st) || rows.some((r) => r.busy && r.id !== view.session);
   const unseen = rows.some((r) => !r.busy && r.id in seen && r.updated > seen[r.id] + 1 && !looking(r.id));
-  document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${st.title} · Freehand` : "Freehand");
+  document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${st.title} · NOIC` : "NOIC");
 }
 
 // The model and the effort of this session. Before there is one: those a session started here would get, or those
@@ -3368,22 +3368,16 @@ const deleteSession = guard(async (id, title) => {
 
 const NEEDS_MODEL = "Connect a model to send this. Your message stays here until you do.";
 
-// *still*: the same page drawn again in place (after Settings changed), not a new session arriving: it does not write
-// itself again
+// A settings refresh redraws the same page and should not restart its animation.
 function welcome(still = false) {
   const box = el("div", "welcome");
-  const brand = el("div", "welcome-brand");
-  for (const theme of ["light", "dark"]) {
-    const logo = el("img", `on-${theme}`);
-    logo.src = `logo-on-${theme}.svg`;
-    logo.alt = "Freehand";
-    brand.append(logo);
-  }
+  const brand = document.querySelector("#side .logo").cloneNode(true);
+  brand.className = "welcome-brand";
   box.append(brand);
   const ready = !view.overview || view.overview.ready;
   if (ready && $("notice").querySelector("[data-needs-model]")) notice("");   // connected: said and done
   if (!ready) {
-    box.append(el("h2", "welcome-title", "Welcome to Freehand"));
+    box.append(el("h2", "welcome-title", "Welcome to NOIC"));
     // the services as Models offers them, each with its brand; one opens Models on adding it
     const setup = el("div", "setup");
     setup.append(el("p", "setup-lede", "Pick the service you have an account with to start."));
@@ -3407,17 +3401,11 @@ function welcome(still = false) {
       tile.addEventListener("click", () => connect(tab));
       tiles.append(tile);
     }
-    setup.append(tiles, el("p", "setup-note", "Freehand talks to the service directly, with your own account or key."));
+    setup.append(tiles, el("p", "setup-note", "NOIC talks to the service directly, with your own account or key."));
     box.append(setup);
     return box;
   }
-  const title = el("h2", "welcome-title welcome-tagline");
-  const lettering = el("img");
-  lettering.src = "welcome-tagline.svg";
-  lettering.alt = "Give the model a freehand!";
-  title.append(lettering);
-  box.append(title);
-  if (!still) window.freehandWelcomeMotion?.(box);
+  if (!still) window.freehandWelcomeMotion?.(brand);
   if (view.overview) {                                // the next session's project, or its own persistent folder
     const where = el("button", "chip where");
     where.type = "button";
@@ -5572,7 +5560,7 @@ const showContext = guard(async () => {
 const TABS = [["defaults", "General"], ["appearance", "Appearance"], ["shortcuts", "Shortcuts"],
               ["account", "Models"], ["context", "Context"], ["mcp", "MCP servers"], ["skills", "Skills"],
               ["usage", "Usage"], ["workspaces", "Workspaces"], ["trash", "Trash"], ["about", "About"]];
-const SETTINGS_GROUPS = { mcp: "Tools", usage: "Data", about: "Freehand" };
+const SETTINGS_GROUPS = { mcp: "Tools", usage: "Data", about: "NOIC" };
 // what each page is for, under its title: one line, in the person's terms
 const SETTINGS_HEADS = {
   defaults: ["General", "How conversations behave, and when Freehand asks for your attention."],
@@ -5963,7 +5951,7 @@ async function openSettings(tab = null, adding = null) {
         mark.src = "favicon.svg";
         mark.alt = "";
         const words = el("div");
-        words.append(el("b", "", `Freehand ${data.version}`),
+        words.append(el("b", "", `NOIC ${data.version}`),
                      el("span", "", "One loop, one bash tool, and a transcript the model edits itself."));
         hero.append(mark, words);
         pane.append(hero, el("h3", "", "Where things are"));

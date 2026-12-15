@@ -1087,8 +1087,7 @@ def test_web_e2e_two_tabs_on_one_session_stay_in_step(tmp_path, isolated_home, c
 
 
 def test_web_e2e_the_opening_animation_is_on_the_chosen_theme(tmp_path, isolated_home, chrome_page):
-    # A dark theme chosen in Settings, on a light system: the animation is on the page's dark background, the name in
-    # the light ink of the logo for a dark page, from its first frame.
+    # Settings override the system palette, including the first frame of the opening animation.
     srv = FakeResponses([])
     httpd = _serve_page(tmp_path, srv, chrome_page)
     try:
@@ -1099,21 +1098,20 @@ def test_web_e2e_the_opening_animation_is_on_the_chosen_theme(tmp_path, isolated
         chrome_page.call("Page.addScriptToEvaluateOnNewDocument", {
             "source": "Object.defineProperty(Navigator.prototype, 'webdriver', {get: () => false})"})
         chrome_page.eval("window.__beforeReload = 1; sessionStorage.clear(); location.reload()")
-        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash svg .word path'))")
+        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash .logo img'))")
         assert chrome_page.eval("document.documentElement.dataset.theme") == "dark"
         splash = "getComputedStyle(document.getElementById('splash')).backgroundColor"
         assert chrome_page.eval(splash) == "rgb(15, 15, 17)"
-        word = "document.querySelector('#splash .word path').getAttribute('fill')"
-        assert chrome_page.eval(word) == "rgb(245,245,242)"
+        word = "[...document.querySelectorAll('#splash img')].find(i => i.offsetWidth)?.getAttribute('src')"
+        assert chrome_page.eval(word) == "logo-on-dark.svg"
         chrome_page.wait_for("!document.getElementById('splash')", timeout=10)
-        # A page that came without the theme on it (an older service, a page kept from before): the theme the app then
-        # puts on turns the name to its ink with the background, never dark ink on a dark background.
+        # A later theme change must switch the wordmark along with the background.
         session.save_setting("web_theme", "system")
         chrome_page.eval("window.__beforeReload = 1; sessionStorage.clear(); location.reload()")
-        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash svg .word path'))")
-        chrome_page.wait_for(f"typeof view !== 'undefined' && view.overview && {word} === 'rgb(11,11,12)'")
+        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash .logo img'))")
+        chrome_page.wait_for(f"typeof view !== 'undefined' && view.overview && {word} === 'logo-on-light.svg'")
         chrome_page.eval("applyTheme('dark')")                 # as the settings, read once the page is up, say
-        chrome_page.wait_for(f"{word} === 'rgb(245,245,242)'")
+        chrome_page.wait_for(f"{word} === 'logo-on-dark.svg'")
         assert chrome_page.eval(splash) == "rgb(15, 15, 17)"
         chrome_page.wait_for("!document.getElementById('splash')", timeout=10)
         assert not chrome_page.exceptions
@@ -1133,22 +1131,21 @@ def test_web_e2e_the_opening_animation_ends_as_the_sidebar_logo_and_plays_once_p
         chrome_page.call("Page.addScriptToEvaluateOnNewDocument", {
             "source": "Object.defineProperty(Navigator.prototype, 'webdriver', {get: () => false})"})
         chrome_page.eval("window.__beforeReload = 1; sessionStorage.clear(); location.reload()")
-        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash svg .mark path'))")
+        chrome_page.wait_for("!window.__beforeReload && Boolean(document.querySelector('#splash .logo'))")
         assert chrome_page.eval("document.documentElement.classList.contains('splashing') && "
                                 "getComputedStyle(document.querySelector('#side .logo')).visibility === 'hidden'")
-        # half way through it is being written: the mark is a growing stroke, not the finished outline
-        chrome_page.wait_for("(() => { const p = document.querySelector('#splash .mark path'); "
-                             "return p && p.getAttribute('d').includes('A'); })()", timeout=5)
+        chrome_page.wait_for("getComputedStyle(document.querySelector('#splash .logo')).clipPath.startsWith('ellipse')")
         # the flight: at its last frame the logo lies exactly over the sidebar's, which then takes its place
         chrome_page.eval("""(() => {
           const overlay = document.getElementById('splash'), remove = overlay.remove.bind(overlay);
           overlay.remove = () => {
             const img = [...document.querySelectorAll('#side .logo img')].find(i => i.offsetWidth);
-            const a = overlay.querySelector('svg').getBoundingClientRect(), b = img.getBoundingClientRect();
+            const a = overlay.querySelector('.logo').getBoundingClientRect(), b = img.getBoundingClientRect();
             window.landed = [a.left - b.left, a.top - b.top, a.width - b.width, a.height - b.height];
             remove();
           };
         })()""")
+        _press(chrome_page, "Escape", 27)                 # skipping still lands on the sidebar
         chrome_page.wait_for("!document.getElementById('splash')", timeout=8)
         assert all(abs(d) < 0.5 for d in chrome_page.eval("window.landed"))
         assert chrome_page.eval("!document.documentElement.classList.contains('splashing') && "

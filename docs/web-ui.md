@@ -19,7 +19,7 @@ add model tools, change messages, or introduce automatic agent workflows.
   JPEG stays JPEG; other resized images become PNG (only the first frame of an animation is sent).
   For a service with a smaller limit, set `image_max_bytes` in the connection configuration or in its
   `model_options` entry for a particular model (1024 to 4000000 bytes).
-- The new-conversation page uses the README's outlined handwritten tagline beneath a large Freehand logo.
+- The sidebar, opening animation and new-conversation page share the light and dark NOIC Ripple wordmarks.
 
 ## Files and code
 

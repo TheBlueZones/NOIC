@@ -214,7 +214,7 @@ function createWindow(url) {
     width: bounds.width || 1280, height: bounds.height || 860, x: bounds.x, y: bounds.y, minWidth: 420,
     // shown once the page has drawn its first frame, never as an empty window first; until then, and while it is
     // resized, the window is the colour of the system's appearance
-    minHeight: 480, show: false, title: "Freehand", icon: ICON,
+    minHeight: 480, show: false, title: "NOIC", icon: ICON,
     backgroundColor: nativeTheme?.shouldUseDarkColors ? "#0f0f11" : "#ffffff",
     // on macOS the page draws its own top edge and the window's buttons sit in the sidebar
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
@@ -307,7 +307,7 @@ const notices = createNotices({ BrowserWindow, screen, platform: process.platfor
 ipcMain.on("notify", (event, title, body, id, look) => {
   if (!trusted(event) || !win || win.isFocused()) return;
   look = look && typeof look === "object" ? look : {};
-  void notices.show({ title: String(title || "Freehand").slice(0, 200), body: String(body || "").slice(0, 500),
+  void notices.show({ title: String(title || "NOIC").slice(0, 200), body: String(body || "").slice(0, 500),
                       id: String(id || ""), ok: Boolean(look.ok), dark: Boolean(look.dark),
                       lang: String(look.lang || "en").slice(0, 16) });
 });

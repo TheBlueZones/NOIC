@@ -430,9 +430,8 @@ def test_streamed_text_blocks_share_markdown_fences(page, motion):
     assert page.eval("log.querySelector('.say.final').dataset.raw") == source
 
 
-def test_welcome_tagline_is_valid_svg():
-    from xml.etree import ElementTree
-
-    root = ElementTree.parse(server.WEB / "welcome-tagline.svg").getroot()
-    assert root.tag == "{http://www.w3.org/2000/svg}svg"
-    assert root.get("viewBox")
+def test_welcome_and_splash_share_the_sidebar_wordmark_without_the_old_tagline():
+    for name in ("splash.svg", "welcome-tagline.svg", "pen.js"):
+        assert "/" + name not in server.STATIC
+    app = server.STATIC["/app.js"][0].decode()
+    assert "Welcome to NOIC" in app and "Give the model a freehand!" not in app
