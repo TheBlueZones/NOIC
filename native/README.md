@@ -55,6 +55,8 @@ macOS 是本地临时签名，不是已公证发行版。分发前参见 [第三
 
 ## 开发与验收
 
+[NOIC 客户端性能基线](../docs/client-performance.md)：独立测量交互 CLI、单次命令、Electron 与 Rust。
+
 ```sh
 uv run --python 3.12 python native/bundle.py --resources-only
 cargo run --locked --manifest-path native/Cargo.toml

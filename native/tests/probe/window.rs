@@ -1,4 +1,6 @@
 //! Opt-in visual regression probe. Not part of the normal or packaged binary.
+#[path = "baseline.rs"]
+mod baseline;
 use super::*;
 use std::time::Duration;
 
@@ -10,6 +12,9 @@ pub struct Probe {
 
 impl App {
     pub(super) fn probe(&mut self, ctx: &egui::Context) {
+        if std::env::var_os("NOIC_CLIENT_BASELINE").is_some() {
+            return self.baseline(ctx);
+        }
         let Ok(dir) = std::env::var("NOIC_WINDOW_TEST") else {
             return;
         };
