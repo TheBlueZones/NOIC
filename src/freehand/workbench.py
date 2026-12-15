@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -50,6 +52,78 @@ def inside(root: Path, raw: str = ".", exists: bool = True) -> Path:
     return path
 
 
+# Workbench edits never use a preview: tables can be truncated and reply links may point outside the project.
+DOCUMENT_LIMIT = 2_000_000
+
+
+def document_path(cwd: Path, raw: str) -> Path:
+    require(isinstance(raw, str) and raw, "Select a file.")
+    path = inside(cwd, raw, exists=False)
+    require(path != cwd and path == cwd / raw and not any(
+        part.casefold() == ".git" for part in path.relative_to(cwd).parts),
+        "Only ordinary files inside the working folder can be edited.", 403)
+    return path
+
+
+def read_document(path: Path) -> dict:
+    require(path.is_file(), "The original file is no longer available.", 409)
+    with path.open("rb") as f:
+        raw = f.read(DOCUMENT_LIMIT + 1)
+    require(len(raw) <= DOCUMENT_LIMIT, "Text editing is limited to 2 MB.", 413)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeError:
+        raise WorkbenchError("Only UTF-8 text can be edited.", 415) from None
+    require(not any(ord(c) < 32 and c not in "\n\r\t\f" for c in text), "Not an editable text file.", 415)
+    eol = "\r\n" if "\r\n" in text else "\r" if "\r" in text else "\n"
+    normalized = text.replace(eol, "\n")
+    require("\r" not in normalized and text == normalized.replace("\n", eol),
+            "Mixed line endings. Use an external editor to keep them intact.", 415)
+    return {"path": str(path), "text": normalized, "revision": hashlib.sha256(raw).hexdigest(),
+            "bom": raw.startswith(b"\xef\xbb\xbf"), "eol": eol}
+
+
+def save_document(cwd: Path, data: dict) -> dict:
+    path = document_path(cwd, data.get("path"))
+    create = data.get("create") is True
+    text = data.get("text")
+    require(isinstance(text, str) and not any(ord(c) < 32 and c not in "\n\t\f" for c in text),
+            "Save UTF-8 text with LF line breaks.")
+    require(path.parent.is_dir(), "The folder no longer exists.", 409)
+    conflict = "The file changed on disk. Copy your draft and reload before saving."
+    if create:
+        require(not path.exists(), "This file already exists. Choose a different name.", 409)
+        raw = text.encode()
+    else:
+        original = read_document(path)
+        require(original["revision"] == data.get("revision"), conflict, 409)
+        mode = path.stat().st_mode
+        require(mode & 0o222 and os.access(path, os.W_OK), "The file is read-only.", 403)
+        raw = text.replace("\n", original["eol"]).encode("utf-8-sig" if original["bom"] else "utf-8")
+    require(len(raw) <= DOCUMENT_LIMIT, "Text editing is limited to 2 MB.", 413)
+    # The workbench lock serializes saves. Check the on-disk version again just before publishing the temp file.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".noic-", delete=False) as f:
+            temp = Path(f.name)
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        require(document_path(cwd, str(path)) == path, conflict, 409)
+        if create:
+            os.link(temp, path)  # unlike replace(), a concurrent new file wins
+        else:
+            temp.chmod(mode & 0o777)
+            require(read_document(path)["revision"] == data["revision"], conflict, 409)
+            os.replace(temp, path)
+    except OSError as exc:
+        raise WorkbenchError("Unable to save this file. Check permissions and reload.", 409) from exc
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+    return {"path": str(path), "revision": hashlib.sha256(raw).hexdigest()}
+
+
 def inventory(root: Path) -> tuple[int, int, bool]:
     size = count = 0
     for folder, dirs, files in os.walk(root, followlinks=False):
@@ -79,7 +153,7 @@ def run(cwd: Path, args: list[str], timeout: int = 20) -> str:
         result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
                                 encoding="utf-8", errors="replace", timeout=timeout,
                                 env={**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-                                     "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0"})
+                                     "GIT_TERMINAL_PROMPT": "0"})
     except subprocess.TimeoutExpired:
         raise WorkbenchError("The operation timed out. Check the terminal before trying it again.", 409) from None
     except OSError:
@@ -92,7 +166,9 @@ GIT = [*session.GIT, "-c", "credential.interactive=false"]
 
 
 def git(cwd: Path, *args: str, timeout: int = 20) -> str:
-    return run(cwd, [*GIT, *args], timeout)
+    # stash -u passes its own :/ pathspec to clean. Literal matching would leave untracked files behind.
+    literal = [] if args[0] == "stash" else ["--literal-pathspecs"]
+    return run(cwd, [*GIT, *literal, *args], timeout)
 
 
 def in_related_worktree(cwd: Path, path: Path) -> bool:
@@ -130,15 +206,17 @@ def git_root(cwd: Path) -> Path:
     return Path(git(cwd, "rev-parse", "--show-toplevel").strip()).resolve()
 
 
-def git_status(cwd: Path) -> dict:
+def git_status(cwd: Path, *, guard: bool = False) -> dict:
     root = git_root(cwd)
-    fields = git(root, "status", "--porcelain=v1", "-z", "--untracked-files=normal").split("\0")
+    untracked = "all" if guard else "normal"
+    status = git(root, "status", "--porcelain=v1", "-z", f"--untracked-files={untracked}")
+    require(len(status) < 1_000_000, "Too many changes to show safely.", 409)
+    fields = iter(status.split("\0"))
     rows = []
-    while fields:
-        row = fields.pop(0)
+    for row in fields:
         if not row:
             continue
-        old = fields.pop(0) if row[0] in "RC" or row[1] in "RC" else None
+        old = next(fields, None) if row[0] in "RC" or row[1] in "RC" else None
         rows.append({"index": row[0], "worktree": row[1], "path": row[3:], "from": old})
     branch = git(root, "branch", "--show-current").strip()
     branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
@@ -154,9 +232,26 @@ def git_status(cwd: Path) -> dict:
         ahead, behind = map(int, git(root, "rev-list", "--left-right", "--count", "HEAD...@{upstream}").split())
     except WorkbenchError:
         pass
-    return {"root": str(root), "branch": branch, "branches": branches, "files": rows, "log": log,
-            "upstream": upstream, "ahead": ahead, "behind": behind, "worktrees": worktrees,
-            "remotes": git(root, "remote").splitlines(), "stashes": git(root, "stash", "list").splitlines()}
+    result = {"root": str(root), "branch": branch, "branches": branches, "files": rows, "log": log,
+              "upstream": upstream, "ahead": ahead, "behind": behind, "worktrees": worktrees,
+              "remotes": git(root, "remote").splitlines(), "stashes": git(root, "stash", "list").splitlines()}
+    if guard:
+        # Status letters alone stay the same if the user stages another version in their IDE.
+        index = git(root, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", "--")
+        require(len(index) < 1_000_000, "Too many staged changes. Review them outside the workbench.", 409)
+        stamps = []
+        for item in rows:
+            try:
+                stat = (root / item["path"]).lstat()
+                stamps.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                stamps.append(None)
+        # Exclude relative log times ("a minute ago"); the worktree records already include HEAD.
+        stable = {key: value for key, value in result.items() if key != "log"}
+        # Never send remote URLs to the UI. A name alone does not identify a fetch/push target.
+        destinations = git(root, "remote", "-v")
+        result["guard"] = hashlib.sha256(json.dumps([stable, index, stamps, destinations]).encode()).hexdigest()
+    return result
 
 
 def endpoint(value: Any) -> str:
@@ -439,8 +534,10 @@ class Workbench:
                 except OSError:
                     pass
             return {"root": str(base), "folder": str(folder), "items": rows, "cut": len(rows) == 2000}
+        if action == "document":
+            return read_document(document_path(cwd, data.get("path")))
         if action == "git":
-            return git_status(cwd)
+            return git_status(cwd, guard=data.get("guard") == "1")
         if action == "git-commit":
             revision = data.get("commit", "")
             require(isinstance(revision, str) and re.fullmatch(r"[a-fA-F0-9]{4,64}", revision), "Invalid commit ID.")
@@ -669,13 +766,22 @@ class Workbench:
                 self.hub.list_project(str(target), True)
                 return {"path": str(target), "needs_trust": True, "original_kept": True}
             return {"path": str(target)}
+        if action == "document":
+            self.idle_folder(cwd)
+            return save_document(cwd, data)
         if action == "git":
             self.idle_folder(cwd)
             root = git_root(cwd)
+            if "guard" in data:
+                require(data["guard"] == git_status(root, guard=True)["guard"],
+                        "Git status changed. Refresh and review the files and branch before retrying.", 409)
             operation = data.get("action")
             paths = data.get("paths") or []
             require(isinstance(paths, list) and all(isinstance(p, str) for p in paths), "Invalid paths.")
-            paths = [str(inside(root, p, exists=False).relative_to(root)) for p in paths]
+            # Git tracks a symlink as an entry. Never substitute its target for the path the person selected.
+            for path in paths:
+                require(inside(root, path, exists=False) == root / path, "Select a regular Git path.", 403)
+            paths = [str((root / p).relative_to(root)) for p in paths]
             ref = str(data.get("branch") or "")
             if operation in ("stage", "unstage", "discard"):
                 require(paths, "Select at least one file.")

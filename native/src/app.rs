@@ -2,7 +2,7 @@ use crate::bridge::{Action, Bridge, Update};
 use crate::chat::{Conversation, Message, rows, text};
 use crate::diagram::{self, Drawing, Engine, Part};
 use crate::drawings::{Drawings, SAMPLES};
-use crate::workbench::{Page, Workbench};
+use crate::workbench::Workbench;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eframe::egui::{self, Button, Color32, Context, Frame, Key, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
@@ -236,7 +236,7 @@ impl App {
     }
 
     fn navigate(&mut self, action: Action) {
-        if self.sending || self.disconnected {
+        if self.sending || self.disconnected || self.workbench.prevent_leave() {
             return;
         }
         let draft = std::mem::take(&mut self.draft);
@@ -322,7 +322,8 @@ impl App {
                 Update::Settings(data) => self.settings = data,
                 Update::Archived(data) => self.archive = data,
                 Update::Models(data) => self.models = data,
-                Update::Inspection(page, result) => self.workbench.result = Some((page, result)),
+                Update::Inspection(page, result) => self.workbench.loaded(page, result),
+                Update::Written(reply) => self.workbench.written(reply, &mut self.bridge),
                 Update::Search(q, data) => {
                     if q == self.query {
                         self.results = data;
@@ -525,9 +526,7 @@ impl App {
                                 }
                             });
                             if ui.button("工作台").clicked() {
-                                self.workbench.open = true;
-                                self.workbench.result = None;
-                                self.bridge.go(Action::Inspect(Page::Changes));
+                                self.workbench.open(&mut self.bridge);
                             }
                         }
                         if ui.button("刷新").clicked() {
@@ -556,7 +555,8 @@ impl App {
                                 .as_str()
                                 .map(|id| Action::Open(id.into()))
                                 .unwrap_or_else(|| Action::Home(self.project.clone()));
-                            self.navigate(next);
+                            // Reattach the same session without disposing an open editor and its draft.
+                            self.bridge.go(next);
                         }
                         if !self.disconnected && ui.small_button("关闭").clicked() {
                             self.error.clear();
@@ -998,6 +998,9 @@ fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && self.workbench.prevent_leave() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
             self.navigate(Action::Home(self.project.clone()));
         }

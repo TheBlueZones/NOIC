@@ -66,10 +66,10 @@ impl Api {
         })
     }
 
-    fn reply(&self, req: reqwest::blocking::RequestBuilder) -> Reply {
+    fn reply(&self, req: reqwest::blocking::RequestBuilder, seconds: u64) -> Reply {
         let resp = req
             .bearer_auth(&self.bearer)
-            .timeout(Duration::from_secs(40))
+            .timeout(Duration::from_secs(seconds))
             .send()
             .map_err(|_| "本地服务连接中断")?;
         let status = resp.status();
@@ -84,7 +84,7 @@ impl Api {
         self.query(path, &[])
     }
     pub fn query(&self, path: &str, query: &[(&str, &str)]) -> Reply {
-        self.reply(self.client.get(format!("{}/api/{path}", self.origin)).query(query))
+        self.reply(self.client.get(format!("{}/api/{path}", self.origin)).query(query), 40)
     }
     pub fn post(&self, path: &str, body: &Value) -> Reply {
         self.reply(
@@ -92,6 +92,8 @@ impl Api {
                 .post(format!("{}/api/{path}", self.origin))
                 .header("Origin", &self.origin)
                 .json(body),
+            // A Git hook, push or merge has a longer service-side timeout than a normal API call.
+            if path == "workbench/git" { 300 } else { 40 },
         )
     }
 

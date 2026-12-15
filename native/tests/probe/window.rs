@@ -76,7 +76,17 @@ impl App {
                         .count(),
                     1
                 );
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.workbench.open(&mut self.bridge);
+                self.probe.step = 7;
+            }
+            return;
+        }
+        if matches!(self.probe.step, 7 | 9 | 10 | 11) {
+            if self
+                .workbench
+                .probe_panel(self.probe.step, std::path::Path::new(&dir), &mut self.bridge)
+            {
+                self.probe.step += 1;
             }
             return;
         }
@@ -92,7 +102,15 @@ impl App {
             })
         });
         let Some(image) = image else { return };
-        let file = ["", "home.png", "chat.png", "studio.png"][self.probe.step as usize];
+        let file = match self.probe.step {
+            1 => "home.png",
+            2 => "chat.png",
+            3 => "studio.png",
+            8 => "editor.png",
+            12 => "git.png",
+            13 => "confirm.png",
+            _ => unreachable!(),
+        };
         crate::drawings::save_png(&image, &std::path::Path::new(&dir).join(file)).unwrap();
         match self.probe.step {
             1 => {
@@ -107,6 +125,16 @@ impl App {
                     source: source.into(),
                 };
                 self.preview = Some(self.sample.clone());
+            }
+            8 | 12 => {
+                assert!(
+                    self.workbench
+                        .probe_panel(self.probe.step, std::path::Path::new(&dir), &mut self.bridge)
+                );
+            }
+            13 => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
             }
             _ => {
                 self.show_studio = false;

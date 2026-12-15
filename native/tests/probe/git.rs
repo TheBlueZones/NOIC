@@ -1,0 +1,125 @@
+//! End-to-end workbench actions: the packaged API, an isolated HOME, and a local bare remote only.
+use super::editor::Editor;
+use super::git::{GitPanel, git};
+use super::{Page, Write};
+use crate::api::{Api, core_command};
+use serde_json::json;
+use std::fs;
+use std::process::Command;
+
+#[test]
+#[ignore = "needs the bundled core and git; never contacts the network"]
+fn native_save_commit_and_publish() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("新 项目");
+    let bare = home.path().join("remote.git");
+    fs::create_dir(&root).unwrap();
+    let local = |args: &[&str]| {
+        let mut cmd = Command::new("git");
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(key);
+            }
+        }
+        let result = cmd
+            .current_dir(&root)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "git {} failed", args[0]);
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    local(&["init", "-q", "-b", "main"]);
+    local(&["config", "user.name", "Test"]);
+    local(&["config", "user.email", "test@example.invalid"]);
+    local(&["config", "commit.gpgsign", "false"]);
+    local(&["config", "core.hooksPath", "/dev/null"]);
+    local(&["init", "--bare", "-q", "-b", "main", bare.to_str().unwrap()]);
+    local(&["remote", "add", "origin", bare.to_str().unwrap()]);
+    let mut cmd = core_command();
+    cmd.env("FREEHAND_HOME", home.path().join("state"))
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("FREEHAND_WEB_IDLE_S", "10")
+        .current_dir(&root);
+    let api = Api::start(cmd).unwrap();
+    api.post("trust", &json!({"cwd":root,"trusted":false})).unwrap();
+    let session = api.post("sessions", &json!({"cwd":root})).unwrap();
+    let id = session["id"].as_str().unwrap();
+    let inspect = || Page::Git.load(&api, id).unwrap();
+    let apply = |op: Write| op.apply(&api, id).unwrap();
+    let act = |op, args| apply(git(&inspect(), op, "test", args, "confirmed".into()));
+    let name = "文件 50%20.txt";
+    let dir = Page::Folder(".".into()).load(&api, id).unwrap();
+    let folder = dir["folder"].as_str().unwrap();
+    assert_eq!(root.canonicalize().unwrap(), std::path::Path::new(folder));
+    let mut editor = Editor::new_file(format!("{folder}/{name}"));
+    editor.body = "staged\n".into();
+    let result = apply(editor.save());
+    editor.saved(&result).unwrap();
+    assert!(!editor.dirty());
+    assert_eq!(
+        Page::Preview(editor.path.clone()).load(&api, id).unwrap()["text"],
+        "staged\n"
+    );
+    fs::create_dir(root.join("keep")).unwrap();
+    fs::write(root.join("keep/other.txt"), "not selected").unwrap();
+    let mut panel = GitPanel::default();
+    panel.chosen.insert(name.into());
+    for operation in ["stage", "unstage", "stage"] {
+        let view = inspect();
+        let paths = panel.paths(&view, operation);
+        assert_eq!(paths, [name]);
+        apply(git(&view, operation, "test", json!({"paths":paths}), String::new()));
+    }
+    let old = inspect();
+    editor.body = "unstaged\n".into();
+    apply(editor.save());
+    assert!(editor.save().apply(&api, id).is_err());
+    panel.message = "first commit".into();
+    assert!(panel.commit(&old, "commit").apply(&api, id).is_err());
+    apply(panel.commit(&inspect(), "commit"));
+    assert_eq!(local(&["show", &format!("HEAD:{name}")]), "staged");
+    assert_eq!(
+        local(&["-c", "core.quotePath=false", "ls-tree", "--name-only", "HEAD"]),
+        name
+    );
+    assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "unstaged\n");
+    act("discard", json!({"paths":[name]}));
+    assert_eq!(fs::read_to_string(root.join(name)).unwrap(), "staged\n");
+    act("push", json!({"upstream":"origin"}));
+    assert_eq!(
+        local(&["rev-parse", "HEAD"]),
+        local(&["--git-dir", bare.to_str().unwrap(), "rev-parse", "main"])
+    );
+    assert_eq!(inspect()["upstream"], "origin/main");
+    for op in ["fetch", "pull", "stash", "stash-pop"] {
+        act(op, json!({}));
+    }
+    assert_eq!(fs::read_to_string(root.join("keep/other.txt")).unwrap(), "not selected");
+    local(&["mv", "--", name, "renamed.txt"]);
+    let view = inspect();
+    panel.chosen.clear();
+    panel.chosen.insert("renamed.txt".into());
+    let paths = panel.paths(&view, "unstage");
+    assert_eq!(paths, ["renamed.txt", name]);
+    apply(git(&view, "unstage", "test", json!({"paths":paths}), String::new()));
+    assert!(local(&["diff", "--cached", "--name-only"]).is_empty());
+    fs::rename(root.join("renamed.txt"), root.join(name)).unwrap();
+    act("branch", json!({"branch":"demo"}));
+    assert_eq!(inspect()["branch"], "demo");
+    act("switch", json!({"branch":"main"}));
+    act("merge", json!({"branch":"demo"}));
+    act("branch-delete", json!({"branch":"demo"}));
+    let tree = act("worktree-add", json!({"branch":"isolated"}));
+    act("worktree-remove", json!({"path":tree["path"]}));
+    act(
+        "remote-add",
+        json!({"name":"review", "url":"https://example.invalid/scoped.git"}),
+    );
+    act("remote-remove", json!({"name":"review"}));
+    assert_eq!(local(&["remote"]), "origin");
+    api.post("shutdown", &json!({})).unwrap();
+}

@@ -1,6 +1,6 @@
 use crate::api::{self, Api, Reply};
 use crate::chat::text;
-use crate::workbench::Page;
+use crate::workbench::{Page, Write};
 use eframe::egui;
 use serde_json::{Value, json};
 use std::sync::{Arc, mpsc};
@@ -18,6 +18,7 @@ pub enum Action {
     Settings,
     Models,
     Inspect(Page),
+    Write(Write),
     Refresh,
 }
 
@@ -29,6 +30,7 @@ pub enum Update {
     Settings(Value),
     Models(Value),
     Inspection(Page, Reply),
+    Written(Reply),
     Search(String, Value),
     Archived(Value),
     Sent,
@@ -107,11 +109,11 @@ impl Bridge {
             view: 0,
         }
     }
-    pub fn go(&mut self, action: Action) {
+    pub fn go(&mut self, action: Action) -> bool {
         if matches!(action, Action::Home(_) | Action::Open(_)) {
             self.view += 1;
         }
-        let _ = self.commands.send((self.view, action));
+        self.commands.send((self.view, action)).is_ok()
     }
     pub fn next(&self) -> Option<Update> {
         while let Ok((view, reply)) = self.replies.try_recv() {
@@ -240,8 +242,20 @@ impl Worker {
             }
             Action::Settings => self.sink.send(Update::Settings(self.api.get("settings?no_project=1")?)),
             Action::Inspect(page) => {
-                let reply = page.load(&self.api, self.id.as_deref().ok_or("未打开会话")?);
+                let reply = self
+                    .id
+                    .as_deref()
+                    .ok_or_else(|| "未打开会话".into())
+                    .and_then(|id| page.load(&self.api, id));
                 self.sink.send(Update::Inspection(page, reply));
+            }
+            Action::Write(op) => {
+                let reply = self
+                    .id
+                    .as_deref()
+                    .ok_or_else(|| "未打开会话".into())
+                    .and_then(|id| op.apply(&self.api, id));
+                self.sink.send(Update::Written(reply));
             }
             Action::Models => {
                 let path = session.ok_or("未打开会话")?;

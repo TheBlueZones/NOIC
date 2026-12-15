@@ -45,11 +45,11 @@ def main():
                 env.update(FREEHAND_HOME=str(home), FREEHAND_WEB_IDLE_S="25", NOIC_WINDOW_FAKE=server.url,
                            NOIC_WINDOW_TEST=str(home), NO_PROXY="*")
                 subprocess.run([target / "debug/noic-desktop"], env=env, cwd=root, check=True, timeout=60)
-                for name in ("home", "chat", "studio"):
+                for name in ("home", "chat", "studio", "editor", "git", "confirm"):
                     file = home / f"{name}.png"
                     assert file.stat().st_size > 12000
                     (build / f"native-{profile}-{name}.png").write_bytes(file.read_bytes())
-                print(f"{profile}: welcome, chat, studio, archive, restore, diagram replay OK", flush=True)
+                print(f"{profile}: chat, diagrams, archive/restore, editor, staging and commit dialog OK", flush=True)
             assert len(server.requests) == 2
             for request in server.requests:
                 message = request["input"][0]["content"][0]["text"]

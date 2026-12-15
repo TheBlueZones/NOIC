@@ -1,9 +1,19 @@
-//! File access stays on the core's session-scoped routes, including the worktree and symlink checks.
+//! All reads and writes use the active session's workbench. A preview is never an editable buffer.
+mod editor;
+mod git;
+#[cfg(test)]
+#[path = "../tests/probe/git.rs"]
+mod git_tests;
+#[cfg(feature = "window-test")]
+#[path = "../tests/probe/panel.rs"]
+mod panel;
 use crate::api::{Api, Reply};
 use crate::bridge::{Action, Bridge};
 use crate::chat::{rows, text};
-use eframe::egui::{self, Ui};
-use serde_json::Value;
+use editor::Editor;
+use eframe::egui::{self, Button, RichText, ScrollArea, Ui};
+use git::GitPanel;
+use serde_json::{Value, json};
 use std::path::Path;
 
 #[derive(Clone)]
@@ -11,7 +21,9 @@ pub enum Page {
     Changes,
     Folder(String),
     Preview(String),
+    Document(String),
     Git,
+    Commit(String),
     Diff {
         path: String,
         staged: bool,
@@ -25,8 +37,13 @@ impl Page {
         match self {
             Self::Changes => api.get(&format!("sessions/{id}/changes")),
             Self::Folder(path) => api.query("workbench/files", &[session, ("path", path)]),
-            Self::Preview(path) => api.query(&format!("sessions/{id}/file-preview"), &[("path", path)]),
-            Self::Git => api.query("workbench/git", &[session]),
+            Self::Preview(path) => api.query(
+                &format!("sessions/{id}/file-preview"),
+                &[("path", &path.replace('%', "%25"))],
+            ),
+            Self::Document(path) => api.query("workbench/document", &[session, ("path", path)]),
+            Self::Git => api.query("workbench/git", &[session, ("guard", "1")]),
+            Self::Commit(id) => api.query("workbench/git-commit", &[session, ("commit", id)]),
             Self::Diff {
                 path,
                 staged,
@@ -42,139 +59,474 @@ impl Page {
             ),
         }
     }
+}
 
-    fn show(&self, ui: &mut Ui, data: &Value) -> Option<Page> {
+pub struct Write {
+    route: &'static str,
+    label: &'static str,
+    body: Value,
+    detail: String,
+}
+
+impl Write {
+    pub fn apply(mut self, api: &Api, id: &str) -> Reply {
+        self.body["session"] = json!(id);
+        if self.route == "git" {
+            if !self.body["guard"].is_string() {
+                return Err("会话服务版本过旧，请等待任务结束后重启客户端".into());
+            }
+            self.body["confirm"] = json!(!self.detail.is_empty());
+        }
+        api.post(&format!("workbench/{}", self.route), &self.body)
+    }
+}
+
+enum ActionUi {
+    Visit(Page),
+    Create(String),
+    DropDraft,
+    Write(Write),
+}
+
+fn parent(path: &str) -> Option<ActionUi> {
+    let folder = Path::new(path).parent()?.to_str()?;
+    Some(ActionUi::Visit(Page::Folder(folder.into())))
+}
+
+fn external(ui: &mut Ui, path: &str) -> Option<ActionUi> {
+    let mut next = None;
+    ui.menu_button("外部编辑器", |ui| {
+        for (name, editor) in [
+            ("VS Code", "code"),
+            ("Cursor", "cursor"),
+            ("Windsurf", "windsurf"),
+            ("Zed", "zed"),
+        ] {
+            if ui.button(name).clicked() {
+                next = Some(ActionUi::Write(Write {
+                    route: "editor",
+                    label: "打开编辑器",
+                    detail: String::new(),
+                    body: json!({"editor":editor, "path":path}),
+                }));
+                ui.close();
+            }
+        }
+    });
+    next
+}
+
+#[derive(Default)]
+struct Files {
+    name: String,
+    filter: String,
+}
+
+impl Files {
+    fn folder(&mut self, ui: &mut Ui, data: &Value) -> Option<ActionUi> {
+        let folder = text(&data["folder"]);
         let mut next = None;
-        match self {
-            Self::Changes | Self::Diff { .. } => {
-                let patch = text(&data["patch"]);
-                if patch.is_empty() {
-                    ui.weak(data["off"].as_str().unwrap_or("没有可用的变更"));
-                } else {
-                    ui.monospace(patch);
-                }
+        ui.horizontal_wrapped(|ui| {
+            if folder != text(&data["root"]) && ui.button("上一级").clicked() {
+                next = parent(folder);
             }
-            Self::Folder(_) => {
-                let folder = text(&data["folder"]);
-                ui.label(folder);
-                if folder != text(&data["root"]) && ui.button("上一级").clicked() {
-                    next = parent(folder);
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("筛选当前文件夹")
+                    .desired_width(170.),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name)
+                    .hint_text("新文件名")
+                    .desired_width(145.),
+            );
+            let name = self.name.trim();
+            let valid = !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\']);
+            if ui.add_enabled(valid, Button::new("新建文本")).clicked() {
+                next = Some(ActionUi::Create(Path::new(folder).join(name).to_string_lossy().into()));
+            }
+            if let Some(action) = external(ui, folder) {
+                next = Some(action);
+            }
+        });
+        ui.weak(folder);
+        let query = self.filter.to_lowercase();
+        ScrollArea::vertical().id_salt(folder).show(ui, |ui| {
+            for item in rows(&data["items"]) {
+                let name = text(&item["name"]);
+                if !name.to_lowercase().contains(&query) {
+                    continue;
                 }
-                for item in rows(&data["items"]) {
-                    let name = text(&item["name"]);
-                    let dir = item["directory"] == true;
+                let path = text(&item["path"]);
+                let dir = item["directory"] == true;
+                ui.horizontal(|ui| {
+                    if !dir && item["symlink"] != true && ui.small_button("编辑").clicked() {
+                        next = Some(ActionUi::Visit(Page::Document(path.into())));
+                    }
                     if ui.button(if dir { format!("{name}/") } else { name.into() }).clicked() {
-                        let path = text(&item["path"]).to_owned();
-                        next = Some(if dir { Page::Folder(path) } else { Page::Preview(path) });
+                        next = Some(ActionUi::Visit(if dir {
+                            Page::Folder(path.into())
+                        } else {
+                            Page::Preview(path.into())
+                        }));
                     }
-                }
-            }
-            Self::Preview(path) => {
-                ui.label(path);
-                if ui.button("返回所在目录").clicked() {
-                    next = parent(path);
-                }
-                if let Some(content) = data["text"].as_str() {
-                    ui.monospace(content);
-                } else if data["rows"].is_array() {
-                    for row in rows(&data["rows"]) {
-                        ui.monospace(rows(row).iter().map(text).collect::<Vec<_>>().join("  |  "));
+                    if !dir {
+                        ui.weak(format!("{} B", item["bytes"]));
                     }
-                } else {
-                    ui.weak("当前仅预览文本文件与表格。");
-                }
+                });
             }
-            Self::Git => {
-                ui.strong(text(&data["branch"]));
-                if rows(&data["files"]).is_empty() {
-                    ui.label("工作区没有改动");
-                }
-                for file in rows(&data["files"]) {
-                    let path = text(&file["path"]);
-                    let index = text(&file["index"]);
-                    let tree = text(&file["worktree"]);
-                    ui.horizontal(|ui| {
-                        ui.label(path);
-                        if !matches!(index, " " | "?") && ui.button("暂存区").clicked() {
-                            next = Some(Page::Diff {
-                                path: path.into(),
-                                staged: true,
-                                untracked: false,
-                            });
-                        }
-                        if tree != " " && ui.button(if tree == "?" { "未跟踪" } else { "工作区" }).clicked() {
-                            next = Some(Page::Diff {
-                                path: path.into(),
-                                staged: false,
-                                untracked: tree == "?",
-                            });
-                        }
-                    });
-                }
-                ui.separator();
-                ui.monospace(text(&data["log"]));
+            if data["cut"] == true {
+                ui.weak("仅显示前 2000 项");
             }
-        }
-        if data["cut"] == true {
-            ui.weak("仅显示部分内容");
-        }
+        });
         next
     }
 }
 
-fn parent(path: &str) -> Option<Page> {
-    Path::new(path).parent()?.to_str().map(|p| Page::Folder(p.into()))
+fn preview(ui: &mut Ui, path: &str, data: &Value) -> Option<ActionUi> {
+    let mut next = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("返回所在目录").clicked() {
+            next = parent(path);
+        }
+        if (data["text"].is_string() || data["rows"].is_array()) && ui.button("编辑文本").clicked() {
+            next = Some(ActionUi::Visit(Page::Document(path.into())));
+        }
+        if let Some(action) = external(ui, path) {
+            next = Some(action);
+        }
+    });
+    ui.label(path);
+    ScrollArea::both().show(ui, |ui| {
+        if let Some(content) = data["text"].as_str() {
+            ui.monospace(content);
+        } else if data["rows"].is_array() {
+            for row in rows(&data["rows"]) {
+                ui.monospace(rows(row).iter().map(text).collect::<Vec<_>>().join("  |  "));
+            }
+            if data["cut"] == true {
+                ui.weak("表格预览已截断，编辑时加载原文");
+            }
+        } else {
+            ui.weak("当前仅预览文本文件与表格。");
+        }
+    });
+    next
+}
+
+fn patch(ui: &mut Ui, page: &Page, data: &Value) -> Option<ActionUi> {
+    let mut next = None;
+    if !matches!(page, Page::Changes) && ui.button("返回 Git").clicked() {
+        next = Some(ActionUi::Visit(Page::Git));
+    }
+    if let Page::Diff { path, staged, .. } = page {
+        ui.strong(format!("{} · {path}", if *staged { "暂存区" } else { "工作区" }));
+    }
+    let patch = text(&data["patch"]);
+    if patch.is_empty() {
+        ui.weak(data["off"].as_str().unwrap_or("没有可用的变更"));
+    }
+    if data["cut"] == true {
+        ui.weak("仅显示部分内容");
+    }
+    ScrollArea::both().id_salt("diff").show(ui, |ui| {
+        ui.monospace(patch);
+    });
+    next
 }
 
 #[derive(Default)]
 pub struct Workbench {
-    pub open: bool,
-    pub result: Option<(Page, Reply)>,
+    open: bool,
+    result: Option<(Page, Reply)>,
+    files: Files,
+    editor: Option<Editor>,
+    git: GitPanel,
+    confirm: Option<ActionUi>,
+    writing: Option<(&'static str, &'static str, String)>,
+    error: String,
+    notice: String,
 }
 
 impl Workbench {
-    pub fn show(&mut self, ctx: &egui::Context, bridge: &mut Bridge) {
-        let mut next = None;
-        egui::Window::new("项目工作台")
-            .open(&mut self.open)
-            .default_size([780., 500.])
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("会话变更").clicked() {
-                        next = Some(Page::Changes);
-                    }
-                    if ui.button("项目文件").clicked() {
-                        next = Some(Page::Folder(".".into()));
-                    }
-                    if ui.button("Git 状态").clicked() {
-                        next = Some(Page::Git);
-                    }
-                    if let Some((current, _)) = &self.result
-                        && ui.button("刷新").clicked()
-                    {
-                        next = Some(current.clone());
-                    }
-                });
-                ui.separator();
-                egui::ScrollArea::both()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match &self.result {
-                        None => {
-                            ui.spinner();
-                        }
-                        Some((page, Ok(data))) => {
-                            if let Some(dest) = page.show(ui, data) {
-                                next = Some(dest);
-                            }
-                        }
-                        Some((_, Err(message))) => {
-                            ui.colored_label(ui.visuals().error_fg_color, message);
-                        }
-                    });
-            });
-        if let Some(page) = next {
-            self.result = None;
-            bridge.go(Action::Inspect(page));
+    pub fn prevent_leave(&mut self) -> bool {
+        if self.writing.is_some() || self.editor.as_ref().is_some_and(Editor::dirty) {
+            self.open = true;
+            if self.writing.is_none() {
+                self.error = "请先保存文件或明确放弃修改".into();
+            }
+            return true;
         }
+        false
+    }
+
+    pub fn open(&mut self, bridge: &mut Bridge) {
+        if !self.open {
+            self.open = true;
+            if let Some((page, _)) = &self.result {
+                self.visit(page.clone(), bridge);
+            } else {
+                self.visit(Page::Changes, bridge);
+            }
+        }
+    }
+
+    fn visit(&mut self, page: Page, bridge: &mut Bridge) {
+        if self.prevent_leave() {
+            return;
+        }
+        self.editor = None;
+        self.result = None;
+        self.notice.clear();
+        self.error.clear();
+        self.files = Files::default();
+        if !bridge.go(Action::Inspect(page.clone())) {
+            self.result = Some((page, Err("本地服务已关闭，请重新连接。".into())));
+        }
+    }
+
+    pub fn loaded(&mut self, page: Page, mut reply: Reply) {
+        if matches!(page, Page::Document(_)) {
+            reply = reply.and_then(|data| {
+                self.editor = Some(Editor::load(&data)?);
+                Ok(Value::Null)
+            });
+        }
+        if let (Page::Git, Ok(data)) = (&page, &reply) {
+            self.git.sync(data);
+        }
+        self.result = Some((page, reply));
+    }
+
+    pub fn written(&mut self, reply: Reply, bridge: &mut Bridge) {
+        let Some((route, label, operation)) = self.writing.take() else {
+            return;
+        };
+        if route == "git" {
+            self.git.finished(&operation, reply.is_ok());
+            self.visit(Page::Git, bridge);
+        }
+        match reply {
+            Err(e) => self.error = e,
+            Ok(data) => {
+                if route == "document"
+                    && let Some(editor) = &mut self.editor
+                    && let Err(e) = editor.saved(&data)
+                {
+                    self.error = e;
+                    return;
+                }
+                let info = data["path"]
+                    .as_str()
+                    .or_else(|| data["url"].as_str())
+                    .unwrap_or(text(&data["output"]));
+                self.notice = if route == "document" {
+                    "文件已保存".into()
+                } else if data["created"] == false && data["url"].is_string() {
+                    format!("尚未创建 PR，请在比对页面完成：{info}")
+                } else {
+                    format!("{label}成功  {}", info.trim().chars().take(320).collect::<String>())
+                };
+            }
+        }
+    }
+
+    fn act(&mut self, action: ActionUi, bridge: &mut Bridge, confirmed: bool) {
+        if self.writing.is_some() {
+            return;
+        }
+        match action {
+            ActionUi::Visit(page) => self.visit(page, bridge),
+            ActionUi::Create(path) => {
+                self.error.clear();
+                self.notice.clear();
+                self.result = Some((Page::Document(path.clone()), Ok(Value::Null)));
+                self.editor = Some(Editor::new_file(path));
+            }
+            ActionUi::DropDraft => {
+                if !confirmed {
+                    self.confirm = Some(ActionUi::DropDraft);
+                    return;
+                }
+                if let Some(target) = self.editor.take().and_then(|e| e.discard_target()) {
+                    self.act(target, bridge, false);
+                }
+            }
+            ActionUi::Write(op) => {
+                if !confirmed && !op.detail.is_empty() {
+                    self.confirm = Some(ActionUi::Write(op));
+                    return;
+                }
+                self.writing = Some((op.route, op.label, text(&op.body["action"]).into()));
+                self.notice.clear();
+                self.error.clear();
+                if !bridge.go(Action::Write(op)) {
+                    self.writing = None;
+                    self.error = "未发送操作，请重新连接。".into();
+                }
+            }
+        }
+    }
+
+    fn panel(&mut self, ui: &mut Ui) -> Option<ActionUi> {
+        let Some((page, reply)) = &self.result else {
+            ui.spinner();
+            return None;
+        };
+        let mut nav = None;
+        ui.horizontal_wrapped(|ui| {
+            let changes = matches!(page, Page::Changes);
+            let git = matches!(page, Page::Git | Page::Diff { .. } | Page::Commit(_));
+            for (active, name, dest) in [
+                (changes, "会话变更", Page::Changes),
+                (!changes && !git, "项目文件", Page::Folder(".".into())),
+                (git, "Git", Page::Git),
+            ] {
+                if ui.selectable_label(active, name).clicked() {
+                    nav = Some(ActionUi::Visit(dest));
+                }
+            }
+            if ui.button("刷新").clicked() {
+                nav = Some(ActionUi::Visit(page.clone()));
+            }
+        });
+        ui.separator();
+        let data = match reply {
+            Err(msg) => {
+                ui.colored_label(ui.visuals().error_fg_color, msg);
+                return nav;
+            }
+            Ok(data) => data,
+        };
+        nav.or_else(|| match page {
+            Page::Folder(_) => self.files.folder(ui, data),
+            Page::Preview(path) => preview(ui, path, data),
+            Page::Document(_) => self.editor.as_mut()?.show(ui),
+            Page::Git => self.git.show(ui, data),
+            _ => patch(ui, page, data),
+        })
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, bridge: &mut Bridge) {
+        if !self.open {
+            return;
+        }
+        let mut open = true;
+        let mut action = None;
+        egui::Window::new("项目工作台")
+            .open(&mut open)
+            .default_size([820., 535.])
+            .min_width(400.)
+            .show(ctx, |ui| {
+                if let Some((_, label, _)) = &self.writing {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(format!("正在{label}…"));
+                    });
+                }
+                if !self.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                }
+                if !self.notice.is_empty() && !self.editor.as_ref().is_some_and(Editor::dirty) {
+                    ui.colored_label(ui.visuals().hyperlink_color, &self.notice);
+                }
+                ui.add_enabled_ui(self.writing.is_none() && self.confirm.is_none(), |ui| {
+                    action = self.panel(ui);
+                });
+            });
+        if !open && !self.prevent_leave() {
+            self.open = false;
+            self.confirm = None;
+            return;
+        }
+        if let Some(next) = action {
+            self.act(next, bridge, false);
+        }
+        if let Some(waiting) = &self.confirm {
+            let (label, detail) = match waiting {
+                ActionUi::Write(op) => (op.label, op.detail.as_str()),
+                _ => ("放弃修改", "未保存的文字将丢失，磁盘上的文件不会被修改。"),
+            };
+            let (mut yes, mut no) = (false, false);
+            let id = egui::Id::new("workbench-confirm");
+            let modal = egui::Modal::new(id)
+                .area(egui::Modal::default_area(id).fade_in(false))
+                .show(ctx, |ui| {
+                    ui.set_width(430.);
+                    ui.heading(format!("确认{label}？"));
+                    ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                        ui.label(detail);
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        no = ui.button("取消").clicked();
+                        yes = ui.button(RichText::new(label).strong()).clicked();
+                    });
+                });
+            if yes {
+                let action = self.confirm.take().unwrap();
+                self.act(action, bridge, true);
+            } else if no || modal.should_close() {
+                self.confirm = None;
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn editor_guards_navigation_and_keeps_draft_on_conflict() {
+        let mut panel = Workbench::default();
+        panel.loaded(
+            Page::Document("a.txt".into()),
+            Ok(json!({"path":"a.txt","text":"first","revision":"v1"})),
+        );
+        assert!(!panel.prevent_leave());
+        let editor = panel.editor.as_mut().unwrap();
+        editor.body = "next".into();
+        assert_eq!(editor.save().body["revision"], "v1");
+        assert!(panel.prevent_leave());
+        assert!(panel.open);
+        assert!(panel.editor.as_ref().unwrap().dirty());
+        panel.editor.as_mut().unwrap().saved(&json!({"revision":"v2"})).unwrap();
+        assert!(!panel.prevent_leave());
+        assert_eq!(panel.editor.as_ref().unwrap().save().body["revision"], "v2");
+        panel.editor = Some(Editor::new_file("new.txt".into()));
+        assert!(panel.prevent_leave());
+        assert_eq!(panel.editor.as_ref().unwrap().save().body["create"], true);
+    }
+
+    #[test]
+    fn unstaging_a_rename_includes_both_paths_but_only_stages_the_new_name() {
+        let view = json!({"files":[{"path":"new.txt","from":"previous.txt","index":"R","worktree":"M"}]});
+        let mut panel = GitPanel::default();
+        panel.chosen.insert("new.txt".into());
+        assert_eq!(panel.paths(&view, "stage"), ["new.txt"]);
+        assert_eq!(panel.paths(&view, "unstage"), ["new.txt", "previous.txt"]);
+        assert_eq!(panel.paths(&view, "discard"), ["new.txt"]);
+    }
+
+    #[test]
+    fn selection_never_discards_untracked_files_and_commit_is_index_only() {
+        let view = json!({"branch":"main","guard":"g","files":[
+            {"path":"new","index":"?","worktree":"?"},
+            {"path":"changed","index":" ","worktree":"M"},
+            {"path":"staged","index":"M","worktree":" "}
+        ]});
+        let mut panel = GitPanel::default();
+        panel.chosen.extend(["new".into(), "changed".into(), "staged".into()]);
+        assert_eq!(panel.paths(&view, "discard"), ["changed"]);
+        assert_eq!(panel.paths(&view, "stage"), ["new", "changed"]);
+        assert_eq!(panel.paths(&view, "unstage"), ["staged"]);
+        panel.message = "reviewed only".into();
+        let request = panel.commit(&view, "commit");
+        assert_eq!(request.body["guard"], "g");
+        assert_eq!(request.body["action"], "commit");
+        assert_eq!(request.body["message"], panel.message);
+        assert!(request.detail.contains("staged") && !request.detail.contains("changed"));
+        assert!(request.body["paths"].is_null());
     }
 }

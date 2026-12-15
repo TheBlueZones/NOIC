@@ -81,6 +81,115 @@ def test_explorer_independent_of_replies_and_symlink_boundaries(client, tmp_path
     assert get(client, "files", sid, root="session")[1]["root"].endswith(sid)
 
 
+def test_edit_text_keeps_encoding_mode_and_refuses_previous_revision(client):
+    sid = create(client)
+    path = client.hub.cwd / "代码 50%.py"
+    path.write_bytes("\ufefffirst\r\nsecond\r\n".encode())
+    path.chmod(0o755)
+    status, doc = get(client, "document", sid, path=path.name)
+    assert status == 200 and doc["text"] == "first\nsecond\n"
+    change = dict(path=str(path), revision=doc["revision"], text="第一行\n第二行\n")
+    status, result = post(client, "document", sid, **change)
+    assert status == 200 and result["revision"] != doc["revision"]
+    assert path.read_bytes() == "\ufeff第一行\r\n第二行\r\n".encode()
+    assert path.stat().st_mode & 0o777 == 0o755
+    assert post(client, "document", sid, **change)[0] == 409
+    change.update(revision=result["revision"], text="")
+    assert post(client, "document", sid, **change)[0] == 200
+    assert path.read_bytes() == b"\xef\xbb\xbf"
+
+
+def test_editor_refuses_replaced_external_binary_and_busy_files(client, tmp_path):
+    sid = create(client)
+    folder = client.hub.cwd
+    path = folder / "data.csv"
+    path.write_text("a,b\n" * 1200)
+    status, doc = get(client, "document", sid, path="data.csv")
+    assert status == 200 and doc["text"].count("\n") == 1200
+    change = dict(path=path.name, text="not saved", revision=doc["revision"])
+    path.write_text("other editor")
+    assert post(client, "document", sid, **change)[0] == 409
+    assert path.read_text() == "other editor"
+    other = tmp_path / "other"
+    other.write_text("original")
+    (folder / "link").symlink_to(other)
+    (folder / ".git").mkdir(exist_ok=True)
+    (folder / ".git" / "config").write_text("git config")
+    for raw in ("../other", "link", ".git/config", str(other)):
+        assert get(client, "document", sid, path=raw)[0] == 403
+        assert post(client, "document", sid, path=raw, text="bad", create=True)[0] == 403
+    assert other.read_text() == "original"
+    for bad in (b"\xff", b"binary\0file", b"a" * 2_000_001):
+        path.write_bytes(bad)
+        assert get(client, "document", sid, path=path.name)[0] in (413, 415)
+        assert post(client, "document", sid, **change)[0] != 200
+        assert path.read_bytes() == bad
+    c = client.hub.controller(sid)
+    c.busy = True
+    try:
+        assert post(client, "document", sid, path="note", text="wait", create=True)[0] == 409
+        assert not (folder / "note").exists()
+    finally:
+        c.busy = False
+
+
+def test_editor_never_replaces_an_internal_symlink_or_read_only_file(client):
+    sid = create(client)
+    cwd = client.hub.cwd
+    path = cwd / "source"
+    path.write_text("preserve")
+    link = cwd / "link"
+    link.symlink_to(path)
+    doc = get(client, "document", sid, path="source")[1]
+    assert get(client, "document", sid, path="link")[0] == 403
+    path.chmod(0o444)
+    for dest in (link, path):
+        assert post(client, "document", sid, path=str(dest), revision=doc["revision"], text="changed")[0] == 403
+    assert path.read_text() == "preserve" and link.is_symlink()
+
+
+def test_new_document_is_exclusive_and_failed_replacement_keeps_original(client, monkeypatch):
+    sid = create(client)
+    path = client.hub.cwd / "new.txt"
+    assert post(client, "document", sid, path=path.name, text="missing revision")[0] != 200
+    assert not path.exists()
+    status, result = post(client, "document", sid, path=path.name, text="first", create=True)
+    assert status == 200
+    assert post(client, "document", sid, path=path.name, text="again", create=True)[0] == 409
+    before = set(path.parent.iterdir())
+
+    def reject(*args, **kwargs):
+        raise PermissionError("simulated failure")
+
+    monkeypatch.setattr(workbench.os, "replace", reject)
+    status, _ = post(client, "document", sid, path=path.name, text="new", revision=result["revision"])
+    assert status != 200 and path.read_text() == "first" and set(path.parent.iterdir()) == before
+
+
+def test_native_git_snapshot_rejects_changed_index_and_branch(client):
+    sid = create(client)
+    cwd = client.hub.cwd
+    git(cwd, "init", "-b", "main")
+    (cwd / "file").write_text("original")
+    git(cwd, "add", "file")
+    status, view = get(client, "git", sid, guard=1)
+    assert status == 200 and view.get("guard")
+    (cwd / "file").write_text("other")
+    git(cwd, "add", "file")
+    status, err = post(client, "git", sid, action="commit", guard=view["guard"], message="stale")
+    assert status == 409 and "refresh" in err["error"].lower()
+    git(cwd, "commit", "-m", "initial")
+    (cwd / "file").write_text("edit")
+    snap = get(client, "git", sid, guard=1)[1]["guard"]
+    git(cwd, "switch", "-c", "another")
+    assert post(client, "git", sid, guard=snap, action="discard", paths=["file"], confirm=True)[0] == 409
+    assert (cwd / "file").read_text() == "edit"
+    snap = get(client, "git", sid, guard=1)[1]["guard"]
+    (cwd / "file").write_text("second edit")
+    assert post(client, "git", sid, guard=snap, action="discard", paths=["file"], confirm=True)[0] == 409
+    assert (cwd / "file").read_text() == "second edit"
+
+
 def test_pdf_is_data_only_with_size_and_magic_checks(client):
     sid = create(client)
     path = client.hub.cwd / "report.pdf"
@@ -155,6 +264,37 @@ def test_mcp_quotes_advanced_settings_and_skill_management(client):
     assert post(client, "skill", name="../escape", text="bad")[0] == 400
     assert post(client, "skill", name="writer", remove=True, confirm=True)[0] == 200
     assert not get(client, "skills")[1]["items"]
+
+
+def test_native_git_guard_detects_a_retargeted_remote_without_exposing_its_address(client):
+    sid = create(client)
+    cwd = client.hub.cwd
+    git(cwd, "init", "-b", "main")
+    git(cwd, "remote", "add", "origin", "https://example.invalid/first.git")
+    view = get(client, "git", sid, guard=1)[1]
+    assert "example.invalid" not in json.dumps(view)
+    git(cwd, "remote", "set-url", "--push", "origin", "https://example.invalid/other.git")
+    other = get(client, "git", sid, guard=1)[1]
+    assert other["guard"] != view["guard"]
+    assert post(client, "git", sid, guard=view["guard"], action="remote-remove", name="origin", confirm=True)[0] == 409
+    assert git(cwd, "remote").strip() == "origin"
+
+
+def test_stash_removes_untracked_entries_without_interpreting_selected_globs(client):
+    sid = create(client)
+    cwd = client.hub.cwd
+    git(cwd, "init", "-b", "main")
+    git(cwd, "config", "user.name", "Test")
+    git(cwd, "config", "user.email", "test@example.invalid")
+    git(cwd, "commit", "--allow-empty", "-m", "initial")
+    for name in ("[a].txt", "a.txt"):
+        (cwd / name).write_text(name)
+    assert post(client, "git", sid, action="stage", paths=["[a].txt"])[0] == 200
+    assert git(cwd, "diff", "--cached", "--name-only").strip() == "[a].txt"
+    assert post(client, "git", sid, action="stash")[0] == 200
+    assert not git(cwd, "status", "--porcelain")
+    assert post(client, "git", sid, action="stash-pop")[0] == 200
+    assert (cwd / "a.txt").read_text() == "a.txt" and (cwd / "[a].txt").read_text() == "[a].txt"
 
 
 def test_git_operations_and_isolated_worktree(client):
