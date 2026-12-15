@@ -23,7 +23,7 @@ def test_anthropic_loop_sends_the_documented_request_and_keeps_thinking_verbatim
     srv = FakeAnthropic([[thinking("Check the file first.", "sig-abc"), tool_use("bash", 1, command="echo hi")],
                          [text("printed hi")]])
     try:
-        h = anthropic_session(tmp_path, srv.url, monkeypatch)
+        h = anthropic_session(tmp_path, srv.url, monkeypatch, context_window=200000)
         assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()
@@ -48,7 +48,7 @@ def test_anthropic_loop_sends_the_documented_request_and_keeps_thinking_verbatim
     assert assistant["content"][1]["type"] == "tool_use" and assistant["content"][1]["input"] == {"command": "echo hi"}
     result = second[2]["content"][0]
     assert result["type"] == "tool_result" and result["tool_use_id"] == "toolu_bash_1" and "hi" in result["content"]
-    assert second[3]["role"] == "system" and second[3]["content"].startswith("[harness] turn 1")   # Opus 5.5 takes it
+    assert second[3] == {"role": "system", "content": "[harness] context: 0.5% used, 199,000 tokens remaining"}
     # a prompt-cache breakpoint where the first request ended; the transcript itself stays unmarked
     assert second[0]["content"][-1]["cache_control"] == {"type": "ephemeral"}
     assert "cache_control" not in json.dumps(transcript(h))
@@ -516,12 +516,13 @@ def test_openrouter_reasoning_details_and_mistral_quirks_and_stream_options_fall
         tool_idx = next(i for i, m in enumerate(msgs) if m["role"] == "tool")
         assert msgs[tool_idx]["tool_call_id"] == tid
         assert msgs[tool_idx + 1]["role"] == "assistant"              # Mistral forbids user directly after tool
+        assert msgs[tool_idx + 2]["content"] == "[harness] context: 0.3% used, 31,900 tokens remaining"
         return {"content": "mistral ok"}
 
     srv = FakeChat([first_rejects_stream_options, first_rejects_stream_options, second_checks_mistral_and_details],
                    usage={"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.00125})
     try:
-        h = chat_session(tmp_path, srv.url, model="mistralai/devstral-2512")
+        h = chat_session(tmp_path, srv.url, model="mistralai/devstral-2512", context_window=32000)
         assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()

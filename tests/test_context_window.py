@@ -8,29 +8,69 @@ import pytest
 
 from fakes import FakeAuth, FakeResponses, call, developer_texts, say, load_runtime, make_session, send_json, transcript
 from freehand import session, ui
+from freehand.runtime import providers
 from test_runtime import serve
 
 
-def test_the_model_sees_the_window_in_its_status_line(tmp_path):
+@pytest.mark.parametrize("window, enabled, expected", [
+    (4000, True, ["[harness] context: 25% used, 3,000 tokens remaining"]),
+    (500000, True, ["[harness] context: 0.2% used, 499,000 tokens remaining"]),
+    (900, True, ["[harness] context: 100% used, 0 tokens remaining"]),
+    (None, True, []), (0, True, []), (4000, False, []),
+])
+def test_only_capacity_reaches_the_next_model_request(tmp_path, window, enabled, expected):
     srv = FakeResponses([[call("bash", 1, command="true")], [say("ok")]])
     try:
-        h = make_session(tmp_path, srv.url, context_window=500000)
+        h = make_session(tmp_path, srv.url, context_window=window, status_line=enabled)
         assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()
-    status = [t for t in developer_texts(transcript(h)) if "[harness] turn 1" in t][0]
-    assert "context 1,000 / 500,000 tokens" in status
+    assert developer_texts(srv.requests[1]["input"]) == expected
+    assert all("$" not in note and "elapsed" not in note for note in developer_texts(transcript(h)))
+    assert "total in 1,000 (cached 900)" in (h / "log/harness.log").read_text()
 
 
-def test_benchmark_sessions_without_a_window_keep_the_old_status_line(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="true")], [say("ok")]])
+def test_resume_drops_old_meter_from_request_without_editing_old_entries(tmp_path):
+    old_note = ("[harness] turn 2 | context 8,000 / 16,000 tokens | total in 12,345 "
+                "(cached 6,789) out 120 | $32.12 | 6.7 min elapsed")
+    old_rule = ("After each turn the framework appends one line with the turn number, the current context size, "
+                "tokens and cost so far, and elapsed time.")
+    srv = FakeResponses([[say("done")]])
     try:
-        h = make_session(tmp_path, srv.url)
-        assert load_runtime(h).Agent(h).run() == 0
+        h = make_session(tmp_path, srv.url, context_window=16000)
+        (h / "prompt.md").write_text(old_rule + " Keep my custom rule.")
+        mod = load_runtime(h)
+        a = mod.Agent(h)
+        a.start()
+        a.items = [a.provider.user([{"type": "input_text", "text": "original question"}]), a.provider.note(old_note)]
+        a.save_transcript()
+        a.save_meta()
+        resumed = mod.Agent(h)
+        resumed.start()
+        assert resumed.submit("continue")[0] == "replied"
     finally:
         srv.close()
-    status = [t for t in developer_texts(transcript(h)) if "[harness] turn 1" in t][0]
-    assert "context 1,000 tokens |" in status
+    sent = srv.requests[0]
+    assert old_note not in json.dumps(sent) and "cost so far" not in sent["instructions"]
+    assert "Keep my custom rule." in sent["instructions"]
+    assert (h / "prompt.md").read_text().startswith(old_rule)
+    assert transcript(h)[:2] == a.items
+
+
+@pytest.mark.parametrize("target", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC, providers.COPILOT])
+def test_provider_switch_preserves_neighboring_notes_and_quoted_cost_examples(target):
+    meter = ("[harness] turn 8 | context 18,000 / 30,000 tokens | total in 24,000 "
+             "(cached 13,000) out 3,210 | $5.40 | 4.5 min elapsed")
+    note = "[harness] the user interrupted your previous turn."
+    original = [{"role": "system", "content": note + "\n" + meter}]
+    converted = providers.convert(original, providers.ANTHROPIC, target)
+    expected = providers.convert([{"role": "system", "content": note}], providers.ANTHROPIC, target)
+    assert providers.model_items(converted) == expected
+    assert meter in json.dumps(converted)
+    examples = [{"role": "user", "content": "Please explain:\n" + meter},
+                {"role": "assistant", "content": meter}, {"role": "tool", "content": meter},
+                {"role": "developer", "content": [{"type": "input_text", "text": "The order costs $5.40."}]}]
+    assert providers.model_items(examples) == examples
 
 
 def test_new_sessions_take_the_window_from_the_cache_then_the_table(tmp_path, monkeypatch):

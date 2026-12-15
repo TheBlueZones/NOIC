@@ -386,7 +386,12 @@ one session only.
 
 `max_turns` limits agent loop iterations per run or user message, not across the whole session. Headless sessions
 (default `1000`) get a fresh budget on each resume; interactive sessions default to `null` (no cap). Session turn
-numbers and usage totals remain cumulative. `max_cost_usd` still limits the total cost of the session.
+numbers and usage totals remain local. `max_cost_usd` is unlimited by default (`null`); an explicit value still
+limits the total cost of the session.
+
+`status_line` defaults to `true`. It sends only the percentage of the context window used by the last request and
+remaining tokens, and is omitted when the window or usage is unknown. Set it to `false` to stop appending hints.
+Older accounting notes are excluded from outbound history and summary requests without rewriting prior messages.
 
 ## Vertex AI
 

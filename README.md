@@ -115,8 +115,9 @@ While it is off, a last-resort fallback summarizes only when the context would n
 a small model does not end its turn there.
 Its implementation is adapted from [pi](https://github.com/badlogic/pi-mono).
 
-Before the task begins the model sees about 0.35K tokens and one tool. After every turn it also sees its own meter:
-context size, tokens (with the cached share), cost and elapsed time.
+Before the task begins the model sees about 0.35K tokens and one tool. When capacity is known,
+each turn adds only the context usage percentage and remaining tokens. Cumulative usage, timing and costs
+stay in local statistics.
 
 The model-facing side stays this small on purpose. The human-facing side is complete: the desktop app (beta), a
 browser interface (`noic web`) and a terminal interface, with streaming Markdown, interrupt, sessions and resume,

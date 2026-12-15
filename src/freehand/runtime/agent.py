@@ -248,13 +248,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "tool_output_max_chars": "a tool result longer than this is truncated in the middle in the transcript; "
                                  "the full text is saved under log/outputs/",
         "image_max_bytes": "largest image file attached from the person's message (pasted, dropped or named)",
-        "status_line": "append a one-line status (turn, context size, tokens, cost, elapsed) after every turn",
+        "status_line": "show context usage percent and remaining capacity when known",
         "max_turns": "maximum loop iterations per run or user message; null = unlimited",
         "max_cost_usd": "the loop stops when the accumulated cost exceeds this; null = unlimited",
         "pricing_per_token": "USD per token used for the cost shown to you: input, cached_input, output and optionally "
                              "cache_write (default: the input rate); null = the built-in price of the model (a gateway "
                              "prefix such as gw- is ignored), or no cost shown when the model is unknown",
-        "context_window": "the model's context window in tokens, shown to you in the status line; null = not shown",
+        "context_window": "the model's context window in tokens; null = no capacity hint",
         "shell_environment_policy": "Subprocess env filter: inherit (all|core|none), "
                                     "ignore_default_excludes, exclude, include_only, set",
         "send_reasoning": "openai-chat: auto | true | false: send earlier reasoning back where the model expects it",
@@ -923,7 +923,11 @@ class Agent:
             p.write_bytes(raw)
         # The prompt names the transcript by its real path, wherever this session lives, and an image in the words of
         # the API whose format transcript.json is in.
-        self.prompt = (raw.decode("utf-8").replace("{transcript_path}", str(self.h / "transcript.json"))
+        # Resumed sessions keep their own prompt file, including the former meter description.
+        previous = ("After each turn the framework appends one line with the turn number, the current context size, "
+                    "tokens and cost so far, and elapsed time. ")
+        self.prompt = (raw.decode("utf-8").replace(previous, "")
+                       .replace("{transcript_path}", str(self.h / "transcript.json"))
                        .replace("{image_part}", self.provider.image_part))
         if self.cfg.get("progress_updates") is True:
             self.prompt += _progress.PROMPT
@@ -1429,7 +1433,7 @@ class Agent:
             for messages, previous, split in tasks:
                 if not messages and not previous:
                     continue
-                content = _compaction.prompt(messages, self.provider, previous, split)
+                content = _compaction.prompt(_providers.model_items(messages), self.provider, previous, split)
                 request.items = [self.provider.user([{"type": "input_text", "text": content}])]
                 cap = int(original_cfg.get("max_output_tokens") or 16384)
                 window = original_cfg.get("context_window")
@@ -1600,10 +1604,21 @@ class Agent:
 
     # ---- loop ----------------------------------------------------------------------------------------------------------- #
     def status_line(self) -> str:
+        window = int(self.cfg.get("context_window") or 0)
+        used = self.meta["last_context_tokens"]
+        if window <= 0 or used <= 0:
+            return ""
+        remaining = max(0, window - used)
+        # Do not round a nearly full window to 100% while reporting space remaining.
+        percent = (window - remaining) * 1000 // window
+        return f"[harness] context: {percent / 10:g}% used, {remaining:,} tokens remaining"
+
+    def _local_status(self) -> str:
         m = self.meta
         cost = f" | ${m['cost_usd']:.2f}" if m.get("cost_known", True) else ""
         window = f" / {int(self.cfg['context_window']):,}" if self.cfg.get("context_window") else ""
-        return (f"[harness] turn {m['turn']} | context {m['last_context_tokens']:,}{window} tokens | total in {m['input_tokens']:,} "
+        return (f"turn {m['turn']} | context {m['last_context_tokens']:,}{window} tokens | "
+                f"total in {m['input_tokens']:,} "
                 f"(cached {m['cached_tokens']:,}) out {m['output_tokens']:,}{cost} | "
                 f"{(now() - m['t0']) / 60:.1f} min elapsed")
 
@@ -1868,12 +1883,12 @@ class Agent:
                 self.items.append(self.provider.tool_result(call.get("call_id"), result))
                 self.observe("tool_end", name=name, args=args, result=result)
             self.load_transcript_if_edited(when="mid-turn")   # edited through bash during this turn: keep the edit
-            self.flush_notes()                                 # so transcript.json is exactly what the next call sends
-            if self.cfg.get("status_line", True):
-                self.append_note(self.status_line())
+            self.flush_notes()
+            if self.cfg.get("status_line", True) and (status := self.status_line()):
+                self.append_note(status)
             self.save_transcript()
             self.save_meta()
-            self.log(self.status_line()[10:] + f" | {len(calls)} tool calls | {len(self.items)} items")
+            self.log(self._local_status() + f" | {len(calls)} tool calls | {len(self.items)} items")
             # A reply cut off by the output limit is not the model's decision to stop: it gets another call.
             if not calls and resp.get("status") != "incomplete":
                 return ("replied" if interactive else "done"), reply

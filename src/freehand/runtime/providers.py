@@ -50,6 +50,39 @@ COPILOT = "copilot"
 RESPONSES, ANTHROPIC, CHAT = "openai-responses", "anthropic", "openai-chat"
 
 
+# Older transcripts contain local accounting. Match only the reserved meter format, never
+# dollar amounts, token counts, tool results or quotations in ordinary conversation.
+_OLD_METER = re.compile(
+    r"\[harness\] turn \d+ \| context [\d,]+(?: / [\d,]+)? tokens \| total in [\d,]+ "
+    r"\(cached [\d,]+\) out [\d,]+(?: \| \$\d+\.\d+)? \| \d+\.\d+ min elapsed"
+)
+
+
+def model_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip legacy accounting at the request boundary without editing stored history."""
+    result = []
+    for item in items:
+        role, content = item.get("role"), item.get("content")
+        # Chat and Claude can carry harness notes as user text. A provider switch can also
+        # wrap a merged Claude system note in an input_text block or a plain user string.
+        if role in ("developer", "system", "user"):
+            part = content[0] if isinstance(content, list) and len(content) == 1 else None
+            if isinstance(part, dict) and part.get("type") in ("input_text", "text"):
+                text = part.get("text")
+            else:
+                text = content
+            if (isinstance(text, str) and "[harness] turn " in text
+                    and (role != "user" or text.startswith("[harness]"))):
+                kept = [line for line in text.split("\n") if not _OLD_METER.fullmatch(line)]
+                if not kept:
+                    continue
+                cleaned = "\n".join(kept)
+                if cleaned != text:
+                    item = {**item, "content": [{**part, "text": cleaned}] if part else cleaned}
+        result.append(item)
+    return result
+
+
 class StreamFailure(Exception):
     """The stream reported a failure (`response.failed` or an `error` event) after the HTTP 200."""
 
@@ -319,7 +352,7 @@ class Responses:
     def body(self, agent: Any, plan: bool) -> dict[str, Any]:
         cfg = agent.cfg
         items = [{k: v for k, v in it.items() if k != "id"} if it.get("type") in self.UNSENT_ID and "id" in it else it
-                 for it in self.sendable(agent.items)]
+                 for it in self.sendable(model_items(agent.items))]
         effort = cfg.get("reasoning_effort") or "medium"
         body: dict[str, Any] = {
             "model": deployment(cfg["model"], cfg.get("accounts")), "instructions": agent.prompt, "input": items, "tools": agent.tools,
@@ -1010,7 +1043,7 @@ class Chat:
         mistral = host.endswith("mistral.ai") or slug.startswith(_MISTRAL_MODELS)
         id_map: dict[str, str] = {}
         messages: list[dict[str, Any]] = [{"role": "system", "content": agent.prompt}]
-        for it in self.normalize_parts(agent.items):
+        for it in self.normalize_parts(model_items(agent.items)):
             role = it.get("role")
             if role == "assistant":
                 m = dict(it) if send_reasoning else {
@@ -1504,7 +1537,7 @@ class Anthropic:
         model = cfg["model"]
         old = claude_name(model).startswith(NO_ADAPTIVE_THINKING)
         max_tokens = int(cfg.get("max_output_tokens") or (64000 if old else MAX_TOKENS))
-        messages = self.materialize_images(self.joined_results(self.sendable(agent.items)),
+        messages = self.materialize_images(self.joined_results(self.sendable(model_items(agent.items))),
                                            cfg.get("workdir") or "/app")
         system = takes_system(model)
         # A system message must precede an assistant message or end the list. One that does not (the person's next
@@ -1657,8 +1690,8 @@ class Copilot(Chat):
                                   "modes, request_extra and max_output_tokens are not supported.")
         if self.bridge is None:
             self.bridge = copilot.Bridge()
-        body = {"model": cfg["model"], "prompt": agent.prompt, "items": agent.items, "tools": agent.tools,
-                "effort": cfg.get("reasoning_effort")}
+        body = {"model": cfg["model"], "prompt": agent.prompt, "items": model_items(agent.items),
+                "tools": agent.tools, "effort": cfg.get("reasoning_effort")}
         agent.sending(body, "items")
         agent._last_transport = "copilot-sdk"
         agent._resp = self.bridge

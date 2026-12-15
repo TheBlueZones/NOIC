@@ -74,6 +74,30 @@ def test_summary_and_continuation_use_current_provider_and_preserve_tail(tmp_pat
         server.close()
 
 
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])
+@pytest.mark.parametrize("compact", [False, True])
+def test_old_cost_notes_never_reach_a_summary_or_continuation(tmp_path, provider, compact):
+    old = "[harness] turn 9 | context 1,000 tokens | total in 4,000 (cached 900) out 75 | 2.5 min elapsed"
+    replies = ["summary", "finished"] if compact else ["finished"]
+    server = {providers.RESPONSES: lambda: FakeResponses([[say(reply)] for reply in replies]),
+              providers.CHAT: lambda: FakeChat([{"content": reply} for reply in replies]),
+              providers.ANTHROPIC: lambda: FakeAnthropic([[anthropic_text(reply)] for reply in replies])}[provider]()
+    try:
+        a, _ = agent(tmp_path, server.url, provider, compaction={"enabled": compact})
+        a.items.insert(1, a.provider.note(old))
+        if provider == providers.ANTHROPIC:
+            a.items.insert(2, {"role": "system", "content": "[harness] keep this\n" + old})
+        a.save_transcript()
+        a.save_meta()
+        assert a.run_turn(interactive=True) == ("replied", "finished")
+        assert len(server.requests) == len(replies)
+        assert old not in json.dumps(server.requests)
+        if provider == providers.ANTHROPIC:
+            assert "[harness] keep this" in json.dumps(server.requests)
+    finally:
+        server.close()
+
+
 def test_disabled_keeps_existing_behavior(tmp_path):
     server = FakeResponses([[say("normal reply")]])
     try:

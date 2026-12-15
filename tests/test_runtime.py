@@ -51,7 +51,7 @@ def test_loop_runs_bash_then_finishes_and_carries_reasoning(tmp_path):
         [say("hello.txt written")],
     ])
     try:
-        h = make_session(tmp_path, srv.url + "/v1")
+        h = make_session(tmp_path, srv.url + "/v1", context_window=4000)
         rc = load_runtime(h).Agent(h).run()
     finally:
         srv.close()
@@ -64,8 +64,7 @@ def test_loop_runs_bash_then_finishes_and_carries_reasoning(tmp_path):
     assert ("reasoning", None) in kinds and ("function_call", None) in kinds and ("function_call_output", None) in kinds
     out = next(i for i in items if i.get("type") == "function_call_output")
     assert "hello" in out["output"] and "[exit 0" in out["output"]
-    status = [t for t in developer_texts(items) if "[harness] turn 1" in t]
-    assert status and "context 1,000 tokens" in status[0] and "$0.0" in status[0]
+    assert developer_texts(items)[0] == "[harness] context: 25% used, 3,000 tokens remaining"
     req2 = srv.requests[1]
     assert any(i.get("type") == "reasoning" and i.get("encrypted_content") == "enc0" for i in req2["input"])
     assert not [i for i in req2["input"] if "id" in i]                       # output items go back without their IDs
@@ -97,7 +96,7 @@ def test_max_turns_limits_each_headless_run_after_resume(tmp_path):
     m = meta(h)
     assert m["status"] == "done" and m["finish_summary"] == "done"
     assert m["turn"] == m["model_calls"] == len(srv.requests) == 5
-    assert any("[harness] turn 5" in text for text in developer_texts(transcript(h)))
+    assert "turn 5 | context" in (h / "log/harness.log").read_text()
     assert (h / "log" / "outputs" / "t004_c1.txt").exists()
 
 
@@ -194,8 +193,8 @@ def test_unknown_model_shows_no_cost_and_known_model_uses_builtin_price(tmp_path
         assert load_runtime(h).Agent(h).run() == 0
     finally:
         srv.close()
-    status = [t for t in developer_texts(transcript(h)) if "[harness] turn 1" in t][0]
-    assert "$" not in status and meta(h)["cost_known"] is False and meta(h)["cost_usd"] == 0
+    assert not developer_texts(transcript(h))
+    assert meta(h)["cost_known"] is False and meta(h)["cost_usd"] == 0
 
     srv = FakeResponses(script)
     try:
