@@ -92,6 +92,117 @@ pub(super) struct ProjectDialog {
     error: String,
 }
 
+// Keep all hit targets stable even when the title can borrow the hidden menu's space.
+fn tree_row(
+    ui: &mut Ui,
+    title: &str,
+    selected: bool,
+    count: Option<usize>,
+    menu: Option<impl FnOnce(&mut Ui)>,
+) -> (bool, bool) {
+    use egui::{Align2, FontId, Rect, Sense};
+    let p = ripple::palette(ui);
+    let id = ui.id();
+    let project = count.is_some();
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), if project { 32. } else { 30. }));
+    let mut body = rect;
+    let mut expanded = true;
+    let mut secondary = false;
+    let mut arrow = None;
+    if project {
+        let key = id.with("collapse");
+        expanded = ui.data(|d| d.get_temp(key)).unwrap_or(true);
+        let (left, rest) = body.split_left_right_at_x(body.left() + 24.);
+        body = rest;
+        let toggle = ui
+            .interact(left, key, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if toggle.clicked() {
+            expanded = !expanded;
+            ui.data_mut(|d| d.insert_temp(key, expanded));
+        }
+        secondary = toggle.secondary_clicked();
+        arrow = Some(toggle.on_hover_text(if expanded { "折叠" } else { "展开" }));
+    }
+    let more = menu.as_ref().map(|_| {
+        let (rest, end) = body.split_left_right_at_x(body.right() - 28.);
+        body = rest;
+        ui.interact(end, id.with("more"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    });
+    let row = ui
+        .interact(body, id.with("open"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = ui.rect_contains_pointer(rect);
+    let show_menu = more
+        .as_ref()
+        .is_some_and(|r| hovered || r.has_focus() || row.has_focus() || egui::Popup::menu(r).is_open());
+    if selected && !project {
+        ui.painter().rect_filled(rect, 8, p.tint);
+    } else if hovered || row.has_focus() || show_menu {
+        ui.painter().rect_filled(rect, 8, p.surface);
+    }
+    if let Some(toggle) = arrow {
+        let glyph = if expanded { "down" } else { "right" };
+        let color = if toggle.hovered() || toggle.has_focus() {
+            p.ink
+        } else {
+            p.muted
+        };
+        ripple::icon(ui, glyph, color, 16.)
+            .paint_at(ui, Rect::from_center_size(toggle.rect.center(), vec2(16., 16.)));
+    }
+    let mut end = rect.right() - 8.;
+    if show_menu {
+        end = body.right() - 3.;
+    } else if let Some(n) = count {
+        let number = ui.painter().text(
+            rect.right_center() - vec2(9., 0.),
+            Align2::RIGHT_CENTER,
+            n,
+            FontId::proportional(12.),
+            p.muted,
+        );
+        end = number.left() - 8.;
+    }
+    let left = rect.left_center() + vec2(if project { 25. } else { 36. }, 0.);
+    let label = egui::WidgetText::from(RichText::new(title).size(14.)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (end - left.x).max(1.),
+        egui::TextStyle::Button,
+    );
+    let clipped = label.elided;
+    ui.painter().galley(
+        left - vec2(0., label.size().y / 2.),
+        label,
+        if selected { p.accent } else { p.ink },
+    );
+    row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    if let (Some(more), Some(menu)) = (more, menu) {
+        if show_menu {
+            let center = more.rect.center();
+            if more.hovered() || more.has_focus() {
+                ui.painter()
+                    .rect_filled(Rect::from_center_size(center, vec2(24., 24.)), 7, p.border);
+            }
+            ripple::icon(ui, "more", p.muted, 16.).paint_at(ui, Rect::from_center_size(center, vec2(16., 16.)));
+        }
+        more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "更多操作"));
+        if secondary || row.secondary_clicked() || more.secondary_clicked() {
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
+        }
+        egui::Popup::menu(&more).show(menu);
+    }
+    let clicked = row.clicked();
+    if clipped {
+        row.on_hover_text(title);
+    } else if project {
+        row.on_hover_text("在此项目中新建会话");
+    }
+    (clicked, expanded)
+}
+
 impl App {
     pub(super) fn poll_sessions(&mut self, ctx: &Context) {
         let now = Instant::now();
@@ -244,67 +355,51 @@ impl App {
                             let mut tasks = grouped.remove(name).unwrap_or_default();
                             tasks.sort_by_key(|row| row["pinned"] != true);
                             ui.push_id(name, |ui| {
-                                let color = if self.group == name {
-                                    self.palette.accent
-                                } else {
-                                    self.palette.ink
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.style_mut().visuals.button_frame = false;
-                                    if !name.is_empty() {
-                                        ui.add(ripple::icon(ui, "folder", self.palette.accent, 16.));
-                                        ui.menu_button("···", |ui| {
-                                            if ui.button("重命名").clicked() {
-                                                self.edit_group = Some(ProjectDialog {
-                                                    old: name.into(),
-                                                    name: name.into(),
-                                                    ..Default::default()
-                                                });
-                                                ui.close();
-                                            }
-                                            if ui.button("删除项目，保留会话").clicked() {
-                                                self.edit_group = Some(ProjectDialog {
-                                                    old: name.into(),
-                                                    deleting: true,
-                                                    ..Default::default()
-                                                });
-                                                ui.close();
-                                            }
+                                let menu = (!name.is_empty()).then_some(|ui: &mut Ui| {
+                                    if ui.button("重命名").clicked() {
+                                        self.edit_group = Some(ProjectDialog {
+                                            old: name.into(),
+                                            name: name.into(),
+                                            ..Default::default()
                                         });
+                                        ui.close();
                                     }
-                                    let title = RichText::new(format!("{label}  ·  {}", tasks.len()))
-                                        .strong()
-                                        .color(color);
-                                    if ui
-                                        .add(Button::new(title).frame(false).truncate())
-                                        .on_hover_text("在此项目中新建会话")
-                                        .clicked()
-                                    {
-                                        new_group = Some(name.to_owned());
+                                    if ui.button("删除项目，保留会话").clicked() {
+                                        self.edit_group = Some(ProjectDialog {
+                                            old: name.into(),
+                                            deleting: true,
+                                            ..Default::default()
+                                        });
+                                        ui.close();
                                     }
                                 });
+                                let (clicked, expanded) =
+                                    tree_row(ui, label, self.group == name, Some(tasks.len()), menu);
+                                if clicked {
+                                    new_group = Some(name.to_owned());
+                                }
+                                if !expanded {
+                                    return;
+                                }
                                 for row in tasks {
                                     let id = text(&row["id"]);
                                     ui.push_id(id, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.style_mut().visuals.button_frame = false;
-                                            ui.menu_button("···", |ui| {
-                                                ui.weak("移至项目");
-                                                for target in
-                                                    self.projects.groups.keys().map(String::as_str).chain([""])
-                                                {
-                                                    let label =
-                                                        if target.is_empty() { "未分类" } else { target };
-                                                    if ui.selectable_label(target == name, label).clicked() {
-                                                        move_to = Some((id.to_owned(), target.to_owned()));
-                                                        ui.close();
-                                                    }
+                                        let menu = |ui: &mut Ui| {
+                                            ui.weak("移至项目");
+                                            for target in
+                                                self.projects.groups.keys().map(String::as_str).chain([""])
+                                            {
+                                                let label = if target.is_empty() { "未分类" } else { target };
+                                                if ui.selectable_label(target == name, label).clicked() {
+                                                    move_to = Some((id.to_owned(), target.to_owned()));
+                                                    ui.close();
                                                 }
-                                            });
-                                            if session_row(ui, row, &self.chat.state) {
-                                                open = Some(id.to_owned());
                                             }
-                                        })
+                                        };
+                                        let selected = self.chat.state["id"] == id;
+                                        if tree_row(ui, &session_title(row), selected, None, Some(menu)).0 {
+                                            open = Some(id.to_owned());
+                                        }
                                     });
                                 }
                                 ui.add_space(4.);

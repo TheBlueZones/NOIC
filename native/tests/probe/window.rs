@@ -26,7 +26,7 @@ impl App {
         };
         ctx.request_repaint_after(Duration::from_millis(100));
         assert!(self.error.is_empty(), "unexpected UI error: {}", self.error);
-        if self.loading || self.sending || self.chat.busy() {
+        if self.loading || self.sending || (self.chat.busy() && !self.probe.tour.preview_busy) {
             return;
         }
         if std::env::var_os("NOIC_CARD_TEST").is_some() {
@@ -88,7 +88,7 @@ impl App {
             if !self.probe.answered_peer {
                 self.probe.answered_peer = true;
                 self.draft.text = "from desktop".into();
-                self.send();
+                self.send(Submit::Steer);
                 return;
             }
             if !self
@@ -175,7 +175,7 @@ impl App {
                 self.draft.replies.push(("应用".into(), "NOIC".into()));
                 self.draft.replies.push(("服务".into(), "本地绘图".into()));
                 self.draft.text = "画一张 NOIC 调用本地绘图服务的时序图。".into();
-                self.send();
+                self.send(Submit::Steer);
             }
             2 => {
                 self.cards.open_studio(2);

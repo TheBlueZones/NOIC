@@ -15,6 +15,7 @@ pub(in crate::app) struct Tour {
     delay: u8,
     retries: u8,
     capturing: bool,
+    pub(super) preview_busy: bool,
     settle_until: Option<f64>,
 }
 
@@ -52,6 +53,7 @@ impl Tour {
 enum Step {
     Click(&'static str),
     ClickFirst(&'static str),
+    RightClick(&'static str),
     Hover(&'static str),
     Paste(&'static str),
     AttachmentCount(usize),
@@ -59,6 +61,8 @@ enum Step {
     ContinueChat,
     ReopenChat,
     VerifyChat,
+    Thinking,
+    QueuePreview,
     Resize,
     Select(&'static str, usize, usize),
     Progress,
@@ -126,22 +130,25 @@ const STEPS: &[Step] = &[
     Type("临时分类"),
     Press(Key::Enter),
     See("临时分类"),
-    ClickFirst("···"),
+    Shot("sidebar-rest", "临时分类"),
+    Hover("临时分类"),
+    Shot("sidebar-hover", "@more"),
+    Click("@more"),
     Click("删除项目，保留会话"),
     See("删除项目"),
     Click("删除项目"),
-    Click("···"),
+    RightClick("界面验收"),
     Click("重命名"),
     Shot("rename", "重命名项目"),
     Click("取消"),
-    Click("···"),
+    RightClick("界面验收"),
     Click("重命名"),
     Press(Key::End),
     Type("组"),
     Click("保存"),
-    Click("界面验收组  ·  0"),
+    Click("界面验收组"),
     See("界面验收组"),
-    Click("···"),
+    RightClick("界面验收组"),
     Click("删除项目，保留会话"),
     Shot("remove-project", "删除项目"),
     Click("取消"),
@@ -151,6 +158,8 @@ const STEPS: &[Step] = &[
     Shot("search", "没有匹配的会话"),
     Click("搜索对话"),
     Click("已归档"),
+    // The modal re-centers on the frame after the loading spinner gives way to the list.
+    See("暂无归档会话"),
     Shot("archive", "暂无归档会话"),
     Press(Key::Escape),
     Click("@side"),
@@ -261,18 +270,25 @@ const STEPS: &[Step] = &[
     Click("工作台"),
     See("项目文件"),
     Click("@close"),
-    Click("···"),
+    ClickFirst("@down"),
+    Shot("sidebar-collapsed", "@right"),
+    ClickFirst("@right"),
+    Hover("$session"),
+    Click("@more"),
     Shot("move", "移至项目"),
+    Press(Key::Escape),
+    RightClick("$session"),
+    See("移至项目"),
     Press(Key::Escape),
     Click("•••"),
     Click("归档"),
-    See("界面验收组  ·  0"),
+    See("0"),
     Click("已归档"),
     Shot("restore", "打开后可从右上角「•••」菜单移出归档。"),
     Click("@close"),
     Click("•••"),
     Click("移出归档"),
-    See("界面验收组  ·  1"),
+    See("1"),
     See("这是一条离线测试回复。"),
     Resize,
     Click("@plus"),
@@ -304,6 +320,10 @@ const STEPS: &[Step] = &[
     ReopenChat,
     VerifyChat,
     Shot("chat-reopened", "第 15 轮回复"),
+    Thinking,
+    Shot("thinking", "正在思考"),
+    QueuePreview,
+    Shot("queued", "1 条排队"),
     Progress,
     Shot("harness", "查看详情"),
     Click("查看详情"),
@@ -390,7 +410,10 @@ impl App {
             if tour.next == steps.len() {
                 std::fs::write(Path::new(dir).join("tour.ok"), "OK").unwrap();
                 tour.next += 1;
-                let clicks = steps.iter().filter(|s| matches!(s, Click(_) | ClickFirst(_))).count();
+                let clicks = steps
+                    .iter()
+                    .filter(|s| matches!(s, Click(_) | ClickFirst(_) | RightClick(_)))
+                    .count();
                 let views = steps.iter().filter(|s| matches!(s, Shot(_, _))).count();
                 eprintln!(
                     "UI walk: {} steps including {clicks} clicks and {views} views OK",
@@ -518,7 +541,21 @@ impl App {
                 }
                 tour.press_key(key);
             }
+            Thinking => {
+                tour.preview_busy = true;
+                self.chat = Conversation::default();
+                self.chat
+                    .apply(&json!({"type":"user", "text":"请帮我检查侧栏的布局。"}));
+                self.chat.apply(&json!({"type":"model_call"}));
+                self.chat.state["queued_messages"] = json!([{"mode":"steer"}]);
+            }
+            QueuePreview => {
+                self.chat.state["queued_messages"] = json!([{"mode":"steer"}, {"mode":"queue"}]);
+                self.draft.text = "同时检查浅色模式".into();
+            }
             Progress => {
+                tour.preview_busy = false;
+                self.draft = Draft::default();
                 self.chat = Conversation::default();
                 self.title = "会话分组排查".into();
                 self.chat
@@ -560,7 +597,12 @@ impl App {
                 tour.drag = Some(end);
             }
             Type(text) => tour.events.push(Event::Text(text.to_owned())),
-            Hover(target) | ClickFirst(target) | Click(target) | See(target) | Shot(_, target) => {
+            Hover(target)
+            | ClickFirst(target)
+            | RightClick(target)
+            | Click(target)
+            | See(target)
+            | Shot(_, target) => {
                 if matches!(step, Shot("studio-split" | "compact-studio", _))
                     && !self.cards.preview_ready(&self.drawings, self.dark)
                 {
@@ -570,7 +612,15 @@ impl App {
                 if matches!(step, ClickFirst(_)) {
                     controls.reverse();
                 }
-                let target = if target == "$model" {
+                if matches!(
+                    step,
+                    RightClick(_) | Hover("临时分类") | Hover("$session") | Click("界面验收组")
+                ) {
+                    controls.retain(|(_, pos)| pos.x < 252.);
+                }
+                let target = if target == "$session" {
+                    text(&self.tasks["items"][0]["title"]).trim()
+                } else if target == "$model" {
                     let scope = if self.chat.state.is_null() {
                         &self.home
                     } else {
@@ -594,6 +644,28 @@ impl App {
                     return;
                 };
                 if let Shot(name, _) = step {
+                    if matches!(*name, "thinking" | "queued") {
+                        assert!(!controls.iter().any(|(s, _)| matches!(s.as_str(), "排队" | "停止")));
+                        let send = controls.iter().any(|(s, _)| s == "@send");
+                        assert_eq!(send, *name == "queued", "only a non-empty draft should offer send");
+                        assert_eq!(controls.iter().any(|(s, _)| s.ends_with("条排队")), *name == "queued");
+                        let prompt = controls.iter().find(|(s, _)| s == "请帮我检查侧栏的布局。").unwrap();
+                        assert!(
+                            pos.y > prompt.1.y && pos.y - prompt.1.y < 85.,
+                            "activity belongs in chat"
+                        );
+                    }
+                    if *name == "sidebar-rest" {
+                        assert!(!controls.iter().any(|(s, _)| matches!(s.as_str(), "···" | "@more")));
+                    }
+                    if *name == "sidebar-hover" {
+                        assert_eq!(controls.iter().filter(|(s, _)| s == "@more").count(), 1);
+                        assert!(pos.x > 200. && pos.x < 252.);
+                    }
+                    if *name == "sidebar-collapsed" {
+                        let title = text(&self.tasks["items"][0]["title"]);
+                        assert!(!controls.iter().any(|(s, p)| p.x < 252. && s == title));
+                    }
                     if *name == "harness" {
                         assert_eq!(controls.iter().filter(|(s, _)| s == "Harness").count(), 1);
                         assert!(!controls.iter().any(|(s, _)| s == "示例结果"));
@@ -684,7 +756,10 @@ impl App {
                             .memory(|m| m.top_modal_layer())
                             .expect("modal must block background clicks");
                         let bounds = ctx.memory(|m| m.area_rect(layer.id)).unwrap();
-                        assert!(bounds.center().distance(ctx.content_rect().center()) < 2., "{bounds:?}");
+                        assert!(
+                            bounds.center().distance(ctx.content_rect().center()) < 2.,
+                            "{name} {bounds:?}"
+                        );
                         assert!(
                             ctx.content_rect().contains_rect(bounds),
                             "modal {name} outside viewport: {bounds:?}"
@@ -716,6 +791,16 @@ impl App {
                     crate::drawings::save_png(&image, &Path::new(dir).join(format!("{name}.png"))).unwrap();
                     tour.capturing = false;
                     tour.settle_until = None;
+                } else if matches!(step, RightClick(_)) {
+                    tour.events.push(Event::PointerMoved(*pos));
+                    for pressed in [true, false] {
+                        tour.events.push(Event::PointerButton {
+                            pos: *pos,
+                            button: PointerButton::Secondary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        });
+                    }
                 } else if matches!(step, Hover(_)) {
                     tour.events.push(Event::PointerMoved(*pos));
                 } else if matches!(step, Click(_) | ClickFirst(_)) {

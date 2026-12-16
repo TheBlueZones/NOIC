@@ -313,6 +313,7 @@ pub fn glyph(name: &str) -> &'static str {
         "plus" => "M12 5v14M5 12h14",
         "search" => "M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM20 20l-4.4-4.4",
         "down" => "M7 10l5 5 5-5",
+        "right" => "M10 7l5 5-5 5",
         "back" => "M15 6l-6 6 6 6",
         "external" => "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
         "sun" => {

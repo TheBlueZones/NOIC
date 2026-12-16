@@ -32,7 +32,7 @@ impl App {
                 self.home["native_diagram_guide"] = false.into();
                 self.draft.text = "NOIC check".into();
                 self.probe.step = 2;
-                self.send();
+                self.send(Submit::Steer);
             }
             2 if self
                 .chat

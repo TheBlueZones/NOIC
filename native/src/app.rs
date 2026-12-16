@@ -141,7 +141,6 @@ pub struct App {
     sending: bool,
     disconnected: bool,
     error: String,
-    queue: bool,
     sidebar: bool,
     search_open: bool,
     markdown: CommonMarkCache,
@@ -205,7 +204,6 @@ impl App {
             sending: false,
             disconnected: false,
             error,
-            queue: false,
             sidebar: true,
             search_open: false,
             markdown: CommonMarkCache::default(),
@@ -265,10 +263,10 @@ impl App {
         self.bridge.go(action)
     }
 
-    fn send(&mut self) {
+    fn send(&mut self, mode: Submit) {
         match self
             .draft
-            .payload(self.home["native_diagram_guide"] != false, self.queue)
+            .payload(self.home["native_diagram_guide"] != false, mode == Submit::Queue)
         {
             Ok(body) => {
                 self.error.clear();
@@ -594,24 +592,6 @@ impl App {
                 }
             });
         }
-        if self.chat.busy() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spinner();
-                ui.label(if self.chat.activity.is_empty() {
-                    "处理中"
-                } else {
-                    &self.chat.activity
-                });
-                let n = rows(&self.chat.state["queued_messages"]).len();
-                if n > 0 {
-                    ui.weak(format!("排队 {n}"));
-                }
-                ui.checkbox(&mut self.queue, "排队");
-                if self.chat.state["busy"] == true && ui.button("停止").clicked() {
-                    self.bridge.go(Action::Session("interrupt", json!({})));
-                }
-            });
-        }
         let input_id = egui::Id::new("input-message");
         let focused = ui.memory(|m| m.has_focus(input_id));
         let border = if focused {
@@ -630,7 +610,7 @@ impl App {
                 bottom: 10,
             })
             .show(ui, |ui| {
-                let mut shortcut = false;
+                let mut shortcut = None;
                 if !self.draft.replies.is_empty() {
                     ScrollArea::vertical()
                         .stick_to_bottom(true)
@@ -650,7 +630,7 @@ impl App {
                                 });
                                 let id = egui::Id::new(("quote-reply", i));
                                 let active = ui.memory(|m| m.has_focus(id));
-                                shortcut |= composer_enter(ui.ctx(), id, active);
+                                shortcut = composer_enter(ui.ctx(), id, active).or(shortcut);
                                 ui.add_enabled(
                                     !self.sending,
                                     TextEdit::multiline(answer)
@@ -672,10 +652,13 @@ impl App {
                     self.refocus_chat = true;
                     ui.ctx().request_repaint();
                 }
-                shortcut |= composer_enter(ui.ctx(), input_id, focused);
+                shortcut = composer_enter(ui.ctx(), input_id, focused).or(shortcut);
                 let login = self.home["ready"] == false && self.chat.state.is_null();
                 let editable = !self.sending && !self.loading;
-                let hint = if self.chat.messages.is_empty() {
+                let busy = self.chat.state["busy"] == true;
+                let hint = if busy {
+                    "补充当前任务…"
+                } else if self.chat.messages.is_empty() {
                     "描述一个任务，或直接粘贴代码…"
                 } else {
                     "继续提问，或描述下一个任务…"
@@ -697,24 +680,39 @@ impl App {
                             );
                         });
                     });
-                    let can_send = editable
-                        && !self.disconnected
-                        && !needs_trust
-                        && self.draft.check().is_ok()
-                        && (!self.draft.text.trim().is_empty()
-                            || !self.draft.attachments.is_empty()
-                            || !self.draft.replies.is_empty());
+                    let has_content = !self.draft.text.trim().is_empty()
+                        || !self.draft.attachments.is_empty()
+                        || !self.draft.replies.is_empty();
+                    let can_send =
+                        has_content && editable && !self.disconnected && !needs_trust && self.draft.check().is_ok();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                        if busy && !has_content {
+                            let enabled = editable && !self.disconnected && self.chat.state["stopping"] != true;
+                            if composer_button(ui, enabled, true)
+                                .on_hover_text("停止当前任务")
+                                .clicked()
+                            {
+                                self.bridge.go(Action::Session("interrupt", json!({})));
+                            }
+                            return;
+                        }
                         let label = if login {
                             "登录后发送"
+                        } else if busy && cfg!(target_os = "macos") {
+                            "Enter 补充 · ⌘Enter 排队 · Shift+Enter 换行"
+                        } else if busy {
+                            "Enter 补充 · Ctrl+Enter 排队 · Shift+Enter 换行"
                         } else {
-                            "Enter 发送 · Shift + Enter 换行"
+                            "Enter 发送 · Shift+Enter 换行"
                         };
-                        if send_button(ui, can_send).on_hover_text(label).clicked() || (can_send && shortcut) {
+                        if composer_button(ui, can_send, false).on_hover_text(label).clicked() {
+                            shortcut = Some(Submit::Steer);
+                        }
+                        if can_send && let Some(mode) = shortcut {
                             if login {
                                 self.error = LOGIN_HINT.into();
                             } else {
-                                self.send();
+                                self.send(mode);
                             }
                         }
                     });
@@ -805,7 +803,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(self.palette.base).inner_margin(22))
             .show(ctx, |ui| {
-                if self.chat.messages.is_empty() {
+                if self.chat.messages.is_empty() && !self.chat.busy() {
                     self.welcome(ui);
                     return;
                 }
@@ -897,6 +895,9 @@ impl App {
                                 });
                                 ui.add_space(6.);
                             }
+                            if self.chat.busy() && !self.disconnected {
+                                turn_status(ui, &self.chat);
+                            }
                         });
                     });
             });
@@ -987,19 +988,46 @@ fn clean_prompt(text: &str) -> &str {
         .unwrap_or(prompt)
 }
 
+fn turn_status(ui: &mut Ui, chat: &Conversation) {
+    let p = ripple::palette(ui);
+    // Pending steering messages share the delivery list, but do not represent separate turns.
+    let queued = rows(&chat.state["queued_messages"])
+        .iter()
+        .filter(|m| m["mode"] == "queue")
+        .count();
+    let status = if chat.activity.is_empty() {
+        "处理中"
+    } else {
+        &chat.activity
+    };
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(14.).color(p.accent));
+        if queued > 0 {
+            ui.label(RichText::new(format!("{queued} 条排队")).size(13.).color(p.accent));
+        }
+        ui.add(egui::Label::new(RichText::new(status).size(13.).color(p.muted)).truncate());
+    });
+}
+
 const SEND_SIDE: f32 = 34.;
 
-fn composer_enter(ctx: &Context, input: egui::Id, focused: bool) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Submit {
+    Steer,
+    Queue,
+}
+
+fn composer_enter(ctx: &Context, input: egui::Id, focused: bool) -> Option<Submit> {
     use egui::{Event, ImeEvent, Modifiers};
     let ime = input.with("preedit");
     if !focused {
         ctx.data_mut(|d| d.remove::<bool>(ime));
-        return false;
+        return None;
     }
     // The Enter that commits a candidate can arrive with the commit or one frame earlier.
     let mut composing = ctx.data(|d| d.get_temp::<bool>(ime)).unwrap_or(false);
     let mut blocked = composing || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
-    let mut submit = false;
+    let mut submit = None;
     ctx.input_mut(|i| {
         i.events.retain(|event| {
             match event {
@@ -1014,7 +1042,13 @@ fn composer_enter(ctx: &Context, input: egui::Id, focused: bool) -> bool {
                     modifiers,
                     ..
                 } if modifiers.matches_exact(Modifiers::NONE) || modifiers.matches_exact(Modifiers::COMMAND) => {
-                    submit |= !repeat;
+                    if !repeat {
+                        submit = Some(if modifiers.command {
+                            Submit::Queue
+                        } else {
+                            Submit::Steer
+                        });
+                    }
                     return false;
                 }
                 _ => {}
@@ -1023,15 +1057,21 @@ fn composer_enter(ctx: &Context, input: egui::Id, focused: bool) -> bool {
         });
     });
     ctx.data_mut(|d| d.insert_temp(ime, composing));
-    submit && !blocked
+    submit.filter(|_| !blocked)
 }
 
-fn send_button(ui: &mut Ui, enabled: bool) -> egui::Response {
+fn composer_button(ui: &mut Ui, enabled: bool, stop: bool) -> egui::Response {
     let p = ripple::palette(ui);
-    let response = ui.add_enabled(
-        enabled,
-        Button::new(()).frame(false).min_size(vec2(SEND_SIDE, SEND_SIDE)),
-    );
+    // A release over the newly swapped control must not trigger the opposite action.
+    let label = if stop { "停止" } else { "发送" };
+    let response = ui
+        .push_id(label, |ui| {
+            ui.add_enabled(
+                enabled,
+                Button::new(()).frame(false).min_size(vec2(SEND_SIDE, SEND_SIDE)),
+            )
+        })
+        .inner;
     let (fill, ink) = if !response.enabled() {
         (p.border, p.muted)
     } else if response.is_pointer_button_down_on() {
@@ -1042,9 +1082,15 @@ fn send_button(ui: &mut Ui, enabled: bool) -> egui::Response {
         (p.ink, p.base)
     };
     ui.painter().rect_filled(response.rect, 11, fill);
-    let icon = egui::Rect::from_center_size(response.rect.center(), vec2(19., 19.));
-    ripple::icon(ui, "send", ink, 19.).paint_at(ui, icon);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "发送"));
+    let center = response.rect.center();
+    if stop {
+        ui.painter()
+            .rect_filled(egui::Rect::from_center_size(center, vec2(12., 12.)), 3, ink);
+    } else {
+        let icon = egui::Rect::from_center_size(center, vec2(19., 19.));
+        ripple::icon(ui, "send", ink, 19.).paint_at(ui, icon);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1108,7 +1154,7 @@ fn user_bubble(
     .inner
 }
 
-fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
+fn session_title(row: &Value) -> String {
     let title = text(&row["title"]);
     let prefix = if row["busy"] == true {
         "●  "
@@ -1118,13 +1164,15 @@ fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
         ""
     };
     let title = if title.is_empty() { "新会话" } else { title };
+    format!("{prefix}{title}")
+}
+
+fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
     ui.push_id(text(&row["id"]), |ui| {
-        let button = Button::selectable(
-            row["id"] == state["id"],
-            (format!("{prefix}{title}"), egui::Atom::grow()),
-        )
-        .min_size(vec2(ui.available_width(), 30.))
-        .truncate();
+        let title = session_title(row);
+        let button = Button::selectable(row["id"] == state["id"], (title.as_str(), egui::Atom::grow()))
+            .min_size(vec2(ui.available_width(), 30.))
+            .truncate();
         ui.add(button).on_hover_text(title).clicked()
     })
     .inner
@@ -1173,7 +1221,7 @@ impl eframe::App for App {
         }
         if !self.cards.show(ctx, &mut self.drawings) {
             self.header(ctx);
-            if !self.chat.messages.is_empty() {
+            if !self.chat.messages.is_empty() || self.chat.busy() {
                 self.footer(ctx);
             }
             self.content(ctx);
@@ -1214,7 +1262,7 @@ mod tests {
         };
         let mut draft = String::new();
         let mut frame = |focused, events| {
-            let mut sent = false;
+            let mut sent = None;
             let _ = ctx.run(
                 RawInput {
                     events,
@@ -1236,17 +1284,20 @@ mod tests {
         };
         let plain = || enter(Modifiers::NONE, true);
         let up = || enter(Modifiers::NONE, false);
-        assert!(!frame(false, vec![plain(), up()]).0);
+        assert!(frame(false, vec![plain(), up()]).0.is_none());
         assert_eq!(
             frame(true, vec![Event::Text("A".into()), enter(Modifiers::SHIFT, true), up()]),
-            (false, "A\n".into())
+            (None, "A\n".into())
         );
         assert_eq!(
             frame(true, vec![Event::Text("B".into()), plain(), up()]),
-            (true, "A\nB".into())
+            (Some(Submit::Steer), "A\nB".into())
         );
-        assert!(frame(true, vec![enter(Modifiers::COMMAND, true)]).0);
-        assert!(!frame(true, vec![plain(), up()]).0);
+        let immediate = frame(true, vec![plain(), up()]).0;
+        let queued = frame(true, vec![enter(Modifiers::COMMAND, true)]).0;
+        assert_eq!(immediate, Some(Submit::Steer));
+        assert_eq!(queued, Some(Submit::Queue));
+        assert!(frame(true, vec![plain(), up()]).0.is_none());
         frame(
             true,
             vec![
@@ -1254,11 +1305,11 @@ mod tests {
                 Event::Ime(ImeEvent::Preedit("ni".into())),
             ],
         );
-        assert!(!frame(true, vec![plain(), up()]).0);
+        assert!(frame(true, vec![plain(), up()]).0.is_none());
         let (sent, text) = frame(true, vec![Event::Ime(ImeEvent::Commit("你".into())), plain(), up()]);
-        assert!(!sent);
+        assert!(sent.is_none());
         assert!(text.ends_with('你'));
-        assert!(frame(true, vec![plain(), up()]).0);
+        assert_eq!(frame(true, vec![plain(), up()]).0, Some(Submit::Steer));
     }
 
     #[test]
