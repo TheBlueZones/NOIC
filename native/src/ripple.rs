@@ -1,4 +1,4 @@
-//! Shared primitives for the native Ripple surfaces. Icon paths are from the approved prototype.
+//! Native controls and theme colors matching the Freehand web UI in src/freehand/web/app.css.
 use eframe::egui::{self, Align, Align2, Button, Color32, FontId, Frame, Layout, RichText, Stroke, Ui, vec2};
 
 pub fn rgb(hex: u32) -> Color32 {
@@ -15,7 +15,10 @@ pub struct Palette {
     pub accent: Color32,
     pub tint: Color32,
     pub ink: Color32,
+    pub soft: Color32,
     pub muted: Color32,
+    pub faint: Color32,
+    pub hover: Color32,
     pub code: Color32,
     pub grid: Color32,
     pub tile: Color32,
@@ -23,30 +26,23 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(dark: bool) -> Self {
-        let [base, side, surface, border, accent, tint, ink, muted, code, grid, tile] = if dark {
-            [
-                0x191a1d, 0x121315, 0x242529, 0x323339, 0x8bdbcf, 0x1e302f, 0xeeeff1, 0xa9acb7, 0x151619, 0x17181b,
-                0x202125,
-            ]
-        } else {
-            [
-                0xfefefe, 0xf5f6f8, 0xffffff, 0xe0e3e8, 0x11776e, 0xe1f2ee, 0x212328, 0x626876, 0xf6f7f9, 0xfafbfd,
-                0xf7f8fa,
-            ]
-        }
-        .map(rgb);
+        // Flatten translucent hover and press colors over the sidebar for opaque egui frames.
+        let color = |light, night| rgb(if dark { night } else { light });
         Self {
-            base,
-            side,
-            surface,
-            border,
-            accent,
-            tint,
-            ink,
-            muted,
-            code,
-            grid,
-            tile,
+            base: color(0xffffff, 0x0f0f11),
+            side: color(0xf7f7f8, 0x141417),
+            surface: color(0xffffff, 0x18181c),
+            border: color(0xe4e4e7, 0x27272d),
+            accent: color(0x6b3ff2, 0xa48bff),
+            tint: color(0xe3e3e4, 0x2c2c2e),
+            ink: color(0x18181b, 0xededef),
+            soft: color(0x3f3f46, 0xc9c9cf),
+            muted: color(0x71717a, 0x9b9ba4),
+            faint: color(0xa1a1aa, 0x6b6b75),
+            hover: color(0xececed, 0x222225),
+            code: color(0xf6f6f7, 0x151518),
+            grid: color(0xfafafa, 0x101012),
+            tile: color(0xf7f7f8, 0x18181c),
         }
     }
 }
@@ -66,13 +62,13 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
     v.window_fill = p.tile;
     v.extreme_bg_color = p.code;
     v.faint_bg_color = p.surface;
-    v.selection.bg_fill = if dark { rgb(0x335654) } else { rgb(0xc7e8e3) };
-    v.selection.stroke = Stroke::new(1., p.accent);
+    v.selection.bg_fill = p.base.lerp_to_gamma(p.accent, if dark { 0.28 } else { 0.18 });
+    v.selection.stroke = Stroke::new(1_f32, p.accent);
     v.hyperlink_color = p.accent;
-    v.error_fg_color = if dark { rgb(0xf4aba7) } else { rgb(0xad4853) };
+    v.error_fg_color = if dark { rgb(0xf87171) } else { rgb(0xdc2626) };
     v.weak_text_color = Some(p.muted);
     v.code_bg_color = p.code;
-    let border = Stroke::new(1., p.border);
+    let border = Stroke::new(1_f32, p.border);
     v.window_stroke = border;
     v.popup_shadow = egui::epaint::Shadow {
         offset: [0, 5],
@@ -83,15 +79,17 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
     v.window_shadow = v.popup_shadow;
     let w = &mut v.widgets;
     w.noninteractive.bg_stroke = border;
-    w.noninteractive.fg_stroke = Stroke::new(1., p.ink);
-    w.inactive.weak_bg_fill = if dark { rgb(0x2a2b30) } else { rgb(0xedeff2) };
+    w.noninteractive.fg_stroke = Stroke::new(1_f32, p.ink);
+    w.inactive.weak_bg_fill = p.surface;
     w.inactive.bg_fill = if dark { p.base } else { p.surface };
-    w.inactive.fg_stroke = Stroke::new(1., p.ink);
+    w.inactive.fg_stroke = Stroke::new(1_f32, p.ink);
     // Keep unchecked checkboxes and framed controls distinct against modal surfaces.
-    w.inactive.bg_stroke = Stroke::new(1., if dark { rgb(0x525663) } else { rgb(0xc2c8d3) });
-    w.hovered.weak_bg_fill = if dark { rgb(0x34363b) } else { rgb(0xe6e8ed) };
+    w.inactive.bg_stroke = Stroke::new(1_f32, if dark { rgb(0x525663) } else { rgb(0xc2c8d3) });
+    w.hovered.weak_bg_fill = p.hover;
     w.hovered.bg_stroke = border;
-    w.active.bg_stroke = Stroke::new(1., p.accent);
+    w.active.bg_stroke = Stroke::new(1_f32, p.muted);
+    w.open.weak_bg_fill = p.tint;
+    w.open.bg_stroke = border;
     w.active.weak_bg_fill = p.tint;
     for widget in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         widget.corner_radius = 7.into();
@@ -105,9 +103,9 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
         s.visuals.window_corner_radius = 14.into();
         for (key, size) in [
             (egui::TextStyle::Body, 15.),
-            (egui::TextStyle::Button, 14.),
+            (egui::TextStyle::Button, 13.),
             (egui::TextStyle::Small, 12.),
-            (egui::TextStyle::Heading, 19.),
+            (egui::TextStyle::Heading, 18.),
         ] {
             s.text_styles.insert(key, FontId::proportional(size));
         }
@@ -120,8 +118,8 @@ pub fn sheet_frame(ctx: &egui::Context) -> Frame {
     let p = Palette::new(ctx.style().visuals.dark_mode);
     Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1., p.border))
-        .corner_radius(18)
+        .stroke(Stroke::new(1_f32, p.border))
+        .corner_radius(14)
         .shadow(ctx.style().visuals.popup_shadow)
         .inner_margin(22)
 }
@@ -131,8 +129,8 @@ pub fn sheet_header(ui: &mut Ui, symbol: &str, title: &str) -> bool {
     let close = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
-            ui.add(icon(ui, symbol, p.accent, 21.));
-            ui.label(RichText::new(title).size(18.).strong());
+            ui.add(icon(ui, symbol, p.muted, 18.));
+            ui.label(RichText::new(title).size(16.).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| tool(ui, "close", "关闭"))
                 .inner
         })
@@ -245,73 +243,41 @@ pub fn caption(ui: &Ui, name: &str, text: &str) -> Button<'static> {
 
 pub fn nav(ui: &mut Ui, name: &str, title: &str, hint: &str, selected: bool) -> bool {
     let p = palette(ui);
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), egui::Sense::click());
-    let color = if selected { p.accent } else { p.ink };
-    if selected || r.hovered() || r.has_focus() || name == "new" {
-        let bg = if selected {
-            p.tint
-        } else if r.hovered() || r.has_focus() {
-            ui.visuals().widgets.hovered.weak_bg_fill
-        } else {
-            ui.visuals().widgets.inactive.weak_bg_fill
-        };
-        ui.painter().rect_filled(rect, 9, bg);
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), egui::Sense::click());
+    let active = selected || r.hovered() || r.has_focus();
+    if active {
+        ui.painter()
+            .rect_filled(rect, 8, if selected { p.tint } else { p.hover });
     }
     let left = rect.left_center();
-    icon(ui, name, color, 18.).paint_at(ui, egui::Rect::from_center_size(left + vec2(21., 0.), vec2(18., 18.)));
+    icon(ui, name, p.muted, 16.).paint_at(ui, egui::Rect::from_center_size(left + vec2(18., 0.), vec2(16., 16.)));
     ui.painter().text(
-        left + vec2(42., 0.),
+        left + vec2(36., 0.),
         Align2::LEFT_CENTER,
         title,
-        FontId::proportional(14.),
-        color,
+        FontId::proportional(13.5),
+        if active { p.ink } else { p.soft },
     );
     ui.painter().text(
-        rect.right_center() - vec2(12., 0.),
+        rect.right_center() - vec2(10., 0.),
         Align2::RIGHT_CENTER,
         hint,
-        FontId::proportional(12.),
-        p.muted,
+        FontId::proportional(11.5),
+        p.faint,
     );
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
-
-pub fn waves(ui: &mut Ui, logo: &egui::TextureHandle) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    for line in 0..12 {
-        let k = line as f32 / 11.;
-        let mut previous = None;
-        for i in 0..120 {
-            let t = i as f32 / 119.;
-            let x = rect.left() + rect.width() * t;
-            let y = (t * 12. + k * 0.8 - 1.9).sin() * 15. + (k - 0.5) * 42.;
-            let pt = egui::pos2(x, rect.center().y + y);
-            let intensity = (t * 6.).min(6. - t * 6.).min((t - 0.5).abs() * 6.).clamp(0., 1.);
-            let color = Color32::from_rgba_unmultiplied((84. + t * 63.) as u8, 168, 194, (38. * intensity) as u8);
-            if let Some(last) = previous {
-                painter.line_segment([last, pt], Stroke::new(0.75, color));
-            }
-            previous = Some(pt);
-        }
-    }
-    let width = (rect.width() * 0.30).min(156.);
-    let size = vec2(width, width * 74. / 253.);
-    egui::Image::new((logo.id(), size)).paint_at(ui, egui::Rect::from_center_size(rect.center(), size));
 }
 
 pub fn glyph(name: &str) -> &'static str {
     match name {
         "git" => "M6 4v10M6 20a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM18 5v4q0 5-11 7",
-        "new" => {
-            "M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M10 14l.65-3.4L18 3.2a1.98,\
-                 1.98 0 0 1 2.8 2.8l-7.5 7.4Z"
-        }
+        "new" | "plus" | "attach" => "M12 5v14M5 12h14",
+        "chevron" => "M7 10l5 5 5-5",
         "more" => "M5 12h.01M12 12h.01M19 12h.01",
         "send" => "M12 20V4M5.75 10.25 12 4l6.25 6.25",
         "close" => "M6 6l12 12M18 6L6 18",
         "check" => "M5 12.5l4.5 4.5L19 7.5",
-        "plus" => "M12 5v14M5 12h14",
         "search" => "M17.5 11a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM20 20l-4.4-4.4",
         "down" => "M7 10l5 5 5-5",
         "right" => "M10 7l5 5-5 5",

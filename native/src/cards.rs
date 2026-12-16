@@ -5,11 +5,180 @@ use crate::flow::{Graph, Layout};
 use crate::ripple::{self, bar, caption, palette, tool};
 use crate::snippet;
 use eframe::egui::{self, Frame, RichText, Stroke, Ui, vec2};
+use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+// Keep each paragraph in a single selectable label. Splitting inline styles into separate widgets
+// would lose the line height on wraps and break a selection across bold and code runs.
+pub fn markdown(ui: &mut Ui, cache: &mut CommonMarkCache, source: &str) {
+    let common = |ui: &mut Ui, cache: &mut CommonMarkCache, text: &str| {
+        CommonMarkViewer::new()
+            .explicit_image_uri_scheme(true)
+            .show(ui, cache, text);
+    };
+    let options = Options::ENABLE_GFM
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_DEFINITION_LIST
+        | Options::ENABLE_FOOTNOTES;
+    let parser = Parser::new_ext(source, options);
+    // Reference links and footnotes can be defined outside the block being drawn.
+    if parser.reference_definitions().iter().next().is_some() || source.contains("[^") {
+        common(ui, cache, source);
+        return;
+    }
+    ui.spacing_mut().item_spacing.y = 10.;
+    let mut block = Vec::new();
+    let mut depth = 0;
+    let mut span = 0..0;
+    for (event, range) in parser.into_offset_iter() {
+        // The first event spans the whole block, including standalone elements such as rules.
+        if depth == 0 {
+            span = range;
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        block.push(event);
+        if depth == 0 {
+            ui.push_id(span.start, |ui| {
+                let mut draw = |ui: &mut Ui| {
+                    if prose(ui, &block).is_none() {
+                        // Preserve native link/image handling, lists, alerts and nested Markdown.
+                        common(ui, cache, &source[span.clone()]);
+                    }
+                };
+                if matches!(block[0], Event::Start(Tag::Table(_))) {
+                    // The table scrolls independently even when it contains interactive elements.
+                    egui::ScrollArea::horizontal().show(ui, draw);
+                } else {
+                    if span.start > 0 && matches!(block[0], Event::Start(Tag::Heading { .. })) {
+                        ui.add_space(10.);
+                    }
+                    draw(ui);
+                }
+            });
+            block.clear();
+        }
+    }
+}
+
+fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
+    let p = palette(ui);
+    let [Event::Start(tag), content @ .., Event::End(_)] = events else {
+        return None;
+    };
+    let (size, height, color) = match tag {
+        Tag::Heading { level, .. } => {
+            let size = [19., 17., 15.5, 14.5, 14.5, 14.5][*level as usize - 1];
+            (size, size * 1.35, p.ink)
+        }
+        Tag::Paragraph => (14.5, 24., p.ink),
+        Tag::BlockQuote(None) => (14.5, 24., p.muted),
+        Tag::Table(columns) if !columns.is_empty() => (13.5, 21., p.ink),
+        _ => return None,
+    };
+    let mut cells = Vec::new();
+    let mut job = egui::text::LayoutJob::default();
+    let (mut strong, mut italics, mut strike, mut header) = (0, 0, 0, false);
+    for event in content {
+        let text = match event {
+            Event::Text(text) | Event::Code(text) => text.as_ref(),
+            Event::SoftBreak => " ",
+            Event::HardBreak => "\n",
+            _ => {
+                match event {
+                    Event::Start(Tag::Paragraph | Tag::TableRow | Tag::TableCell)
+                    | Event::End(TagEnd::TableRow) => {}
+                    Event::End(TagEnd::Paragraph | TagEnd::TableCell) => cells.push(std::mem::take(&mut job)),
+                    Event::Start(Tag::Strong) => strong += 1,
+                    Event::End(TagEnd::Strong) => strong -= 1,
+                    Event::Start(Tag::Emphasis) => italics += 1,
+                    Event::End(TagEnd::Emphasis) => italics -= 1,
+                    Event::Start(Tag::Strikethrough) => strike += 1,
+                    Event::End(TagEnd::Strikethrough) => strike -= 1,
+                    Event::Start(Tag::TableHead) => header = true,
+                    Event::End(TagEnd::TableHead) => header = false,
+                    _ => return None,
+                }
+                continue;
+            }
+        };
+        let mut run = RichText::new(text)
+            .size(if header { 12.5 } else { size })
+            .color(if header {
+                p.muted
+            } else if strong > 0 {
+                ui.visuals().strong_text_color()
+            } else {
+                color
+            })
+            .line_height(Some(height));
+        if matches!(event, Event::Code(_)) {
+            run = run.monospace().size(12.5).background_color(p.hover);
+        }
+        if italics > 0 {
+            run = run.italics();
+        }
+        if strike > 0 {
+            run = run.strikethrough();
+        }
+        run.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    }
+    match tag {
+        Tag::BlockQuote(_) => {
+            let frame = Frame::new().inner_margin(egui::Margin {
+                left: 16,
+                ..Default::default()
+            });
+            let rect = frame
+                .show(ui, |ui| {
+                    for paragraph in cells {
+                        ui.label(paragraph);
+                    }
+                })
+                .response
+                .rect;
+            ui.painter()
+                .vline(rect.left() + 1., rect.y_range(), Stroke::new(2_f32, p.border));
+        }
+        Tag::Table(columns) => {
+            let mut lines = Vec::new();
+            let grid = egui::Grid::new("table")
+                .striped(false)
+                .min_row_height(21.)
+                .spacing(vec2(16., 12.));
+            let rect = grid
+                .show(ui, |ui| {
+                    for (i, cell) in cells.into_iter().enumerate() {
+                        ui.add(egui::Label::new(cell).extend());
+                        if (i + 1) % columns.len() == 0 {
+                            ui.end_row();
+                            lines.push(ui.cursor().top() - 6.);
+                        }
+                    }
+                })
+                .response
+                .rect;
+            for y in lines {
+                ui.painter().hline(rect.x_range(), y, Stroke::new(1_f32, p.border));
+            }
+            ui.add_space(7.);
+        }
+        _ => {
+            ui.add(egui::Label::new(job).wrap());
+        }
+    }
+    Some(())
+}
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct Key([u8; 32]);
@@ -304,21 +473,22 @@ impl Cards {
         let diagram = drawing.is_some();
         let width = ui.available_width();
         let frame = Frame::new()
-            .corner_radius(14)
+            .corner_radius(10)
             .fill(if diagram && !card.show_source { p.grid } else { p.code })
-            .stroke(Stroke::new(1., p.border));
+            .stroke(Stroke::new(1_f32, p.border));
         frame.show(ui, |ui| {
             ui.set_width((width - 2.).max(50.));
             ui.spacing_mut().item_spacing.y = 0.;
             let radius = egui::CornerRadius {
-                nw: 13,
-                ne: 13,
+                nw: 9,
+                ne: 9,
                 ..Default::default()
             };
-            Frame::new().corner_radius(radius).fill(p.tile).show(ui, |ui| {
+            let fill = if diagram { p.tile } else { p.code };
+            Frame::new().corner_radius(radius).fill(fill).show(ui, |ui| {
                 bar(ui, egui::Color32::TRANSPARENT, |ui| {
                     if diagram {
-                        ui.add(ripple::icon(ui, "flow", p.accent, 15.));
+                        ui.add(ripple::icon(ui, "flow", p.muted, 15.));
                     }
                     let max_width = (width - if diagram { 276. } else { 190. }).max(58.);
                     ui.allocate_ui(vec2(max_width, 28.), |ui| {
@@ -332,7 +502,10 @@ impl Cards {
                         ui.add(egui::Label::new(RichText::new(title).monospace().size(12.).weak()).truncate());
                     });
                     right(ui, |ui| {
-                        if ui.add(caption(ui, "pencil", "编辑")).clicked() {
+                        if ui
+                            .add(caption(ui, "pencil", "编辑").frame_when_inactive(false))
+                            .clicked()
+                        {
                             open = Some(false);
                         }
                         if tool(ui, "expand", "放大编辑") {
@@ -371,7 +544,13 @@ impl Cards {
                     open = Some(true);
                 }
             } else {
-                Frame::new().inner_margin(16).show(ui, |ui| {
+                let padding = egui::Margin {
+                    left: 14,
+                    right: 14,
+                    top: 2,
+                    bottom: 12,
+                };
+                Frame::new().inner_margin(padding).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     // The centered reply has no intrinsic height. Give the inner scroller room to shrink to fit.
                     ui.set_max_height(390.);
@@ -753,6 +932,63 @@ mod probe;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_keeps_nested_blocks_and_standalone_rules_between_paragraphs() {
+        let ctx = egui::Context::default();
+        let mut cache = CommonMarkCache::default();
+        let source = "Before\n\n---\n\n- First\n- [Second](https://example.com)\n\n---\n\nAfter";
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source));
+        });
+        let rows = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if !t.galley.text().trim().is_empty() => Some(t.galley.text()),
+                egui::Shape::LineSegment { points, .. } if points[0].y == points[1].y => Some("rule"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows, ["Before", "rule", "First", "Second", "rule", "After"]);
+    }
+
+    #[test]
+    fn markdown_keeps_wide_tables_in_the_reading_column_and_preserves_selectable_text() {
+        let source = format!(
+            "## Results\n\n> **status**: `ok`\n\nField | Value\n---|---\nID | {}\n\n\
+             A | B\n---|---\nLink | [details](https://example.com)\n\nAfter",
+            "x".repeat(80)
+        );
+        for dark in [false, true] {
+            let ctx = egui::Context::default();
+            let p = ripple::style(&ctx, dark);
+            let mut cache = CommonMarkCache::default();
+            let output = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ripple::centered(ui, 300., |ui| {
+                        assert_eq!(ui.available_width(), 300.);
+                        let reply = ui.scope(|ui| markdown(ui, &mut cache, &source));
+                        assert!(reply.response.rect.width() <= 301.);
+                    });
+                });
+            });
+            let text = |label: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing label {label}"))
+            };
+            assert_eq!(text("Results").galley.job.sections[0].format.font_id.size, 17.);
+            assert_eq!(text("Field").galley.job.sections[0].format.color, p.muted);
+            assert_eq!(text("status: ok").pos.x, text("After").pos.x + 16.);
+            assert!(text("details").pos.y < text("After").pos.y);
+        }
+    }
 
     #[test]
     fn source_only_diagrams_open_as_code_instead_of_an_empty_canvas() {

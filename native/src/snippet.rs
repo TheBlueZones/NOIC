@@ -28,10 +28,10 @@ fn highlight(src: &str, language: &str, dark: bool) -> LayoutJob {
     if matches!(language, "diff" | "patch") {
         for line in src.split_inclusive('\n') {
             let (ink, bg) = match line.as_bytes()[0] {
-                b'+' if dark => (rgb(0x90dccc), rgb(0x19372f)),
-                b'-' if dark => (rgb(0xf8a9ae), rgb(0x3d2328)),
-                b'+' => (rgb(0x116f62), rgb(0xe3f4ee)),
-                b'-' => (rgb(0xb03243), rgb(0xfcebed)),
+                b'+' if dark => (rgb(0x8bc7a3), rgb(0x10291a)),
+                b'-' if dark => (rgb(0xf87171), rgb(0x33181c)),
+                b'+' => (rgb(0x26734d), rgb(0xe6f6ea)),
+                b'-' => (rgb(0xb03243), rgb(0xfdeaea)),
                 b'@' => (p.accent, p.tint),
                 _ => (p.muted, clear),
             };
@@ -44,9 +44,9 @@ fn highlight(src: &str, language: &str, dark: bool) -> LayoutJob {
             let color = match piece.trim() {
                 "flowchart" | "graph" | "sequenceDiagram" | "LR" | "TD" | "TB" => {
                     if dark {
-                        rgb(0xf2adc9)
+                        rgb(0xe5a0cb)
                     } else {
-                        rgb(0xac2864)
+                        rgb(0xa33b75)
                     }
                 }
                 s if s.contains("--") || s.contains('|') => p.accent,

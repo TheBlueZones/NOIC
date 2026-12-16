@@ -7,7 +7,7 @@ use crate::drawings::Drawings;
 use crate::workbench::Workbench;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eframe::egui::{self, Button, Context, Frame, Key, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -20,6 +20,7 @@ mod quote;
 mod sidebar;
 use sidebar::Projects;
 
+const COLUMN: f32 = 760.;
 const LOGIN_HINT: &str = "尚未连接模型。请在终端运行 noic login，完成后刷新。";
 const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始执行，包括调用工具。";
 
@@ -486,11 +487,12 @@ impl App {
 
     fn header(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("header")
-            .exact_height(60.)
+            .exact_height(62.)
+            .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(self.palette.base)
-                    .inner_margin(egui::Margin::symmetric(21, 15)),
+                    .inner_margin(egui::Margin::symmetric(24, 10)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -502,31 +504,26 @@ impl App {
                     } else {
                         &self.title
                     };
-                    ui.allocate_ui_with_layout(
-                        vec2((ui.available_width() - 170.).max(70.), 29.),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            if !self.group.is_empty() && ui.available_width() > 330. {
-                                let w = (ui.available_width() * 0.34).min(175.);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(
-                                            self.group.chars().take((w / 15.) as usize).collect::<String>(),
-                                        )
-                                        .size(14.)
-                                        .weak(),
-                                    )
+                    ui.set_height(42.);
+                    let width = (ui.available_width() - 162.).max(32.);
+                    ui.allocate_ui_with_layout(vec2(width, 40.), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 2.;
+                        if self.group.is_empty() {
+                            ui.add_space(10.);
+                        } else {
+                            ui.add(
+                                egui::Label::new(RichText::new(&self.group).size(11.).color(self.palette.muted))
                                     .truncate(),
-                                )
-                                .on_hover_text(&self.group);
-                                ui.weak("  /  ");
-                            }
-                            ui.add(egui::Label::new(RichText::new(title).strong().size(14.)).truncate());
-                        },
-                    );
+                            )
+                            .on_hover_text(&self.group);
+                        }
+                        ui.add(egui::Label::new(RichText::new(title).size(14.)).truncate())
+                            .on_hover_text(title);
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.style_mut().visuals.button_frame = false;
-                        ui.menu_button("•••", |ui| {
+                        ui.menu_button(RichText::new("•••").color(self.palette.muted), |ui| {
                             ui.style_mut().visuals.button_frame = true;
                             ui.set_max_width(265.);
                             if ui.button("刷新").clicked() {
@@ -535,19 +532,11 @@ impl App {
                             }
                             ui.separator();
                             if ui
-                                .add_enabled(
-                                    !self.sending
-                                        && !self.loading
-                                        && self.draft.attachments.len() < attachments::MAX_ITEMS,
-                                    caption(ui, "paperclip", "添加图片或文件"),
-                                )
+                                .add_enabled(self.can_attach(), caption(ui, "paperclip", "添加图片或文件"))
                                 .clicked()
                             {
                                 ui.close();
-                                if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                                    self.attach(paths.into_iter().map(Input::File).collect());
-                                    self.refocus_chat = true;
-                                }
+                                self.choose_files();
                             }
                             self.directory(ui);
                             if ui.add(caption(ui, "flow", "离线画布")).clicked() {
@@ -590,7 +579,10 @@ impl App {
                                 }
                             }
                         });
-                        if self.chat.state["id"].is_string() && ui.add(caption(ui, "panel", "工作台")).clicked()
+                        if self.chat.state["id"].is_string()
+                            && ui
+                                .add(caption(ui, "panel", "工作台").frame_when_inactive(false))
+                                .clicked()
                         {
                             self.workbench.open(&mut self.bridge);
                         }
@@ -600,6 +592,17 @@ impl App {
                     });
                 });
             });
+    }
+
+    fn can_attach(&self) -> bool {
+        !self.sending && !self.loading && self.draft.attachments.len() < attachments::MAX_ITEMS
+    }
+
+    fn choose_files(&mut self) {
+        if let Some(paths) = rfd::FileDialog::new().pick_files() {
+            self.attach(paths.into_iter().map(Input::File).collect());
+            self.refocus_chat = true;
+        }
     }
 
     fn directory(&mut self, ui: &mut Ui) {
@@ -636,9 +639,9 @@ impl App {
             .frame(
                 Frame::new()
                     .fill(self.palette.base)
-                    .inner_margin(egui::Margin::symmetric(16, 16)),
+                    .inner_margin(egui::Margin::symmetric(22, 12)),
             )
-            .show(ctx, |ui| centered(ui, 820., |ui| self.composer(ui)));
+            .show(ctx, |ui| centered(ui, COLUMN, |ui| self.composer(ui)));
     }
 
     fn composer(&mut self, ui: &mut Ui) {
@@ -678,22 +681,31 @@ impl App {
                 }
             });
         }
+        let keys = if self.chat.busy() {
+            if cfg!(target_os = "macos") {
+                "Enter 补充 · ⌘Enter 排队 · Shift+Enter 换行"
+            } else {
+                "Enter 补充 · Ctrl+Enter 排队 · Shift+Enter 换行"
+            }
+        } else {
+            "Enter 发送 · Shift+Enter 换行"
+        };
         let input_id = egui::Id::new("input-message");
         let focused = ui.memory(|m| m.has_focus(input_id));
         let border = if focused {
-            self.palette.border.lerp_to_gamma(self.palette.accent, 0.35)
+            self.palette.faint
         } else {
             self.palette.border
         };
         Frame::new()
             .fill(self.palette.surface)
-            .stroke(Stroke::new(1., border))
-            .corner_radius(18)
+            .stroke(Stroke::new(1_f32, border))
+            .corner_radius(16)
             .inner_margin(egui::Margin {
-                left: 15,
+                left: 10,
                 right: 10,
-                top: 10,
-                bottom: 10,
+                top: 14,
+                bottom: 8,
             })
             .show(ui, |ui| {
                 let mut shortcut = None;
@@ -749,29 +761,40 @@ impl App {
                 } else {
                     "继续提问，或描述下一个任务…"
                 };
-                ui.horizontal_top(|ui| {
-                    let width = (ui.available_width() - SEND_SIDE - ui.spacing().item_spacing.x).max(24.);
-                    ui.allocate_ui_with_layout(vec2(width, 155.), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ScrollArea::vertical().id_salt("edit-scroll").show(ui, |ui| {
-                            ui.add_enabled(
-                                editable,
-                                TextEdit::multiline(&mut self.draft.text)
-                                    .id(input_id)
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(1)
-                                    .min_size(vec2(0., SEND_SIDE))
-                                    .vertical_align(egui::Align::Center)
-                                    .frame(false)
-                                    .hint_text(hint),
-                            );
-                        });
+                ScrollArea::vertical()
+                    .max_height(155.)
+                    .id_salt("edit-scroll")
+                    .show(ui, |ui| {
+                        ui.add_enabled(
+                            editable,
+                            TextEdit::multiline(&mut self.draft.text)
+                                .id(input_id)
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(1)
+                                .min_size(vec2(0., 32.))
+                                .margin(egui::Margin::symmetric(6, 3))
+                                .frame(false)
+                                .hint_text(RichText::new(hint).color(self.palette.faint)),
+                        );
                     });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().button_padding = vec2(5., 4.);
+                    let attach = Button::image(ripple::icon(ui, "attach", self.palette.muted, 17.))
+                        .min_size(vec2(28., 28.))
+                        .frame_when_inactive(false);
+                    if ui
+                        .add_enabled(self.can_attach(), attach)
+                        .on_hover_text("添加图片或文件")
+                        .clicked()
+                    {
+                        self.choose_files();
+                    }
                     let has_content = !self.draft.text.trim().is_empty()
                         || !self.draft.attachments.is_empty()
                         || !self.draft.replies.is_empty();
                     let can_send =
                         has_content && editable && !self.disconnected && !needs_trust && self.draft.check().is_ok();
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if busy && !has_content {
                             let enabled = editable && !self.disconnected && self.chat.state["stopping"] != true;
                             if composer_button(ui, enabled, true)
@@ -780,19 +803,14 @@ impl App {
                             {
                                 self.dispatch(Action::Session("interrupt", json!({})));
                             }
-                            return;
-                        }
-                        let label = if login {
-                            "登录后发送"
-                        } else if busy && cfg!(target_os = "macos") {
-                            "Enter 补充 · ⌘Enter 排队 · Shift+Enter 换行"
-                        } else if busy {
-                            "Enter 补充 · Ctrl+Enter 排队 · Shift+Enter 换行"
                         } else {
-                            "Enter 发送 · Shift+Enter 换行"
-                        };
-                        if composer_button(ui, can_send, false).on_hover_text(label).clicked() {
-                            shortcut = Some(Submit::Steer);
+                            let label = if login { "登录后发送" } else { keys };
+                            if composer_button(ui, can_send, false).on_hover_text(label).clicked() {
+                                shortcut = Some(Submit::Steer);
+                            }
+                        }
+                        if !login && !self.loading {
+                            self.model_chip(ui);
                         }
                         if can_send && let Some(mode) = shortcut {
                             if login {
@@ -804,9 +822,54 @@ impl App {
                     });
                 });
             });
+        ui.add(egui::Label::new(RichText::new(keys).size(11.5).color(self.palette.faint)).truncate());
         if !self.drawings.note.is_empty() && ui.small_button(format!("{}  ×", self.drawings.note)).clicked() {
             self.drawings.note.clear();
         }
+    }
+
+    fn model_chip(&mut self, ui: &mut Ui) {
+        let scope = if self.chat.state.is_null() {
+            &self.home
+        } else {
+            &self.chat.state
+        };
+        let name = text(&scope["model"]);
+        if name.is_empty() {
+            return;
+        }
+        let connection = text(&self.home["connection_names"][text(&scope["connection"])]);
+        let source = if connection.is_empty() {
+            text(&scope["service"])
+        } else {
+            connection
+        };
+        let mut label = egui::text::LayoutJob::default();
+        let mut append = |value: &str, size, color| {
+            RichText::new(value).size(size).color(color).append_to(
+                &mut label,
+                ui.style(),
+                egui::FontSelection::Default,
+                egui::Align::Center,
+            );
+        };
+        append(name, 12.5, self.palette.ink);
+        for detail in [source, text(&scope["reasoning_effort"])] {
+            if !detail.is_empty() {
+                append(&format!(" · {detail}"), 11.5, self.palette.muted);
+            }
+        }
+        let button = Button::new((label, ripple::icon(ui, "chevron", self.palette.faint, 14.)))
+            .frame_when_inactive(false)
+            .truncate();
+        egui::containers::menu::MenuButton::from_button(button)
+            .ui(ui, |ui| {
+                ui.set_min_width(180.);
+                ui.set_max_width(260.);
+                self.models_menu(ui);
+            })
+            .0
+            .on_hover_text("模型与思考");
     }
 
     fn models_menu(&mut self, ui: &mut Ui) {
@@ -870,18 +933,12 @@ impl App {
             .id_salt("new-chat")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_space(((h - 246.) * 0.43).max(8.));
-                centered(ui, 774., |ui| {
-                    ripple::waves(ui, &self.mark[self.dark as usize]);
-                    ui.add_space(13.);
+                ui.add_space(((h - 220.) * 0.45).max(8.));
+                centered(ui, COLUMN, |ui| {
                     ui.vertical_centered(|ui| {
-                        let greeting = RichText::new("今天想做些什么?").strong().size(28.);
-                        ui.add_visible(
-                            self.edit_group.is_none() && !self.show_archive,
-                            egui::Label::new(greeting),
-                        );
+                        self.logo(ui, 200_f32.min(ui.available_width() * 0.65));
                     });
-                    ui.add_space(24.);
+                    ui.add_space(22.);
                     self.composer(ui);
                 });
             });
@@ -896,12 +953,12 @@ impl App {
                     self.welcome(ui);
                     return;
                 }
-                ScrollArea::vertical()
+                let log = ScrollArea::vertical()
                     .id_salt(self.chat.state["id"].as_str())
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        centered(ui, 820., |ui| {
+                        centered(ui, COLUMN, |ui| {
                             ui.spacing_mut().item_spacing.y = 8.;
                             let session = text(&self.chat.state["id"]);
                             let mut ordinal = 0;
@@ -913,31 +970,6 @@ impl App {
                                         });
                                     }
                                     Message::Assistant(raw, parts) => {
-                                        let header_end = ui
-                                            .horizontal(|ui| {
-                                                ui.add(
-                                                    egui::Image::new((
-                                                        self.mark[self.dark as usize].id(),
-                                                        vec2(22., 18.),
-                                                    ))
-                                                    .uv(
-                                                        egui::Rect::from_min_max(
-                                                            egui::Pos2::ZERO,
-                                                            egui::pos2(0.298, 1.),
-                                                        ),
-                                                    ),
-                                                );
-                                                ui.strong("NOIC");
-                                                ui.style_mut().visuals.button_frame = false;
-                                                if !self.sending && tool(ui, "chat", "引用全文") {
-                                                    quote = Some(raw.clone());
-                                                }
-                                                if tool(ui, "copy", "复制回复") {
-                                                    ctx.copy_text(raw.clone());
-                                                }
-                                                ui.cursor().left()
-                                            })
-                                            .inner;
                                         let mut regions = Vec::new();
                                         let body = ui
                                             .scope(|ui| {
@@ -949,9 +981,11 @@ impl App {
                                                         Part::Markdown(body) => {
                                                             let rect = ui
                                                                 .scope(|ui| {
-                                                                    CommonMarkViewer::new()
-                                                                        .explicit_image_uri_scheme(true)
-                                                                        .show(ui, &mut self.markdown, body);
+                                                                    crate::cards::markdown(
+                                                                        ui,
+                                                                        &mut self.markdown,
+                                                                        body,
+                                                                    );
                                                                 })
                                                                 .response
                                                                 .rect;
@@ -978,7 +1012,16 @@ impl App {
                                             })
                                             .response
                                             .rect;
-                                        self.selection.observe(ui, i, body, &regions, header_end);
+                                        self.selection.observe(ui, i, body, &regions, body.left());
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 2.;
+                                            if tool(ui, "copy", "复制回复") {
+                                                ctx.copy_text(raw.clone());
+                                            }
+                                            if !self.sending && tool(ui, "chat", "引用全文") {
+                                                quote = Some(raw.clone());
+                                            }
+                                        });
                                         ordinal += 1;
                                     }
                                     Message::Tools(group) => {
@@ -996,6 +1039,20 @@ impl App {
                             }
                         });
                     });
+                if log.content_size.y - log.inner_rect.height() - log.state.offset.y > 48. {
+                    let pos = log.inner_rect.center_bottom() - vec2(0., 16.);
+                    let button = Button::new(RichText::new("回到最新 ↓").size(12.5).color(self.palette.soft))
+                        .fill(self.palette.surface)
+                        .stroke(Stroke::new(1_f32, self.palette.border));
+                    if ui
+                        .put(egui::Rect::from_center_size(pos, vec2(94., 30.)), button)
+                        .clicked()
+                    {
+                        // Reset momentum and resume following new output.
+                        egui::scroll_area::State::default().store(ctx, log.id);
+                        ctx.request_repaint();
+                    }
+                }
             });
         if !self.sending
             && let Some(text) = quote.or_else(|| self.selection.show(ctx))
@@ -1105,7 +1162,7 @@ fn turn_status(ui: &mut Ui, chat: &Conversation) {
     });
 }
 
-const SEND_SIDE: f32 = 34.;
+const SEND_SIDE: f32 = 30.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Submit {
@@ -1169,19 +1226,19 @@ fn composer_button(ui: &mut Ui, enabled: bool, stop: bool) -> egui::Response {
         })
         .inner;
     let (fill, ink) = if !response.enabled() {
-        (p.border, p.muted)
+        (p.surface.lerp_to_gamma(p.ink, 0.28), p.surface)
     } else if response.is_pointer_button_down_on() {
         (p.ink.lerp_to_gamma(p.surface, 0.25), p.base)
     } else if response.hovered() || response.has_focus() {
-        (p.ink.lerp_to_gamma(p.accent, 0.35), p.base)
+        (p.ink.lerp_to_gamma(p.surface, 0.15), p.base)
     } else {
         (p.ink, p.base)
     };
-    ui.painter().rect_filled(response.rect, 11, fill);
+    ui.painter().rect_filled(response.rect, 9, fill);
     let center = response.rect.center();
     if stop {
         ui.painter()
-            .rect_filled(egui::Rect::from_center_size(center, vec2(12., 12.)), 3, ink);
+            .rect_filled(egui::Rect::from_center_size(center, vec2(8., 8.)), 1, ink);
     } else {
         let icon = egui::Rect::from_center_size(center, vec2(19., 19.));
         ripple::icon(ui, "send", ink, 19.).paint_at(ui, icon);
@@ -1196,58 +1253,49 @@ fn user_bubble(
     preview: &mut Option<Preview>,
     pictures: impl FnOnce(&mut Ui, &mut Option<Preview>),
 ) -> egui::Response {
-    let width = ui.available_width() * 0.82;
     let palette = ripple::palette(ui);
-    // Right-align the frame, not its line layout: a horizontal row extends unbroken JSON past the column.
-    ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
-        ui.set_max_width(width);
-        Frame::new()
-            .fill(ui.visuals().widgets.inactive.weak_bg_fill)
-            .inner_margin(egui::Margin::symmetric(16, 11))
-            .corner_radius(egui::CornerRadius {
-                nw: 19,
-                ne: 19,
-                sw: 19,
-                se: 5,
-            })
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 7.;
-                pictures(ui, preview);
-                let (body, documents) = attachments::split_text(clean_prompt(&message.text));
-                for (name, text) in documents {
-                    if attachment_ui::document_button(ui, name, text) {
-                        *preview = Some(Preview::Text(name.into(), text.into()));
+    Frame::new()
+        .fill(palette.side)
+        .stroke(Stroke::new(1_f32, palette.border))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+        .corner_radius(12)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 7.;
+            pictures(ui, preview);
+            let (body, documents) = attachments::split_text(clean_prompt(&message.text));
+            for (name, text) in documents {
+                if attachment_ui::document_button(ui, name, text) {
+                    *preview = Some(Preview::Text(name.into(), text.into()));
+                }
+            }
+            if message.annotations.is_empty() {
+                if !body.is_empty() {
+                    ui.add(egui::Label::new(body).halign(egui::Align::Min).wrap());
+                }
+                return;
+            }
+            ui.vertical(|ui| {
+                for (i, part) in message.annotations.iter().enumerate() {
+                    Frame::new()
+                        .inner_margin(10)
+                        .fill(palette.surface)
+                        .corner_radius(8)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(RichText::new(format!("引用 {}", i + 1)).color(palette.accent).small());
+                            ui.add(egui::Label::new(RichText::new(&part.text).color(palette.muted)).wrap());
+                        });
+                    if let Some(comment) = &part.annotation {
+                        ui.add(egui::Label::new(comment).wrap());
                     }
                 }
-                if message.annotations.is_empty() {
-                    if !body.is_empty() {
-                        ui.add(egui::Label::new(body).halign(egui::Align::Min).wrap());
-                    }
-                    return;
+                if !body.is_empty() {
+                    ui.add(egui::Label::new(body).wrap());
                 }
-                ui.vertical(|ui| {
-                    for (i, part) in message.annotations.iter().enumerate() {
-                        Frame::new()
-                            .inner_margin(10)
-                            .fill(palette.surface)
-                            .corner_radius(8)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(RichText::new(format!("引用 {}", i + 1)).color(palette.accent).small());
-                                ui.add(egui::Label::new(RichText::new(&part.text).color(palette.muted)).wrap());
-                            });
-                        if let Some(comment) = &part.annotation {
-                            ui.add(egui::Label::new(comment).wrap());
-                        }
-                    }
-                    if !body.is_empty() {
-                        ui.add(egui::Label::new(body).wrap());
-                    }
-                });
-            })
-            .response
-    })
-    .inner
+            });
+        })
+        .response
 }
 
 fn session_title(row: &Value) -> String {
@@ -1428,9 +1476,9 @@ mod tests {
                             );
                             for body in ["OK".into(), "长中文消息".repeat(64), "x".repeat(1200), annotated] {
                                 let row = user_bubble(ui, &body.as_str().into(), &mut None, |_, _| {}).rect;
-                                assert!(row.width() <= width * 0.82 + 1., "{row:?} exceeds {width}");
+                                assert!((row.left() - left).abs() < 1., "prompt and reply must align: {row:?}");
                                 assert!((row.right() - right).abs() < 1.);
-                                assert!(body != "OK" || (row.height() < 65. && row.width() < 100.));
+                                assert!(body != "OK" || row.height() < 65.);
                                 let next = ui.label("next reply").rect;
                                 assert!((next.left() - left).abs() < 1.);
                                 assert!((0.0..=18.0).contains(&(next.top() - row.bottom())));

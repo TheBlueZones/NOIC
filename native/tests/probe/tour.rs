@@ -516,7 +516,7 @@ impl App {
             }
             VerifyChat => {
                 assert_eq!(self.chat.messages.len(), 30);
-                for (i, pair) in self.chat.messages.chunks_exact(2).enumerate() {
+                for (i, pair) in self.chat.messages.as_chunks::<2>().0.iter().enumerate() {
                     let [Message::User(user), Message::Assistant(reply, _)] = pair else {
                         panic!("unexpected message order in round {}", i + 1);
                     };

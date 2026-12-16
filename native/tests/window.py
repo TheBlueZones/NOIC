@@ -69,7 +69,7 @@ def main():
                 home.mkdir()
                 config = {"api_base": server.url, "web_theme": profile, "session_titles": "off", "next_question": False}
                 (home / "config.json").write_text(json.dumps(config))
-                keep = {"PATH", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HOME"}
+                keep = {"PATH", "LANG", "TMPDIR", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "HOME"}
                 env = {k: v for k, v in os.environ.items() if k in keep}
                 env.update(NOIC_HOME=str(home), NOIC_WEB_IDLE_S="25", NOIC_WINDOW_FAKE=server.url,
                            NOIC_WINDOW_TEST=str(home), NO_PROXY="*")

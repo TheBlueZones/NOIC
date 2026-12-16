@@ -67,7 +67,7 @@ impl Picker {
                 ui.add(
                     ripple::caption(ui, "chat", "引用")
                         .fill(p.surface)
-                        .stroke(egui::Stroke::new(1., p.border))
+                        .stroke(egui::Stroke::new(1_f32, p.border))
                         .min_size(BUTTON),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)

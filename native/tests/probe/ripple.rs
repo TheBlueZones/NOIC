@@ -162,8 +162,9 @@ impl App {
         };
         self.draft.text.clear();
         let compact = frame(self, vec![]);
-        assert!(compact.height() <= 60., "{compact:?}");
-        let pos = compact.right_center() - vec2(27., 0.);
+        assert!((95.0..=126.0).contains(&compact.height()), "{compact:?}");
+        // Target the send button above the shortcut line in the two-row composer.
+        let pos = compact.right_bottom() - vec2(26., 45.);
         let click = |app: &mut Self| {
             for pressed in [true, false] {
                 frame(
@@ -190,7 +191,7 @@ impl App {
         self.error.clear();
         self.draft.text = "a long prompt\n".repeat(30);
         let tall = frame(self, vec![]);
-        assert!(tall.height() > compact.height() && tall.height() <= 180., "{tall:?}");
+        assert!(tall.height() > compact.height() && tall.height() <= 250., "{tall:?}");
         ctx.memory_mut(|m| m.request_focus(input));
         frame(
             self,

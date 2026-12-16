@@ -20,7 +20,7 @@ def tour(theme, exe, build):
             config = {"api_base": server.url, "web_theme": theme, "session_titles": "off", "next_question": False,
                       "native_diagram_guide": False}
             (home / "config.json").write_text(json.dumps(config))
-            keep = {"HOME", "PATH", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+            keep = {"HOME", "PATH", "LANG", "TMPDIR", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
                     "NOIC_TOUR_QUICK"}
             env = {k: v for k, v in os.environ.items() if k in keep}
             env.update(NOIC_HOME=str(home), NOIC_UI_TOUR="1", NOIC_WEB_IDLE_S="25", NO_PROXY="*",

@@ -109,7 +109,8 @@ impl Canvas {
                 let color = ripple::rgb(u32::from_str_radix(&hex[1..], 16).unwrap());
                 ui.painter().circle_filled(rect.center(), 10., color);
                 if style.color == Some(i) || r.hovered() {
-                    ui.painter().circle_stroke(rect.center(), 12., Stroke::new(1., color));
+                    ui.painter()
+                        .circle_stroke(rect.center(), 12., Stroke::new(1_f32, color));
                 }
                 if r.clicked() {
                     style.color = Some(i);
@@ -261,7 +262,7 @@ impl Canvas {
             }
             if r.hovered() || self.selected.as_ref() == Some(&node.id) {
                 let selected = highlight.expand(4.);
-                painter.rect_stroke(selected, 4, Stroke::new(1., p.accent), egui::StrokeKind::Outside);
+                painter.rect_stroke(selected, 4, Stroke::new(1_f32, p.accent), egui::StrokeKind::Outside);
                 for point in [selected.min, selected.max, selected.left_bottom(), selected.right_top()] {
                     painter.circle_filled(point, 2.8, p.accent);
                 }

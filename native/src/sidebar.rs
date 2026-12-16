@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type Groups = BTreeMap<String, Vec<String>>;
 
@@ -92,19 +92,45 @@ pub(super) struct ProjectDialog {
     error: String,
 }
 
+enum Entry<'a> {
+    Project(&'a str, usize),
+    Session(&'a Value),
+}
+
+fn relative_time(seconds: f64) -> String {
+    if seconds < 90. {
+        "刚刚".into()
+    } else if seconds < 3600. {
+        format!("{}m", (seconds / 60.).round())
+    } else if seconds < 86400. {
+        format!("{}h", (seconds / 3600.).round())
+    } else {
+        format!("{}d", (seconds / 86400.).round())
+    }
+}
+
+// Keep the status in its own gutter so starting a task never moves the title.
+fn busy_dot(ui: &Ui, center: egui::Pos2) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, ripple::rgb(0xff4d8d));
+    for i in 0..16 {
+        let dir = egui::Vec2::angled(std::f32::consts::TAU * i as f32 / 16.);
+        let t = (dir.x + dir.y) * std::f32::consts::FRAC_1_SQRT_2;
+        let edge = if t < 0. { 0xff8a2a } else { 0x7a4dff };
+        let color = ripple::rgb(0xff4d8d).lerp_to_gamma(ripple::rgb(edge), t.abs());
+        mesh.colored_vertex(center + dir * 4., color);
+        mesh.add_triangle(0, i + 1, (i + 1) % 16 + 1);
+    }
+    ui.painter().add(mesh);
+}
+
 // Keep all hit targets stable even when the title can borrow the hidden menu's space.
-fn tree_row(
-    ui: &mut Ui,
-    title: &str,
-    selected: bool,
-    count: Option<usize>,
-    menu: Option<impl FnOnce(&mut Ui)>,
-) -> (bool, bool) {
+fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnOnce(&mut Ui)>) -> (bool, bool) {
     use egui::{Align2, FontId, Rect, Sense};
     let p = ripple::palette(ui);
     let id = ui.id();
-    let project = count.is_some();
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), if project { 32. } else { 30. }));
+    let project = matches!(entry, Entry::Project(..));
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 30.));
     let mut body = rect;
     let mut expanded = true;
     let mut secondary = false;
@@ -112,7 +138,7 @@ fn tree_row(
     if project {
         let key = id.with("collapse");
         expanded = ui.data(|d| d.get_temp(key)).unwrap_or(true);
-        let (left, rest) = body.split_left_right_at_x(body.left() + 24.);
+        let (left, rest) = body.split_left_right_at_x(body.left() + 26.);
         body = rest;
         let toggle = ui
             .interact(left, key, Sense::click())
@@ -140,7 +166,7 @@ fn tree_row(
     if selected && !project {
         ui.painter().rect_filled(rect, 8, p.tint);
     } else if hovered || row.has_focus() || show_menu {
-        ui.painter().rect_filled(rect, 8, p.surface);
+        ui.painter().rect_filled(rect, 8, p.hover);
     }
     if let Some(toggle) = arrow {
         let glyph = if expanded { "down" } else { "right" };
@@ -149,24 +175,48 @@ fn tree_row(
         } else {
             p.muted
         };
-        ripple::icon(ui, glyph, color, 16.)
-            .paint_at(ui, Rect::from_center_size(toggle.rect.center(), vec2(16., 16.)));
+        let left = toggle.rect.left_center();
+        ripple::icon(ui, glyph, color, 11.)
+            .paint_at(ui, Rect::from_center_size(left + vec2(5., 0.), vec2(11., 11.)));
+        ripple::icon(ui, "folder", if selected { p.soft } else { color }, 15.)
+            .paint_at(ui, Rect::from_center_size(left + vec2(18., 0.), vec2(15., 15.)));
     }
+    let (title, meta) = match entry {
+        Entry::Project(name, count) => (name, Some(count.to_string())),
+        Entry::Session(session) => {
+            let title = text(&session["title"]);
+            let center = rect.left_center() + vec2(13., 0.);
+            if session["busy"] == true {
+                busy_dot(ui, center);
+            } else if session["pinned"] == true {
+                ui.painter()
+                    .text(center, Align2::CENTER_CENTER, "★", FontId::proportional(12.), p.muted);
+            }
+            let age = session["updated"].as_f64().filter(|t| *t > 0.).map(|updated| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs_f64();
+                relative_time(now - updated)
+            });
+            (if title.is_empty() { "新会话" } else { title }, age)
+        }
+    };
     let mut end = rect.right() - 8.;
     if show_menu {
         end = body.right() - 3.;
-    } else if let Some(n) = count {
+    } else if let Some(meta) = meta {
         let number = ui.painter().text(
-            rect.right_center() - vec2(9., 0.),
+            rect.right_center() - vec2(8., 0.),
             Align2::RIGHT_CENTER,
-            n,
-            FontId::proportional(12.),
-            p.muted,
+            meta,
+            FontId::proportional(11.5),
+            p.faint,
         );
         end = number.left() - 8.;
     }
-    let left = rect.left_center() + vec2(if project { 25. } else { 36. }, 0.);
-    let label = egui::WidgetText::from(RichText::new(title).size(14.)).into_galley(
+    let left = rect.left_center() + vec2(29., 0.);
+    let label = egui::WidgetText::from(RichText::new(title).size(13.5)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
         (end - left.x).max(1.),
@@ -176,7 +226,13 @@ fn tree_row(
     ui.painter().galley(
         left - vec2(0., label.size().y / 2.),
         label,
-        if selected { p.accent } else { p.ink },
+        if selected || hovered {
+            p.ink
+        } else if project {
+            p.muted
+        } else {
+            p.soft
+        },
     );
     row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     if let (Some(more), Some(menu)) = (more, menu) {
@@ -203,6 +259,13 @@ fn tree_row(
     (clicked, expanded)
 }
 
+fn session_link(ui: &mut Ui, row: &Value, state: &Value) -> bool {
+    ui.push_id(text(&row["id"]), |ui| {
+        tree_row(ui, Entry::Session(row), row["id"] == state["id"], None::<fn(&mut Ui)>).0
+    })
+    .inner
+}
+
 impl App {
     pub(super) fn poll_sessions(&mut self, ctx: &Context) {
         let now = Instant::now();
@@ -225,25 +288,36 @@ impl App {
         let mut development = None;
         let mut move_to = None;
         egui::SidePanel::left("projects")
-            .default_width(252.)
+            .default_width(264.)
             .width_range(220.0..=385.)
-            .frame(Frame::new().fill(self.palette.side).inner_margin(13))
+            .frame(Frame::new().fill(self.palette.side).inner_margin(12))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.;
+                ui.spacing_mut().item_spacing.y = 3.;
+                ui.add_space(4.);
                 ui.horizontal(|ui| {
                     ui.add_space(8.);
-                    self.logo(ui, 82.);
+                    self.logo(ui, 92.);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tool(ui, "side", "收起侧栏  ⌘B") {
+                        let hint = if cfg!(target_os = "macos") {
+                            "收起侧栏  ⌘B"
+                        } else {
+                            "收起侧栏  Ctrl+B"
+                        };
+                        if tool(ui, "side", hint) {
                             self.sidebar = false;
                         }
                     });
                 });
-                ui.add_space(18.);
-                if ripple::nav(ui, "new", "新建对话", "⌘ N", false) {
+                ui.add_space(14.);
+                let (new, search) = if cfg!(target_os = "macos") {
+                    ("⌘N", "⌘K")
+                } else {
+                    ("Ctrl+N", "Ctrl+K")
+                };
+                if ripple::nav(ui, "new", "新建对话", new, false) {
                     new_group = Some(self.group.clone());
                 }
-                let toggle_search = ripple::nav(ui, "search", "搜索对话", "⌘ K", self.search_open);
+                let toggle_search = ripple::nav(ui, "search", "搜索对话", search, self.search_open);
                 if toggle_search {
                     self.search_open = !self.search_open;
                     self.results = Value::Null;
@@ -282,10 +356,10 @@ impl App {
                         self.drawings.note = "选择一个已有会话即可打开项目工作台".into();
                     }
                 }
-                ui.add_space(13.);
+                ui.add_space(16.);
                 ui.horizontal(|ui| {
-                    ui.add_space(5.);
-                    ui.weak("项目");
+                    ui.add_space(8.);
+                    ui.label(RichText::new("项目").size(12.).color(self.palette.faint));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tool(ui, "plus", "新建项目分类") {
                             self.edit_group = Some(ProjectDialog::default());
@@ -297,12 +371,14 @@ impl App {
                 }
                 ScrollArea::vertical()
                     .id_salt("session-list")
+                    .max_height((ui.available_height() - 48.).max(1.))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.;
                         if !self.results.is_null() {
                             ui.weak("搜索结果");
                             for row in rows(&self.results["hits"]) {
-                                if session_row(ui, row, &self.chat.state) {
+                                if session_link(ui, row, &self.chat.state) {
                                     open = Some(text(&row["id"]).to_string());
                                 }
                             }
@@ -329,7 +405,7 @@ impl App {
                                 for row in rows(&self.tasks["items"]) {
                                     if row["archived"] != true
                                         && sessions.contains(&row["id"])
-                                        && session_row(ui, row, &self.chat.state)
+                                        && session_link(ui, row, &self.chat.state)
                                     {
                                         open = Some(text(&row["id"]).to_owned());
                                     }
@@ -374,7 +450,7 @@ impl App {
                                     }
                                 });
                                 let (clicked, expanded) =
-                                    tree_row(ui, label, self.group == name, Some(tasks.len()), menu);
+                                    tree_row(ui, Entry::Project(label, tasks.len()), self.group == name, menu);
                                 if clicked {
                                     new_group = Some(name.to_owned());
                                 }
@@ -397,23 +473,21 @@ impl App {
                                             }
                                         };
                                         let selected = self.chat.state["id"] == id;
-                                        if tree_row(ui, &session_title(row), selected, None, Some(menu)).0 {
+                                        if tree_row(ui, Entry::Session(row), selected, Some(menu)).0 {
                                             open = Some(id.to_owned());
                                         }
                                     });
                                 }
-                                ui.add_space(4.);
+                                ui.add_space(6.);
                             });
                         }
-                        if ui
-                            .add(caption(ui, "inbox", "已归档").frame_when_inactive(false))
-                            .clicked()
-                        {
-                            self.show_archive = true;
-                            self.archive = Value::Null;
-                            self.dispatch(Action::Archived);
-                        }
                     });
+                ui.add_space(6.);
+                if ripple::nav(ui, "inbox", "已归档", "", self.show_archive) {
+                    self.show_archive = true;
+                    self.archive = Value::Null;
+                    self.dispatch(Action::Archived);
+                }
             });
         if let Some(id) = open {
             self.navigate(Action::Open(id));
@@ -466,7 +540,7 @@ impl App {
             };
             let field = Frame::new()
                 .fill(self.palette.base)
-                .stroke(Stroke::new(1., border))
+                .stroke(Stroke::new(1_f32, border))
                 .corner_radius(10)
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
@@ -530,5 +604,54 @@ impl App {
             }
         }
         self.edit_group = Some(form);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_age_matches_the_web_minute_and_hour_cutoffs() {
+        for (seconds, expected) in [(-2., "刚刚"), (89., "刚刚"), (90., "2m"), (3600., "1h"), (86400., "1d")] {
+            assert_eq!(relative_time(seconds), expected);
+        }
+    }
+
+    #[test]
+    fn status_and_time_leave_room_for_long_session_titles() {
+        let ctx = Context::default();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+        let viewport = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(212., 120.))),
+            ..Default::default()
+        };
+        let output = ctx.run(viewport, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for busy in [false, true] {
+                    let row = json!({
+                        "id": busy.to_string(), "title": "long ".repeat(50), "busy": busy, "updated": now - 7200.
+                    });
+                    session_link(ui, &row, &Value::Null);
+                }
+            });
+        });
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        let titles: Vec<_> = labels.iter().filter(|t| t.galley.text().starts_with("long")).collect();
+        assert_eq!(titles.len(), 2);
+        assert_eq!(titles[0].pos.x, titles[1].pos.x);
+        let times: Vec<_> = labels.iter().filter(|t| t.galley.text() == "2h").collect();
+        assert_eq!(times.len(), 2);
+        for (title, time) in titles.iter().zip(times) {
+            assert!(title.galley.elided);
+            assert!(title.pos.x + title.galley.size().x < time.pos.x);
+        }
     }
 }
