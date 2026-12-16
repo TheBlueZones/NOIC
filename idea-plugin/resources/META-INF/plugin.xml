@@ -5,7 +5,7 @@
     <vendor>NOIC</vendor>
     <idea-version since-build="262"/>
     <depends>com.intellij.modules.platform</depends>
-    <description>按当前工作树关联 Brook 需求、NOIC 会话、飞书方案与 Obsidian 开发记录。</description>
+    <description>按当前工作树关联需求工作区、NOIC 会话、在线方案文档与本地笔记链接。</description>
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="NOIC" anchor="right" factoryClass="app.noic.idea.NoicWindow"/>
     </extensions>

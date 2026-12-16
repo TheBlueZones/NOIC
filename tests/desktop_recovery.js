@@ -13,4 +13,22 @@ try {
   assert.deepEqual(recovery.read(file), {});
   assert.throws(() => recovery.save(file, { credentials: "forbidden" }));
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // Corrupt, disallowed-key, and oversized recovery files are quarantined instead of looping on startup.
+  fs.writeFileSync(file, "{broken json");
+  assert.deepEqual(recovery.read(file), {});
+  assert.equal(fs.existsSync(file), false);
+  assert.ok(fs.readdirSync(root).some((name) => name.startsWith("recovery.json.rejected-")));
+
+  fs.writeFileSync(file, JSON.stringify({ "freehand.drafts": { a: "old" }, "noic.drafts": { b: "keep" } }));
+  assert.deepEqual(recovery.read(file), { "noic.drafts": { b: "keep" } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { "noic.drafts": { b: "keep" } });
+
+  fs.writeFileSync(file, JSON.stringify({ "freehand.drafts": { a: "old" } }));
+  assert.deepEqual(recovery.read(file), {});
+  assert.equal(fs.existsSync(file), false);
+
+  const fd = fs.openSync(file, "w", 0o600);
+  try { fs.ftruncateSync(fd, 96_000_001); } finally { fs.closeSync(fd); }
+  assert.deepEqual(recovery.read(file), {});
+  assert.equal(fs.existsSync(file), false);
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

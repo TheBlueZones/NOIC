@@ -5,7 +5,6 @@ const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const yaml = require("js-yaml");
 const semver = require("semver");
-const REPO = "microsoft/FreeHand";
 
 function settings(version, channel, macSigned) {
   if (semver.valid(version) !== version || !["preview", "stable"].includes(channel)
@@ -22,10 +21,10 @@ async function hashFile(file, algorithm, encoding) {
 }
 
 function assets(version) {
-  const mac = [`Freehand-${version}-mac.zip`, `Freehand-${version}-arm64-mac.zip`,
-    `Freehand-${version}.dmg`, `Freehand-${version}-arm64.dmg`];
-  const linux = [`Freehand-${version}.AppImage`, `freehand-desktop_${version}_amd64.deb`,
-    `freehand-desktop-${version}.x86_64.rpm`];
+  const mac = [`NOIC-Desktop-${version}-mac.zip`, `NOIC-Desktop-${version}-arm64-mac.zip`,
+    `NOIC-Desktop-${version}.dmg`, `NOIC-Desktop-${version}-arm64.dmg`];
+  const linux = [`NOIC-Desktop-${version}.AppImage`, `noic-desktop_${version}_amd64.deb`,
+    `noic-desktop-${version}.x86_64.rpm`];
   return { mac, linux };
 }
 
@@ -34,9 +33,9 @@ async function merge(input, output, { version, channel, macSigned }) {
   if (fs.existsSync(output)) throw new Error("Output directory must not already exist");
   const { mac, linux } = assets(version);
   const sources = [
-    ["Freehand-macos-15-intel", "latest-mac.yml", [mac[0], mac[2]]],
-    ["Freehand-macos-15", "latest-mac.yml", [mac[1], mac[3]]],
-    ["Freehand-ubuntu-24.04", "latest-linux.yml", linux],
+    ["NOIC-Desktop-macos-15-intel", "latest-mac.yml", [mac[0], mac[2]]],
+    ["NOIC-Desktop-macos-15", "latest-mac.yml", [mac[1], mac[3]]],
+    ["NOIC-Desktop-ubuntu-24.04", "latest-linux.yml", linux],
   ];
   const entries = new Map(), copies = new Map(), metadata = new Map();
   for (const [directory, manifest, expected] of sources) {
@@ -86,23 +85,27 @@ async function merge(input, output, { version, channel, macSigned }) {
   fs.writeFileSync(path.join(output, "SHA256SUMS-desktop.txt"), checksums.join("\n") + "\n");
 }
 
-function publish(directory, { version, channel, macSigned, commit }, run = execFileSync) {
+function publish(directory, { version, channel, macSigned, commit, repo = process.env.GITHUB_REPOSITORY },
+  run = execFileSync) {
   settings(version, channel, macSigned);
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo || "") || repo.toLowerCase() === "microsoft/freehand") {
+    throw new Error("A target NOIC repository (owner/name, never microsoft/FreeHand) is required");
+  }
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("A full release commit is required");
   const gh = (args) => run("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const tag = `v${version}`;
-  const releases = JSON.parse(gh(["api", "--paginate", "--slurp", `repos/${REPO}/releases?per_page=100`])).flat();
+  const releases = JSON.parse(gh(["api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`])).flat();
   // Refuse even a partially uploaded draft. A maintainer can remove that draft explicitly before retrying.
   if (releases.some((release) => release.tag_name === tag)) {
     throw new Error("Release already exists; nothing overwritten");
   }
-  const refs = JSON.parse(gh(["api", `repos/${REPO}/git/matching-refs/tags/${tag}`]));
+  const refs = JSON.parse(gh(["api", `repos/${repo}/git/matching-refs/tags/${tag}`]));
   const ref = refs.find((value) => value.ref === `refs/tags/${tag}`);
   if (ref) {
     let object = ref.object;
     for (let depth = 0; object.type === "tag" && depth < 5; depth++) {
       if (!/^[a-f0-9]{40}$/.test(object.sha)) throw new Error("Invalid tag object");
-      object = JSON.parse(gh(["api", `repos/${REPO}/git/tags/${object.sha}`])).object;
+      object = JSON.parse(gh(["api", `repos/${repo}/git/tags/${object.sha}`])).object;
     }
     if (object.type !== "commit" || object.sha !== commit) throw new Error("Existing tag points to another commit");
   }
@@ -124,16 +127,16 @@ function publish(directory, { version, channel, macSigned, commit }, run = execF
   if (!macSigned) {
     notes.push("macOS previews are ad-hoc signed, not notarized. Install manually; no in-place Mac updates.");
   }
-  notes.push("Users of 0.1.0/0.1.1 must install a release containing the new updater manually once.");
-  gh(["release", "create", tag, ...files, "--repo", REPO, "--draft", "--target", commit,
-    "--title", `Freehand ${version}`, "--notes",
+  gh(["release", "create", tag, ...files, "--repo", repo, "--draft", "--target", commit,
+    "--title", `NOIC Desktop ${version}`, "--notes",
     notes.join("\n\n"),
     ...(channel === "preview" ? ["--prerelease"] : [])]);
 }
 
 if (require.main === module) {
   const [command, input, output, channel, signed, commit] = process.argv.slice(2);
-  const options = { version: require("../package.json").version, channel, macSigned: signed === "true", commit };
+  const options = { version: require("../package.json").version, channel, macSigned: signed === "true", commit,
+    repo: process.env.GITHUB_REPOSITORY };
   Promise.resolve().then(() => {
     if (!["true", "false"].includes(signed)) throw new Error("Specify whether macOS builds are signed");
     if (command === "merge") return merge(input, output, options);

@@ -13,6 +13,7 @@ import platform
 import re
 import select
 import shutil
+import signal
 import statistics
 import struct
 import subprocess
@@ -28,6 +29,7 @@ CORE = RESOURCES / 'core' / 'noic'
 ELECTRON = ROOT / 'desktop/node_modules/electron/dist'
 CLIENTS = ['cli', 'electron', 'rust', 'print']
 PROMPT, REPLY = 'NOIC check', 'NOICBENCHOK'
+NATIVE_RESTATE = '请先用一两句话简要复述我的需求，再开始执行，包括调用工具。'
 SETTLE = 2.0
 TIMEOUT = 35
 
@@ -166,11 +168,17 @@ def client(command, cwd, env, terminal):
             yield proc, read, write, start
         finally:
             if proc.poll() is None:
-                proc.terminate()
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except (AttributeError, ProcessLookupError, PermissionError):
+                    proc.terminate()
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except (AttributeError, ProcessLookupError, PermissionError):
+                        proc.kill()
                     proc.wait()
             if not terminal:
                 proc.stdout.close()
@@ -204,13 +212,15 @@ def run_client(name, command, env, root, seconds):
         return dict(metrics, ready_ms=(ready - start) * 1000, reply_ms=(response - sent) * 1000)
 
 
-def validate_request(requests):
+def validate_request(requests, client_name=None):
     if len(requests) == 1:
         messages = requests[0]['input']
         if len(messages) == 1 and messages[0]['role'] == 'user':
             text = messages[0]['content'][0]['text'].rstrip()
             if text.startswith('<context>'):
                 text = text.partition('</context>\n\n')[2]
+            if client_name == 'rust' and text.endswith('\n\n' + NATIVE_RESTATE):
+                text = text[:-len('\n\n' + NATIVE_RESTATE)]
             if text == PROMPT:
                 return
     raise RuntimeError('Expected one matching offline request')
@@ -225,7 +235,7 @@ def run(name, command, seconds):
         try:
             env = environment(root, server.url, CORE)
             values = run_client(name, command, env, root, seconds)
-            validate_request(server.requests)
+            validate_request(server.requests, name)
             return {k: round(v, 2) for k, v in values.items()}
         finally:
             server.close()

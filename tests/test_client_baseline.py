@@ -64,9 +64,14 @@ def test_offline_request_ignores_only_the_first_environment_block():
 
     message = request('<context>synthetic</context>\n\nNOIC check\n')
     baseline.validate_request([message])
-    for bad in ([], [message, message], [request('other text NOIC check')], [request('NOIC check extra')]):
+    rust_message = request('<context>synthetic</context>\n\nNOIC check\n\n' + baseline.NATIVE_RESTATE + '\n')
+    baseline.validate_request([rust_message], 'rust')
+    with pytest.raises(RuntimeError):
+        baseline.validate_request([rust_message], 'cli')
+    for bad in ([], [message, message], [request('other text NOIC check')], [request('NOIC check extra')],
+                [request('NOIC check extra\n\n' + baseline.NATIVE_RESTATE)]):
         with pytest.raises(RuntimeError):
-            baseline.validate_request(bad)
+            baseline.validate_request(bad, 'rust')
 
 
 def test_profile_shutdown_retries_only_a_finishing_turn(tmp_path, monkeypatch):

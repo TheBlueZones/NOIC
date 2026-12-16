@@ -76,20 +76,26 @@ async function check() {
   assert.equal(await upstream.text(), "data: hi\n");
 
   const main = fs.readFileSync(path.join(__dirname, "..", "desktop", "main.js"), "utf8");
-  const accessible = new Set(["/repo/.venv/bin/noic", "/resources/noic/noic", "/installed/noic"]);
+  const accessible = new Set(["/repo/.venv/bin/noic", "/resources/noic/noic", "/installed/noic", "/chosen/noic"]);
+  let savedState = {};
   const context = vm.createContext({ __dirname: "/repo/desktop", path, os, app: { isPackaged: false },
     process: { env: { PATH: "/installed" }, platform: "darwin", resourcesPath: "/resources" },
     fs: { constants: { X_OK: 1 }, accessSync(file) { if (!accessible.has(file)) throw new Error("missing"); } },
-    readState: () => ({}),
+    readState: () => savedState,
   });
   vm.runInContext(main.slice(main.indexOf("function findNoic()"), main.indexOf("const statePath =")), context);
   const cli = () => vm.runInContext("findNoic()", context);
   assert.equal(cli(), "/repo/.venv/bin/noic");
+  savedState = { cli: "/chosen/noic" };
+  assert.equal(cli(), "/chosen/noic");
+  context.app.isPackaged = true;
+  assert.equal(cli(), "/chosen/noic");
   context.process.env.NOIC_BIN = "/explicit/noic";
   assert.equal(cli(), "/explicit/noic");
   delete context.process.env.NOIC_BIN;
-  context.app.isPackaged = true;
+  savedState = { cli: "/moved/noic" };
   assert.equal(cli(), "/resources/noic/noic");
+  savedState = {};
   context.app.isPackaged = false;
   accessible.delete("/repo/.venv/bin/noic");
   accessible.delete("/resources/noic/noic");

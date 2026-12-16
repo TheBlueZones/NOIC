@@ -28,6 +28,9 @@ let allowedOrigin = null;                             // updated whenever keepSe
 // looked at too. NOIC_BIN names the command outright.
 function findNoic() {
   if (process.env.NOIC_BIN) return process.env.NOIC_BIN;
+  // An explicitly chosen recovery executable overrides the default checkout or bundled CLI.
+  const chosen = readState().cli;
+  if (chosen) { try { fs.accessSync(chosen, fs.constants.X_OK); return chosen; } catch { /* moved */ } }
   if (!app.isPackaged) {
     const local = path.join(__dirname, "..", ".venv", process.platform === "win32" ? "Scripts" : "bin",
       process.platform === "win32" ? "noic.exe" : "noic");
@@ -35,8 +38,6 @@ function findNoic() {
   }
   const bundled = path.join(process.resourcesPath || __dirname, "noic", "noic");
   try { fs.accessSync(bundled, fs.constants.X_OK); return bundled; } catch { /* development checkout */ }
-  const chosen = readState().cli;
-  if (chosen) { try { fs.accessSync(chosen, fs.constants.X_OK); return chosen; } catch { /* moved */ } }
   const dirs = [...(process.env.PATH || "").split(path.delimiter), path.join(os.homedir(), ".local", "bin"),
                 "/opt/homebrew/bin", "/usr/local/bin"];
   for (const dir of dirs) {
@@ -348,27 +349,59 @@ async function callService(route, body, url = address) {
   const result = await fetch(base.origin + route, { method: body === undefined ? "GET" : "POST",
     headers: { Authorization: `Bearer ${base.searchParams.get("token")}`, "Content-Type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(10000) });
-  const data = await result.json();
-  if (!result.ok) throw new Error(data.error || "The local service refused this operation.");
+  const data = await result.json().catch(() => ({}));
+  if (!result.ok) {
+    const error = new Error(data.error || "The local service refused this operation.");
+    error.status = result.status;
+    throw error;
+  }
   return data;
 }
 async function replayRecovery() {
   const changes = recovery.read(recoveryPath());
-  if (Object.keys(changes).length) {
+  if (!Object.keys(changes).length) return;
+  try {
     await callService("/api/workbench/state", { changes });
     recovery.ack(recoveryPath(), changes);
+  } catch (error) {
+    // A 4xx response means the service rejected this payload; quarantine it so startup still opens.
+    if (error?.status >= 400 && error.status < 500) {
+      recovery.quarantine?.(recoveryPath());
+      return;
+    }
+    throw error;
   }
 }
 async function restartService(stop = true, bin = serviceBin) {
   if (restarting) return restarting;
   restarting = (async () => {
-    const hash = win ? new URL(win.webContents.getURL()).hash : readState().session || "";
-    if (win) await win.webContents.executeJavaScript(
-      "keepDraft(); saveDrafts(); document.body.inert = true; notice('Reconnecting to the local service…'); " +
-      "window.freehandStorage?.flush()");
+    let hash = readState().session || "";
+    if (win && !win.isDestroyed()) {
+      try {
+        const current = win.webContents.getURL();
+        if (current) hash = new URL(current).hash || hash;
+      } catch {
+        // Keep the remembered session hash when the page has not loaded a valid URL.
+      }
+      try {
+        await win.webContents.executeJavaScript(
+          "if (typeof keepDraft === 'function') keepDraft(); " +
+          "if (typeof saveDrafts === 'function') saveDrafts(); " +
+          "if (document.body) document.body.inert = true; " +
+          "if (typeof notice === 'function') notice('Reconnecting to the local service…'); " +
+          "window.freehandStorage?.flush()");
+      } catch {
+        // An unloaded or failed page cannot flush drafts; continue recovering the service.
+      }
+    }
     if (stop && address) {
-      await callService("/api/shutdown", {});
-      await new Promise((resolve) => setTimeout(resolve, 750));
+      try {
+        await callService("/api/shutdown", {});
+        await new Promise((resolve) => setTimeout(resolve, 750));
+      } catch (error) {
+        // A live service refusing shutdown (e.g. 409 busy) aborts; an unreachable one is already gone.
+        if (error?.status) throw error;
+      }
     }
     const server = await startServer(bin);
     serviceStale = server.stale;
@@ -379,11 +412,13 @@ async function restartService(stop = true, bin = serviceBin) {
     address = server.url;
     allowedOrigin = new URL(address).origin;
     await replayRecovery();
-    if (win) await win.loadURL(address + hash);
+    if (win && !win.isDestroyed()) await win.loadURL(address + hash);
   })();
   try { await restarting; } finally {
     restarting = null;
-    if (win) win.webContents.executeJavaScript("document.body.inert = false").catch(() => {});
+    if (win && !win.isDestroyed()) {
+      win.webContents.executeJavaScript("if (document.body) document.body.inert = false").catch(() => {});
+    }
   }
 }
 async function launchWithRecovery() {

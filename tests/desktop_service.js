@@ -15,8 +15,9 @@ function deferred() {
 }
 
 function harness(first) {
-  const h = { outputs: [first], starts: [], loads: [], notices: [], events: [], pings: 0,
-    health: { busy: true }, recovery: {}, saved: {}, flush: async () => true };
+  const h = { outputs: [first], starts: [], loads: [], notices: [], events: [], pings: 0, quarantined: 0,
+    health: { busy: true }, recovery: {}, saved: {}, flush: async () => true,
+    shutdownResult: null, stateStatus: 200 };
   const renderer = vm.createContext({
     document: { body: { inert: false }, documentElement: { lang: "en" } }, notice: (text) => h.notices.push(text),
     keepDraft() { h.events.push("keep"); },
@@ -60,10 +61,19 @@ function harness(first) {
         if (h.health instanceof Error) throw h.health;
         return { ok: !h.unavailable, json: async () => h.health };
       }
+      if (route === "/api/shutdown") {
+        h.events.push("shutdown");
+        if (h.shutdownResult instanceof Error) throw h.shutdownResult;
+        if (h.shutdownResult) return h.shutdownResult;
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
       assert.equal(route, "/api/workbench/state", "automatic replacement must use ensure, not force a shutdown");
       h.events.push("replay");
+      if (h.stateStatus !== 200) {
+        return { ok: false, status: h.stateStatus, json: async () => ({ error: "Unknown UI state key." }) };
+      }
       h.saved = JSON.parse(options.body).changes;
-      return { ok: true, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({}) };
     },
     require(name) {
       if (name === "electron") return {
@@ -80,6 +90,7 @@ function harness(first) {
       if (name === "./notice") return { createNotices: () => ({ close() {} }) };
       if (name === "./recovery") return {
         read: () => h.recovery, ack: () => { h.recovery = {}; },
+        quarantine: () => { h.quarantined++; h.recovery = {}; },
       };
       if (name === "node:child_process") return { spawn(bin, args, options) {
         assert.equal(bin, "/fake/freehand");
@@ -108,7 +119,7 @@ function harness(first) {
   });
   vm.runInContext(source, context, { timeout: 1000 });
   h.launch = () => context.launchWithRecovery();
-  h.restart = () => context.restartService(false);
+  h.restart = (stop = false) => context.restartService(stop);
   h.state = () => vm.runInContext("({address, allowedOrigin, serviceStale, restarting})", context);
   h.inert = () => renderer.document.body.inert;
   h.close = () => h.window.emit("closed");
@@ -217,6 +228,42 @@ async function check() {
     h.close();
     await h.tick();
     assert.equal(h.pings, 1, "closing the window leaves running tasks alone");
+  }
+
+  {
+    // Recovery works even if the page never finished loading (empty URL and no renderer helpers).
+    const h = harness({ url: OLD, stale: false });
+    await h.launch();
+    h.window.url = "";
+    h.window.webContents.executeJavaScript = async () => { throw new ReferenceError("keepDraft is not defined"); };
+    h.outputs.push({ url: NEW, stale: false });
+    await h.restart(false);
+    assert.equal(h.state().address, NEW);
+    assert.equal(h.loads.at(-1), NEW + "#session/s1");
+  }
+
+  {
+    // Manual restart proceeds when /api/shutdown cannot reach a dead service, but aborts on HTTP 409 busy.
+    const h = harness({ url: OLD, stale: false });
+    await h.launch();
+    h.shutdownResult = { ok: false, status: 409, json: async () => ({ error: "Service is busy" }) };
+    await assert.rejects(h.restart(true), /Service is busy/);
+    assert.equal(h.starts.length, 1);
+    h.shutdownResult = new TypeError("fetch failed");
+    h.outputs.push({ url: NEW, stale: false });
+    await h.restart(true);
+    assert.equal(h.state().address, NEW);
+    assert.equal(h.starts.length, 2);
+  }
+
+  {
+    // A 4xx rejection from /api/workbench/state quarantines the recovery file instead of blocking startup.
+    const h = harness({ url: NEW, stale: false });
+    h.recovery = { "noic.drafts": { s1: "bad" } };
+    h.stateStatus = 400;
+    await h.launch();
+    assert.equal(h.quarantined, 1);
+    assert.equal(h.loads.length, 1);
   }
 }
 check().then(() => console.log("ok")).catch((error) => { console.error(error); process.exitCode = 1; });
