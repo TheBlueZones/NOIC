@@ -217,3 +217,19 @@ def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_format
     assert "--publish always" not in source
     assert "release-updates.js publish" in job(source, "publish")
     assert "npx electron-builder --publish never $extra" in packaging
+
+
+def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_its_own_tags():
+    workflow = (WORKFLOWS / "noic-macos.yml").read_text()
+    assert "tags: ['noic-v*']" in workflow
+    build = job(workflow, "package")
+    assert "runs-on: macos-15" in build and "persist-credentials: false" in build
+    assert "contents: write" not in build and "secrets." not in build
+    assert build.index("cargo test --locked") < build.index("python native/bundle.py") < build.index("ditto -c")
+    assert "lipo -verify_arch arm64" in build and "codesign --verify --deep --strict" in build
+    draft = job(workflow, "draft")
+    assert "needs: package" in draft and "if: github.ref_type == 'tag'" in draft
+    assert draft.index("sha256sum -c") < draft.index("gh release create")
+    assert "--verify-tag --draft --prerelease" in draft and "--clobber" not in draft
+    cargo = (ROOT / "native/Cargo.toml").read_text()
+    assert re.search(rf'(?m)^version = "{re.escape(__version__)}"$', cargo)

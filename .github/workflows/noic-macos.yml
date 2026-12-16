@@ -1,0 +1,78 @@
+name: NOIC macOS (Apple Silicon)
+
+on:
+  push:
+    tags: ['noic-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: noic-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      UV_PYTHON: '3.12'
+      UV_MANAGED_PYTHON: '1'
+      UV_NO_EDITABLE: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - name: Check platform and version
+        run: |
+          test "$(uname -m)" = arm64
+          uv sync --locked --extra dev
+          version=$(uv run --no-sync python -c 'from freehand import __version__; print(__version__)')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "noic-v$version"
+          fi
+          echo "PACKAGE=NOIC-$version-macos-arm64.zip" >> "$GITHUB_ENV"
+      - name: Test the checked-out version
+        run: |
+          uv run --no-sync pytest -q tests/test_noic_isolation.py tests/test_release_workflows.py
+          cargo test --locked --manifest-path native/Cargo.toml
+      - name: Build and validate the bundled core and offline renderers
+        run: |
+          uv run --no-sync python native/bundle.py
+          app=build/NOIC.app
+          lipo -verify_arch arm64 "$app/Contents/MacOS/noic-desktop"
+          lipo -verify_arch arm64 "$app/Contents/Resources/core/noic"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --keepParent "$app" "$PACKAGE"
+          shasum -a 256 "$PACKAGE" > "$PACKAGE.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NOIC-macos-arm64
+          path: |
+            NOIC-*-macos-arm64.zip
+            NOIC-*-macos-arm64.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: NOIC-macos-arm64
+      - name: Create a new preview draft without replacing earlier builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c NOIC-*.zip.sha256
+          gh release create "$GITHUB_REF_NAME" NOIC-*.zip NOIC-*.zip.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+            --title "NOIC ${GITHUB_REF_NAME#noic-v} · macOS Apple Silicon" \
+            --notes "原生客户端测试包。使用临时签名，未经 Apple 公证。仅供本地验证，分发前请核对 native/NOTICE.md。"
