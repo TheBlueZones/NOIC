@@ -207,7 +207,7 @@ impl App {
     pub(super) fn poll_sessions(&mut self, ctx: &Context) {
         let now = Instant::now();
         if self.next_poll <= now && !self.disconnected && !self.loading {
-            self.bridge.go(Action::Tasks);
+            self.dispatch(Action::Tasks);
             self.next_poll = now + Duration::from_secs(12);
         }
         if !self.disconnected {
@@ -261,7 +261,7 @@ impl App {
                         search.request_focus();
                     }
                     if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.is_empty() {
-                        self.bridge.go(Action::Search(self.query.clone()));
+                        self.dispatch(Action::Search(self.query.clone()));
                     }
                     if search.changed() {
                         self.results = Value::Null;
@@ -317,7 +317,7 @@ impl App {
                             let active = text(&ticket["active"]);
                             let folder = std::path::Path::new(active).file_name().unwrap_or_default();
                             let sessions = rows(&ticket["sessions"]);
-                            ui.push_id(("brook", id), |ui| {
+                            ui.push_id(("linked-project", id), |ui| {
                                 let heading = format!("{id} · {}", folder.to_string_lossy());
                                 if ui
                                     .add(Button::new(RichText::new(heading).strong()).frame(false).truncate())
@@ -411,7 +411,7 @@ impl App {
                         {
                             self.show_archive = true;
                             self.archive = Value::Null;
-                            self.bridge.go(Action::Archived);
+                            self.dispatch(Action::Archived);
                         }
                     });
             });

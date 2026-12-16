@@ -128,7 +128,7 @@ impl Conversation {
         if self.streaming
             && matches!(
                 kind,
-                "block_end" | "turn_end" | "tool_start" | "idle" | "model_call" | "user"
+                "block_end" | "turn_end" | "tool_start" | "idle" | "model_call" | "user" | "deleted"
             )
         {
             if let Some((Message::Assistant(body, parts), previous)) = self.messages.split_last_mut() {
@@ -140,9 +140,11 @@ impl Conversation {
             self.state = event["state"].clone()
         }
         // The core runs tools serially, but a user correction may land before the result.
-        if matches!(kind, "tool_end" | "interrupt" | "idle" | "turn_end" | "tool_start")
-            && let Some(Message::Tools(group)) =
-                self.messages.iter_mut().rev().find(|m| matches!(m, Message::Tools(_)))
+        if matches!(
+            kind,
+            "tool_end" | "interrupt" | "idle" | "turn_end" | "tool_start" | "deleted"
+        ) && let Some(Message::Tools(group)) =
+            self.messages.iter_mut().rev().find(|m| matches!(m, Message::Tools(_)))
             && group.running()
         {
             group.finish(event);
@@ -151,6 +153,12 @@ impl Conversation {
         match kind {
             "external" => self.restore(event),
             "user" => {
+                if !event["state"].is_object()
+                    && let Some(qid) = event["queue_id"].as_str()
+                    && let Some(list) = self.state["queued_messages"].as_array_mut()
+                {
+                    list.retain(|item| item["id"].as_str() != Some(qid));
+                }
                 let mut message = UserMessage::from(body);
                 message.pictures = rows(&event["pictures"])
                     .iter()
@@ -210,7 +218,16 @@ impl Conversation {
                 self.activity = "正在重新连接模型".into();
             }
             "idle" => self.activity.clear(),
-            "stopping" => self.activity = "正在停止".into(),
+            "stopping" => {
+                self.state["stopping"] = json!(true);
+                self.activity = "正在停止".into();
+            }
+            "deleted" => {
+                self.state["busy"] = json!(false);
+                self.state["stopping"] = json!(false);
+                self.activity.clear();
+                self.messages.push(Message::Note("该会话已被删除".into()));
+            }
             "interrupt" => self.messages.push(Message::Note("已停止".into())),
             "shared" => self.messages.push(Message::Note(body.into())),
             _ => {}
@@ -341,5 +358,41 @@ mod tests {
         chat.apply(&json!({"type":"idle","state":{"busy":false}}));
         assert!(matches!(&chat.messages[..], [Message::User(_), Message::Tools(_)]));
         assert!(!chat.busy());
+    }
+
+    #[test]
+    fn queued_user_event_decrements_queue_and_stopping_or_deleted_updates_state() {
+        let mut chat = Conversation::default();
+        chat.apply(&json!({
+            "type": "queue_changed",
+            "state": {
+                "busy": true,
+                "queued_messages": [
+                    {"id": "q1", "mode": "queue"},
+                    {"id": "q2", "mode": "queue"}
+                ]
+            }
+        }));
+        // Even without an attached state snapshot, queue_id removes the delivered item.
+        chat.apply(&json!({"type": "user", "text": "first queued", "queue_id": "q1"}));
+        assert_eq!(rows(&chat.state["queued_messages"]).len(), 1);
+        assert_eq!(chat.state["queued_messages"][0]["id"], "q2");
+        // When state is included by the backend, it replaces the queue cleanly.
+        chat.apply(&json!({
+            "type": "user",
+            "text": "second queued",
+            "queue_id": "q2",
+            "state": {"busy": true, "queued_messages": []}
+        }));
+        assert!(rows(&chat.state["queued_messages"]).is_empty());
+
+        chat.apply(&json!({"type": "stopping"}));
+        assert_eq!(chat.state["stopping"], true);
+        assert_eq!(chat.activity, "正在停止");
+
+        chat.apply(&json!({"type": "deleted"}));
+        assert!(!chat.busy());
+        assert_eq!(chat.state["stopping"], false);
+        assert!(matches!(chat.messages.last(), Some(Message::Note(n)) if n.contains("删除")));
     }
 }

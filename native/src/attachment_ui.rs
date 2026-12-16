@@ -220,25 +220,78 @@ pub(super) fn document_button(ui: &mut Ui, name: &str, text: &str) -> bool {
         .clicked()
 }
 
+const STORED_LIMIT: usize = 48;
+
+enum Stored {
+    Fetching,
+    Deferred(Vec<u8>),
+    Ready(Attachment),
+}
+
+struct CacheEntry {
+    state: Stored,
+    last_used: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Album {
     // Pictures have no stable file name until the next snapshot. Match only our own live echo.
     pub(super) outgoing: Option<(String, Vec<Photo>)>,
     pub(super) live: HashMap<usize, Vec<Attachment>>,
-    stored: HashMap<String, Option<Attachment>>,
+    stored: HashMap<String, CacheEntry>,
+    tick: u64,
 }
 
 impl Album {
     pub(super) fn reset_live(&mut self) {
         self.live.clear();
     }
+
+    pub(super) fn tick_and_retry(&mut self, loader: &Loader) {
+        self.tick = self.tick.saturating_add(1);
+        for (name, entry) in &mut self.stored {
+            if let Stored::Deferred(bytes) = &mut entry.state {
+                let raw = std::mem::take(bytes);
+                match loader.try_submit(Input::Bytes(name.clone(), raw), attachments::MAX_OUTPUT) {
+                    Ok(file) => entry.state = Stored::Ready(file),
+                    Err(Input::Bytes(_, raw)) => {
+                        *bytes = raw;
+                        break;
+                    }
+                    Err(_) => {
+                        entry.state =
+                            Stored::Ready(loader.submit(Input::Error("图片不可用"), attachments::MAX_OUTPUT));
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn loaded(&mut self, loader: &Loader, name: String, data: Result<Vec<u8>, &'static str>) {
-        if let Some(slot) = self.stored.get_mut(&name) {
-            let input = match data {
-                Ok(bytes) => Input::Bytes(name, bytes),
-                Err(error) => Input::Error(error),
+        if let Some(entry) = self.stored.get_mut(&name) {
+            entry.state = match data {
+                Ok(bytes) => match loader.try_submit(Input::Bytes(name, bytes), attachments::MAX_OUTPUT) {
+                    Ok(file) => Stored::Ready(file),
+                    Err(Input::Bytes(_, bytes)) => Stored::Deferred(bytes),
+                    Err(_) => Stored::Ready(loader.submit(Input::Error("图片不可用"), attachments::MAX_OUTPUT)),
+                },
+                Err(error) => Stored::Ready(loader.submit(Input::Error(error), attachments::MAX_OUTPUT)),
             };
-            *slot = Some(loader.submit(input, attachments::MAX_OUTPUT));
+        }
+    }
+
+    fn evict_lru(&mut self) {
+        if self.stored.len() < STORED_LIMIT {
+            return;
+        }
+        if let Some(oldest) = self
+            .stored
+            .iter()
+            .filter(|(_, e)| e.last_used < self.tick)
+            .min_by_key(|(_, e)| e.last_used)
+            .map(|(k, _)| k.clone())
+        {
+            self.stored.remove(&oldest);
         }
     }
 
@@ -302,16 +355,24 @@ impl Album {
                         return;
                     }
                     if !self.stored.contains_key(name) {
-                        if self.stored.len() >= 48 {
-                            self.stored.clear();
-                        }
+                        self.evict_lru();
                         bridge.go(Action::Picture(name.clone()));
-                        self.stored.insert(name.clone(), None);
+                        self.stored.insert(
+                            name.clone(),
+                            CacheEntry {
+                                state: Stored::Fetching,
+                                last_used: self.tick,
+                            },
+                        );
                     }
-                    if let Some(Some(file)) = self.stored.get_mut(name) {
-                        picture_slot(ui, file, side, preview);
-                    } else {
-                        ui.spinner();
+                    if let Some(entry) = self.stored.get_mut(name) {
+                        entry.last_used = self.tick;
+                        match &mut entry.state {
+                            Stored::Ready(file) => picture_slot(ui, file, side, preview),
+                            Stored::Fetching | Stored::Deferred(_) => {
+                                ui.spinner();
+                            }
+                        }
                     }
                 });
             }
@@ -368,5 +429,77 @@ impl App {
             self.attach(inputs);
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tiny_png() -> Vec<u8> {
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([40, 120, 160]));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn album_retries_when_loader_queue_is_full_and_evicts_lru_only() {
+        let ctx = Context::default();
+        let loader = Loader::new(&ctx);
+        let bytes = tiny_png();
+        let mut album = Album::default();
+        // Saturate the bounded sync_channel(16) with more than 16 simultaneous picture deliveries.
+        for i in 0..24 {
+            let name = format!("{i:04}.png");
+            album.stored.insert(
+                name.clone(),
+                CacheEntry {
+                    state: Stored::Fetching,
+                    last_used: 1,
+                },
+            );
+            album.loaded(&loader, name, Ok(bytes.clone()));
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            album.tick_and_retry(&loader);
+            let mut ready = 0;
+            for entry in album.stored.values_mut() {
+                if let Stored::Ready(file) = &mut entry.state {
+                    file.poll();
+                    if file.image().is_some() {
+                        ready += 1;
+                    }
+                }
+            }
+            if ready == 24 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "deferred images did not finish: ready={ready}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Fill up to STORED_LIMIT with varying access ticks; evict_lru drops only the oldest entry.
+        let mut cache = Album {
+            tick: 100,
+            ..Default::default()
+        };
+        for i in 0..STORED_LIMIT {
+            cache.stored.insert(
+                format!("{i:04}.png"),
+                CacheEntry {
+                    state: Stored::Fetching,
+                    last_used: if i == 3 { 1 } else { 100 },
+                },
+            );
+        }
+        cache.evict_lru();
+        assert_eq!(cache.stored.len(), STORED_LIMIT - 1);
+        assert!(!cache.stored.contains_key("0003.png"));
+        assert!(cache.stored.contains_key("0000.png"));
     }
 }

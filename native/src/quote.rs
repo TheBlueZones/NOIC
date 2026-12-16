@@ -12,33 +12,34 @@ pub(super) struct Picker {
 
 impl Picker {
     // A reply can span multiple CommonMark labels, including different styles on the same line.
-    pub(super) fn observe(&mut self, ui: &Ui, message: usize, body: Rect, header_end: f32) {
-        if !ui.rect_contains_pointer(body) {
-            return;
-        }
+    pub(super) fn observe(&mut self, ui: &Ui, message: usize, body: Rect, regions: &[Rect], header_end: f32) {
         let Some(pos) = ui.ctx().pointer_interact_pos() else {
             return;
         };
-        if ui.input(|i| i.pointer.primary_pressed()) {
+        if ui.rect_contains_pointer(body) && ui.input(|i| i.pointer.primary_pressed()) {
             self.start = Some((message, pos - body.min));
         }
         if ui.input(|i| i.pointer.primary_released())
-            && let Some((index, offset)) = self.start.take()
+            && let Some((index, offset)) = self.start
             && index == message
-            && ui
+        {
+            self.start = None;
+            if ui
                 .ctx()
                 .plugin::<egui::text_selection::LabelSelectionState>()
                 .lock()
                 .has_selection()
-        {
-            let from = body.min + offset;
-            if let Some(text) = selected_text(ui, body, from, pos) {
-                let mut above = egui::pos2(pos.x, from.y.min(pos.y) - 15.);
-                if above.y - BUTTON.y < body.top() {
-                    above.x = above.x.max(header_end + BUTTON.x / 2.);
+            {
+                let from = body.min + offset;
+                let to = pos.clamp(body.min, body.max);
+                if let Some(text) = selected_text(ui, regions, from, to) {
+                    let mut above = egui::pos2(to.x, from.y.min(to.y) - 15.);
+                    if above.y - BUTTON.y < body.top() {
+                        above.x = above.x.max(header_end + BUTTON.x / 2.);
+                    }
+                    self.choice = Some((above, text));
+                    ui.ctx().request_repaint();
                 }
-                self.choice = Some((above, text));
-                ui.ctx().request_repaint();
             }
         }
     }
@@ -84,11 +85,11 @@ impl Picker {
 
 // egui exposes label selection as a yes/no flag. Resolve drag endpoints against the rendered
 // galleys on release only, using the same character cursors as egui's selection highlight.
-fn selected_text(ui: &Ui, body: Rect, from: Pos2, to: Pos2) -> Option<String> {
+fn selected_text(ui: &Ui, regions: &[Rect], from: Pos2, to: Pos2) -> Option<String> {
     let mut runs = Vec::new();
     ui.painter().for_each_shape(|shape| {
         if let egui::Shape::Text(t) = &shape.shape
-            && body.contains(t.pos)
+            && regions.iter().any(|r| r.contains(t.pos))
             && !t.galley.text().is_empty()
         {
             runs.push((t.pos, t.galley.clone()));
@@ -131,20 +132,66 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.label("NOIC");
                 let first = ui.label("第一段内容").rect;
+                let _card_chrome = ui.label("编辑").rect;
                 let last = ui.label("第二段内容").rect;
                 ui.label("下一条消息");
-                let body = first.union(last);
+                let regions = [first, last];
                 for (from, to) in [
                     (first.left_center(), last.right_center()),
                     (last.right_center(), first.left_center()),
                 ] {
                     assert_eq!(
-                        selected_text(ui, body, from, to).as_deref(),
+                        selected_text(ui, &regions, from, to).as_deref(),
                         Some("第一段内容\n第二段内容")
                     );
                 }
-                assert!(selected_text(ui, body, first.center(), first.center()).is_none());
+                assert!(selected_text(ui, &regions, first.center(), first.center()).is_none());
             });
         });
+    }
+
+    #[test]
+    fn releasing_pointer_outside_body_still_offers_quote() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let mut picker = Picker::default();
+        let mut rect = Rect::NOTHING;
+        let run = |events: Vec<Event>, picker: &mut Picker, rect: &mut Rect| {
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let r = ui.add(egui::Label::new("拖动选择这一段").selectable(true)).rect;
+                        *rect = r;
+                        picker.observe(ui, 0, r, &[r], r.left());
+                    });
+                },
+            );
+        };
+        run(vec![], &mut picker, &mut rect);
+        let start = rect.left_center() + vec2(2., 0.);
+        let outside = rect.right_center() + vec2(45., 0.);
+        let btn = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        run(
+            vec![Event::PointerMoved(start), btn(start, true)],
+            &mut picker,
+            &mut rect,
+        );
+        run(vec![Event::PointerMoved(outside)], &mut picker, &mut rect);
+        run(
+            vec![Event::PointerMoved(outside), btn(outside, false)],
+            &mut picker,
+            &mut rect,
+        );
+        let (_, text) = picker.choice.as_ref().expect("quote button should appear");
+        assert!(text.contains("拖动选择这一段"), "unexpected selection: {text}");
     }
 }

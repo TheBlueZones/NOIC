@@ -148,7 +148,7 @@ impl Loader {
         Self(tx)
     }
 
-    pub fn submit(&self, input: Input, budget: usize) -> Attachment {
+    pub fn try_submit(&self, input: Input, budget: usize) -> Result<Attachment, Input> {
         let name = input.name();
         let mut attachment = Attachment {
             name,
@@ -163,14 +163,25 @@ impl Loader {
             Input::Error(e) => attachment.result = Some(Err(e)),
             input => {
                 let (reply, rx) = mpsc::channel();
-                if self.0.try_send(Job { input, budget, reply }).is_ok() {
-                    attachment.pending = Some(rx);
-                } else {
-                    attachment.result = Some(Err("等待处理的附件过多，请稍后重试"));
+                match self.0.try_send(Job { input, budget, reply }) {
+                    Ok(()) => attachment.pending = Some(rx),
+                    Err(mpsc::TrySendError::Full(job)) => return Err(job.input),
+                    Err(mpsc::TrySendError::Disconnected(_)) => {
+                        attachment.result = Some(Err("处理附件时出现错误"));
+                    }
                 }
             }
         }
-        attachment
+        Ok(attachment)
+    }
+
+    pub fn submit(&self, input: Input, budget: usize) -> Attachment {
+        let name = input.name();
+        self.try_submit(input, budget).unwrap_or(Attachment {
+            name,
+            result: Some(Err("等待处理的附件过多，请稍后重试")),
+            pending: None,
+        })
     }
 }
 

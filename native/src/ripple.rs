@@ -85,9 +85,10 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
     w.noninteractive.bg_stroke = border;
     w.noninteractive.fg_stroke = Stroke::new(1., p.ink);
     w.inactive.weak_bg_fill = if dark { rgb(0x2a2b30) } else { rgb(0xedeff2) };
-    w.inactive.bg_fill = p.tile;
+    w.inactive.bg_fill = if dark { p.base } else { p.surface };
     w.inactive.fg_stroke = Stroke::new(1., p.ink);
-    w.inactive.bg_stroke = Stroke::NONE;
+    // Keep unchecked checkboxes and framed controls distinct against modal surfaces.
+    w.inactive.bg_stroke = Stroke::new(1., if dark { rgb(0x525663) } else { rgb(0xc2c8d3) });
     w.hovered.weak_bg_fill = if dark { rgb(0x34363b) } else { rgb(0xe6e8ed) };
     w.hovered.bg_stroke = border;
     w.active.bg_stroke = Stroke::new(1., p.accent);
@@ -357,5 +358,32 @@ pub fn glyph(name: &str) -> &'static str {
         "receipt" => "M5 21V3l3.5 2L12 3l3.5 2L19 3v18l-3.5-2-3.5 2-3.5-2ZM9 10h6M9 14h4",
         "card" => "M4 5h16q1 0 1 2v10q0 2-2 2H5q-2 0-2-2V7q0-2 1-2ZM3 10h18M7 15h3",
         _ => "M5 5h14v14H5z",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channel_delta(a: Color32, b: Color32) -> i32 {
+        (i32::from(a.r()) - i32::from(b.r())).abs()
+            + (i32::from(a.g()) - i32::from(b.g())).abs()
+            + (i32::from(a.b()) - i32::from(b.b())).abs()
+    }
+
+    #[test]
+    fn inactive_checkbox_border_is_visible_on_modal_surfaces_in_both_themes() {
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            let p = style(&ctx, dark);
+            let stroke = ctx.style().visuals.widgets.inactive.bg_stroke;
+            assert!(stroke.width >= 1., "dark={dark} missing inactive border");
+            assert!(
+                channel_delta(stroke.color, p.surface) >= 60,
+                "dark={dark} low checkbox border contrast: {:?} on {:?}",
+                stroke.color,
+                p.surface
+            );
+        }
     }
 }

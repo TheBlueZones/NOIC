@@ -113,9 +113,10 @@ pub fn read(ui: &mut Ui, text: &str, lang: &str, wrap: bool) {
 }
 
 pub fn edit(ui: &mut Ui, text: &mut String, lang: &str, id: egui::Id) {
-    let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
+    // Keep one visual row per source line so the static line-number gutter stays aligned and scrolls horizontally.
+    let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, _width: f32| {
         let mut job = job(ui, buffer.as_str(), lang);
-        job.wrap.max_width = width;
+        job.wrap.max_width = f32::INFINITY;
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
     egui::ScrollArea::both()
@@ -196,5 +197,33 @@ mod tests {
             assert_ne!(diff.sections[0].format.background, diff.sections[1].format.background);
         }
         assert_eq!(changes("one\ntwo\n", "one\nthree\n"), "- two\n+ three\n");
+    }
+
+    #[test]
+    fn code_editor_does_not_wrap_lines_out_of_sync_with_line_numbers() {
+        let ctx = egui::Context::default();
+        let mut source = format!("let long_line = \"{}\";\nlet second = 2;\n", "x".repeat(160));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(260., 220.));
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    edit(ui, &mut source, "rust", egui::Id::new("gutter-align"));
+                });
+            },
+        );
+        let code_galley = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("long_line") => Some(&t.galley),
+                _ => None,
+            })
+            .next()
+            .expect("editor galley");
+        assert_eq!(code_galley.rows.len(), source.split('\n').count());
     }
 }

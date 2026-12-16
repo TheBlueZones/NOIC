@@ -65,6 +65,10 @@ struct Draft {
     replies: Vec<(String, String)>,
 }
 impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.attachments.is_empty() && self.replies.is_empty()
+    }
+
     fn payload(&self, auto: bool, queue: bool) -> Result<Value, String> {
         self.check()?;
         let mut files = Vec::new();
@@ -233,12 +237,86 @@ impl App {
         }
     }
 
+    fn mark_offline(&mut self, err: String) {
+        self.disconnected = true;
+        self.error = err;
+        self.sending = false;
+        self.loading = false;
+        self.workbench.abort_write("连接已中断，请刷新确认操作是否生效");
+    }
+
+    pub(super) fn dispatch(&mut self, action: Action) -> bool {
+        if self.bridge.go(action) {
+            true
+        } else {
+            self.mark_offline("本地服务已断开，请重新连接".into());
+            false
+        }
+    }
+
+    fn reconnect(&mut self, ctx: &Context) {
+        self.bridge = Bridge::connect(ctx);
+        self.disconnected = false;
+        self.error.clear();
+        self.loading = true;
+        self.workbench.abort_write("已重新连接，请刷新确认此前操作是否生效");
+        let next = self.chat.state["id"]
+            .as_str()
+            .map(|id| Action::Open(id.into()))
+            .unwrap_or_else(|| Action::Home(self.cwd.clone()));
+        // Reattach the same session without disposing an open editor and its draft.
+        self.dispatch(next);
+    }
+
+    fn restore_returned(&mut self, texts: &[Value], images: &[Value]) {
+        let has_images = !images.is_empty();
+        let returned = texts
+            .iter()
+            .filter_map(Value::as_str)
+            .map(clean_prompt)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && (!has_images || *s != "(see the image)"))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if !returned.is_empty() {
+            if self.draft.text.is_empty() {
+                self.draft.text = returned;
+            } else {
+                self.draft.text = format!("{returned}\n\n{}", self.draft.text);
+            }
+        }
+        let room = attachments::MAX_ITEMS.saturating_sub(self.draft.attachments.len());
+        if room == 0 || images.is_empty() {
+            return;
+        }
+        let mut inputs = Vec::new();
+        for img in images.iter().take(room) {
+            let raw = img["data"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    img["url"]
+                        .as_str()
+                        .and_then(|u| u.strip_prefix("data:image/"))
+                        .and_then(|u| u.split_once(";base64,"))
+                        .map(|(_, b)| b)
+                })
+                .filter(|b| b.len() <= attachments::MAX_INPUT.div_ceil(3) * 4)
+                .and_then(|b| STANDARD.decode(b).ok());
+            if let Some(bytes) = raw {
+                let name = img["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("图片.png");
+                inputs.push(Input::Bytes(name.into(), bytes));
+            }
+        }
+        self.attach(inputs);
+    }
+
     fn navigate(&mut self, action: Action) -> bool {
         if self.sending || self.disconnected || self.workbench.prevent_leave() || !self.cards.leave() {
             return false;
         }
         let draft = std::mem::take(&mut self.draft);
-        if !draft.text.is_empty() || !draft.attachments.is_empty() || !draft.replies.is_empty() {
+        if !draft.is_empty() {
             self.drafts.insert(self.draft_key(), draft);
         }
         if let Action::Home(folder) = &action {
@@ -260,7 +338,7 @@ impl App {
         self.workbench = Workbench::default();
         self.show_archive = false;
         self.loading = true;
-        self.bridge.go(action)
+        self.dispatch(action)
     }
 
     fn send(&mut self, mode: Submit) {
@@ -273,7 +351,7 @@ impl App {
                 let photos = self.draft.images().cloned().collect::<Vec<_>>();
                 self.album.outgoing = (!photos.is_empty()).then(|| (text(&body["text"]).into(), photos));
                 self.sending = true;
-                self.bridge.go(Action::Send(body));
+                self.dispatch(Action::Send(body));
             }
             Err(e) => self.error = e,
         }
@@ -281,6 +359,7 @@ impl App {
 
     fn updates(&mut self, ctx: &Context) {
         self.drawings.poll(ctx);
+        self.album.tick_and_retry(&self.loader);
         while let Some(msg) = self.bridge.next() {
             match msg {
                 Update::Overview(data) => {
@@ -293,14 +372,18 @@ impl App {
                         self.dark = dark;
                         self.palette = style(ctx, dark);
                     }
-                    if data["ready"] == true && self.error == LOGIN_HINT {
+                    if data["ready"] == true
+                        && (self.error == LOGIN_HINT || self.error.starts_with("Not signed in"))
+                    {
                         self.error.clear();
                     }
                     self.home = data;
                     self.next_poll = Instant::now();
                     if self.loading {
                         self.loading = false;
-                        if let Some(draft) = self.drafts.remove(&self.draft_key()) {
+                        if self.draft.is_empty()
+                            && let Some(draft) = self.drafts.remove(&self.draft_key())
+                        {
                             self.draft = draft;
                         }
                     }
@@ -336,19 +419,34 @@ impl App {
                     match text(&data["type"]) {
                         "title" => self.title = text(&data["title"]).into(),
                         "idle" => {
-                            self.bridge.go(Action::Refresh);
+                            self.dispatch(Action::Refresh);
                             if !ctx.input(|i| i.focused) {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                                     egui::UserAttentionType::Informational,
                                 ));
                             }
                         }
-                        "turn_end" if data["status"] == "error" => {
-                            if self.draft.text.is_empty()
-                                && let Some(msg) = data["give_back"][0].as_str()
-                            {
-                                self.draft.text = clean_prompt(msg).into();
+                        "turn_end" if matches!(text(&data["status"]), "error" | "interrupted") => {
+                            self.restore_returned(rows(&data["give_back"]), rows(&data["returned_images"]));
+                        }
+                        "returned" => {
+                            self.restore_returned(rows(&data["texts"]), rows(&data["images"]));
+                        }
+                        "deleted" => {
+                            self.chat = Conversation::default();
+                            self.album = Album::default();
+                            self.preview = None;
+                            self.models = Value::Null;
+                            self.title.clear();
+                            self.group.clear();
+                            self.cwd = None;
+                            self.sending = false;
+                            if !self.workbench.prevent_leave() {
+                                self.workbench = Workbench::default();
                             }
+                            let _ = self.cards.leave();
+                            self.error = "该会话已在其他窗口中被删除".into();
+                            self.dispatch(Action::Home(None));
                         }
                         _ => {}
                     }
@@ -370,12 +468,7 @@ impl App {
                     self.next_poll = Instant::now();
                     self.draft = Draft::default();
                 }
-                Update::Offline(err) => {
-                    self.disconnected = true;
-                    self.error = err;
-                    self.sending = false;
-                    self.loading = false;
-                }
+                Update::Offline(err) => self.mark_offline(err),
                 Update::Error(err) => {
                     self.album.outgoing = None;
                     self.error = err;
@@ -388,8 +481,7 @@ impl App {
 
     fn toggle_theme(&mut self) {
         let theme = if self.dark { "light" } else { "dark" };
-        self.bridge
-            .go(Action::Global("settings", json!({"key":"web_theme","value":theme})));
+        self.dispatch(Action::Global("settings", json!({"key":"web_theme","value":theme})));
     }
 
     fn header(&mut self, ctx: &Context) {
@@ -438,7 +530,7 @@ impl App {
                             ui.style_mut().visuals.button_frame = true;
                             ui.set_max_width(265.);
                             if ui.button("刷新").clicked() {
-                                self.bridge.go(Action::Refresh);
+                                self.dispatch(Action::Refresh);
                                 ui.close();
                             }
                             ui.separator();
@@ -473,7 +565,7 @@ impl App {
                                 ui.label("会话名称");
                                 ui.text_edit_singleline(&mut self.title);
                                 if ui.button("保存名称").clicked() {
-                                    self.bridge.go(Action::Session("title", json!({"title":self.title})));
+                                    self.dispatch(Action::Session("title", json!({"title":self.title})));
                                     ui.close();
                                 }
                                 let id = text(&self.chat.state["id"]);
@@ -485,14 +577,15 @@ impl App {
                                 }
                                 let pinned = self.chat.state["pinned"] == true;
                                 if ui.button(if pinned { "取消置顶" } else { "置顶" }).clicked() {
-                                    self.bridge
-                                        .go(Action::Session("flag", json!({"name":"pinned","on":!pinned})));
+                                    self.dispatch(Action::Session("flag", json!({"name":"pinned","on":!pinned})));
                                     ui.close();
                                 }
                                 let archived = self.chat.state["archived"] == true;
                                 if ui.button(if archived { "移出归档" } else { "归档" }).clicked() {
-                                    self.bridge
-                                        .go(Action::Session("flag", json!({"name":"archived","on":!archived})));
+                                    self.dispatch(Action::Session(
+                                        "flag",
+                                        json!({"name":"archived","on":!archived}),
+                                    ));
                                     ui.close();
                                 }
                             }
@@ -528,7 +621,7 @@ impl App {
                 if self.cwd != next {
                     self.cwd = next;
                     self.loading = true;
-                    self.bridge.go(Action::Home(self.cwd.clone()));
+                    self.dispatch(Action::Home(self.cwd.clone()));
                 }
             });
             let folder = self.cwd.as_deref().unwrap_or("独立工作区");
@@ -549,25 +642,19 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut Ui) {
-        if !self.error.is_empty() && !self.error.starts_with("Not signed in") {
+        if !self.error.is_empty() {
             ui.horizontal_wrapped(|ui| {
+                let auth_hint = self.error == LOGIN_HINT || self.error.starts_with("Not signed in");
                 if self.error == LOGIN_HINT {
                     ui.weak(LOGIN_HINT);
-                    if ui.small_button("刷新").clicked() {
-                        self.bridge.go(Action::Refresh);
-                    }
                 } else {
                     show_error(ui, &self.error);
                 }
+                if auth_hint && ui.small_button("刷新").clicked() {
+                    self.dispatch(Action::Refresh);
+                }
                 if self.disconnected && ui.button("重新连接").clicked() {
-                    self.bridge = Bridge::connect(ui.ctx());
-                    self.disconnected = false;
-                    let next = self.chat.state["id"]
-                        .as_str()
-                        .map(|id| Action::Open(id.into()))
-                        .unwrap_or_else(|| Action::Home(self.cwd.clone()));
-                    // Reattach the same session without disposing an open editor and its draft.
-                    self.bridge.go(next);
+                    self.reconnect(ui.ctx());
                 }
                 if !self.disconnected && ui.small_button("关闭").clicked() {
                     self.error.clear();
@@ -586,8 +673,7 @@ impl App {
             ui.horizontal(|ui| {
                 for (name, trusted) in [("信任并加载", true), ("不加载", false)] {
                     if ui.button(name).clicked() {
-                        self.bridge
-                            .go(Action::Global("trust", json!({"cwd":self.cwd,"trusted":trusted})));
+                        self.dispatch(Action::Global("trust", json!({"cwd":self.cwd,"trusted":trusted})));
                     }
                 }
             });
@@ -692,7 +778,7 @@ impl App {
                                 .on_hover_text("停止当前任务")
                                 .clicked()
                             {
-                                self.bridge.go(Action::Session("interrupt", json!({})));
+                                self.dispatch(Action::Session("interrupt", json!({})));
                             }
                             return;
                         }
@@ -724,6 +810,7 @@ impl App {
     }
 
     fn models_menu(&mut self, ui: &mut Ui) {
+        let mut pending = None;
         let scope = if self.chat.state.is_null() {
             &self.home
         } else {
@@ -743,12 +830,11 @@ impl App {
                     RichText::new(label.chars().take(20).collect::<String>()).size(13.),
                     |ui| {
                         if ui.button("获取模型列表").clicked() {
-                            self.bridge.go(Action::Models);
+                            pending = Some(Action::Models);
                         }
                         for model in rows(&self.models["models"]) {
                             if ui.selectable_label(model == label, text(model)).clicked() {
-                                self.bridge
-                                    .go(Action::Session("config", json!({"key":"model","value":model})));
+                                pending = Some(Action::Session("config", json!({"key":"model","value":model})));
                                 ui.close();
                             }
                         }
@@ -760,7 +846,7 @@ impl App {
                 ui.menu_button(format!("思考 · {effort}"), |ui| {
                     for name in rows(&scope["efforts"]) {
                         if ui.selectable_label(name == effort, text(name)).clicked() {
-                            self.bridge.go(Action::Session(
+                            pending = Some(Action::Session(
                                 "config",
                                 json!({"key":"reasoning_effort","value":name}),
                             ));
@@ -772,6 +858,9 @@ impl App {
             if ui.available_width() > 175. {
                 ui.small(text(&scope["cost"]));
             }
+        }
+        if let Some(action) = pending {
+            self.dispatch(action);
         }
     }
 
@@ -849,17 +938,24 @@ impl App {
                                                 ui.cursor().left()
                                             })
                                             .inner;
+                                        let mut regions = Vec::new();
                                         let body = ui
                                             .scope(|ui| {
                                                 if parts.is_empty() {
-                                                    ui.label(raw);
+                                                    regions.push(ui.label(raw).rect);
                                                 }
                                                 for (n, part) in parts.iter().enumerate() {
                                                     ui.push_id(n, |ui| match part {
                                                         Part::Markdown(body) => {
-                                                            CommonMarkViewer::new()
-                                                                .explicit_image_uri_scheme(true)
-                                                                .show(ui, &mut self.markdown, body);
+                                                            let rect = ui
+                                                                .scope(|ui| {
+                                                                    CommonMarkViewer::new()
+                                                                        .explicit_image_uri_scheme(true)
+                                                                        .show(ui, &mut self.markdown, body);
+                                                                })
+                                                                .response
+                                                                .rect;
+                                                            regions.push(rect);
                                                         }
                                                         block => {
                                                             let (language, source) = match block {
@@ -882,12 +978,12 @@ impl App {
                                             })
                                             .response
                                             .rect;
-                                        self.selection.observe(ui, i, body, header_end);
+                                        self.selection.observe(ui, i, body, &regions, header_end);
                                         ordinal += 1;
                                     }
                                     Message::Tools(group) => {
                                         let (paragraph, header_end) = group.show(ui);
-                                        self.selection.observe(ui, i, paragraph, header_end);
+                                        self.selection.observe(ui, i, paragraph, &[paragraph], header_end);
                                     }
                                     Message::Note(message) => {
                                         ui.weak(message);
@@ -1453,6 +1549,171 @@ mod tests {
         let body = draft.payload(true, true).unwrap();
         assert_eq!(clean_prompt(text(&body["text"])), draft.text);
         assert_eq!(body["mode"], "queue");
+    }
+
+    fn test_app(
+        ctx: &Context,
+    ) -> (
+        App,
+        crate::bridge::TestRequests,
+        crate::bridge::TestUpdates,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (bridge, requests, replies) = Bridge::fake();
+        let mark = [
+            include_bytes!("../../src/freehand/web/logo-on-light.svg").as_slice(),
+            include_bytes!("../../src/freehand/web/logo-on-dark.svg").as_slice(),
+        ]
+        .map(|svg| {
+            let image = crate::kroki::svg(svg, 2., None).unwrap();
+            ctx.load_texture("NOIC Ripple", image, Default::default())
+        });
+        let app = App {
+            bridge,
+            #[cfg(feature = "window-test")]
+            probe: window::Probe::default(),
+            home: Value::Null,
+            chat: Conversation::default(),
+            archive: Value::Null,
+            show_archive: false,
+            workbench: Workbench::default(),
+            models: Value::Null,
+            cwd: None,
+            group: String::new(),
+            projects: Projects::load(dir.path().join("native-projects.json")).unwrap(),
+            edit_group: None,
+            tasks: Value::Null,
+            task_error: String::new(),
+            next_poll: Instant::now(),
+            selection: Default::default(),
+            drafts: Default::default(),
+            draft: Default::default(),
+            paste: crate::paste::Paste::new(ctx),
+            loader: Loader::new(ctx),
+            album: Album::default(),
+            preview: None,
+            refocus_chat: false,
+            query: String::new(),
+            results: Value::Null,
+            title: String::new(),
+            loading: false,
+            sending: false,
+            disconnected: false,
+            error: String::new(),
+            sidebar: true,
+            search_open: false,
+            markdown: CommonMarkCache::default(),
+            drawings: Drawings::new(ctx),
+            cards: Cards::new(dir.path().join("native-cards")),
+            palette: style(ctx, true),
+            dark: true,
+            mark,
+        };
+        (app, requests, replies, dir)
+    }
+
+    #[test]
+    fn interrupt_and_returned_events_restore_multiple_messages_and_images() {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, _dir) = test_app(&ctx);
+        let img = image::RgbImage::from_pixel(4, 4, image::Rgb([10, 20, 30]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let b64 = STANDARD.encode(png.into_inner());
+        let first = format!("第一条\n\n{RESTATE}");
+        let second = format!("第二条\n\n{RESTATE}\n\n{}", diagram::GUIDE);
+        tx.send((
+            0,
+            Update::Event(json!({
+                "type": "turn_end",
+                "status": "interrupted",
+                "give_back": [first, second],
+                "returned_images": [{"name": "clip.png", "data": b64}]
+            })),
+        ))
+        .unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.draft.text, "第一条\n\n第二条");
+        assert_eq!(app.draft.attachments.len(), 1);
+        assert_eq!(app.draft.attachments[0].name, "clip.png");
+
+        // A "returned" event preserves already-typed draft text and restores image data URLs too.
+        app.draft = Draft {
+            text: "正在输入".into(),
+            ..Default::default()
+        };
+        tx.send((
+            0,
+            Update::Event(json!({
+                "type": "returned",
+                "texts": ["排队的任务"],
+                "images": [{"name": "q.png", "url": format!("data:image/png;base64,{b64}")}]
+            })),
+        ))
+        .unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.draft.text, "排队的任务\n\n正在输入");
+        assert_eq!(app.draft.attachments.len(), 1);
+    }
+
+    #[test]
+    fn signed_out_error_is_shown_on_existing_session_and_cleared_when_ready() {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, _dir) = test_app(&ctx);
+        app.chat.state = json!({"id": "sess-1"});
+        app.error = "Not signed in with GitHub Copilot. Run `noic login copilot`.".into();
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.composer(ui));
+        });
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("Not signed in with GitHub Copilot")));
+        assert!(texts.iter().any(|t| t == "刷新"));
+
+        tx.send((0, Update::Overview(json!({"ready": true, "theme": "dark"}))))
+            .unwrap();
+        app.updates(&ctx);
+        assert!(app.error.is_empty());
+    }
+
+    #[test]
+    fn deleted_event_and_disconnected_channel_detach_cleanly() {
+        let ctx = Context::default();
+        let (mut app, rx, tx, _dir) = test_app(&ctx);
+        app.chat.state = json!({"id": "gone-1", "busy": true});
+        app.title = "旧会话".into();
+        tx.send((0, Update::Event(json!({"type": "deleted"})))).unwrap();
+        app.updates(&ctx);
+        assert!(app.chat.state.is_null());
+        assert!(app.title.is_empty());
+        assert!(app.error.contains("删除"));
+        assert!(matches!(rx.try_recv(), Ok((1, Action::Home(None)))));
+
+        // Dropping the bridge receiver marks the app offline when dispatching and unblocks workbench writes.
+        app.workbench.set_writing_for_test();
+        assert!(app.workbench.prevent_leave());
+        drop(rx);
+        assert!(!app.dispatch(Action::Refresh));
+        assert!(app.disconnected);
+        assert!(!app.error.is_empty());
+        assert!(!app.workbench.prevent_leave());
+
+        // Overview refresh does not overwrite a non-empty draft typed before/across reconnect.
+        app.draft.text = "保留中的草稿".into();
+        tx.send((
+            1,
+            Update::Overview(json!({"ready": true, "drafts": {"": "旧草稿"}, "theme": "dark"})),
+        ))
+        .unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.draft.text, "保留中的草稿");
     }
 }
 

@@ -1,4 +1,4 @@
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 // Shown in the composer before sending. Selection belongs to the agent, not a keyword classifier.
 pub const GUIDE: &str = concat!(
@@ -109,39 +109,49 @@ pub enum Part {
 pub fn split(text: &str) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut offset = 0;
-    for (event, range) in Parser::new(text).into_offset_iter() {
+    let mut iter = Parser::new(text).into_offset_iter();
+    while let Some((event, range)) = iter.next() {
         let Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) = event else {
             continue;
         };
-        let language = info.trim().to_ascii_lowercase();
+        let mut content = String::new();
+        for (inner, _) in iter.by_ref() {
+            match inner {
+                Event::Text(chunk) => content.push_str(&chunk),
+                Event::End(TagEnd::CodeBlock) => break,
+                _ => {}
+            }
+        }
         // CommonMark also closes a fence at EOF. Don't run a half-streamed or truncated diagram.
         let block = text[range.clone()].trim_end();
         let Some((first, rest)) = block.split_once('\n') else {
             continue;
         };
-        let Some((source, last)) = rest.rsplit_once('\n') else {
-            continue;
-        };
+        let last = rest.rsplit_once('\n').map_or(rest, |(_, tail)| tail);
         let fence = first.as_bytes()[0];
         let width = first.bytes().take_while(|b| *b == fence).count();
-        if last.trim().len() < width || !last.trim().bytes().all(|b| b == fence) {
+        let closing = last.trim_start_matches([' ', '\t', '>']).trim_end();
+        if closing.len() < width || !closing.bytes().all(|b| b == fence) {
             continue;
         }
         let before = &text[offset..range.start];
         if !before.trim().is_empty() {
             parts.push(Part::Markdown(before.to_owned()));
         }
-        let source = format!("{source}\n");
-        if let Some(engine) = Engine::parse(&language) {
+        let token = info.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        let source = if content.ends_with('\n') || content.is_empty() {
+            content
+        } else {
+            format!("{content}\n")
+        };
+        if let Some(engine) = Engine::parse(&token) {
             parts.push(Part::Drawing(Drawing { engine, source }));
         } else {
-            let language = language
-                .split_whitespace()
-                .next()
-                .unwrap_or("text")
-                .chars()
-                .take(40)
-                .collect();
+            let language = if token.is_empty() {
+                "text".into()
+            } else {
+                token.chars().take(40).collect()
+            };
             parts.push(Part::Code { language, source });
         }
         offset = range.end;
@@ -231,5 +241,35 @@ mod ripple_tests {
             ));
         }
         assert!(!matches!(&split("```../../../ext\nsource\n```")[0], Part::Drawing(_)));
+    }
+
+    #[test]
+    fn blockquote_list_and_fence_metadata_blocks_extract_clean_source() {
+        let quoted = "> 架构\n> ```plantuml\n> @startuml\n> A -> B\n> @enduml\n> ```\n";
+        let parts = split(quoted);
+        assert!(matches!(
+            parts.iter().find(|p| matches!(p, Part::Drawing(_))),
+            Some(Part::Drawing(Drawing {
+                engine: Engine::PlantUml,
+                source
+            })) if source == "@startuml\nA -> B\n@enduml\n"
+        ));
+
+        let listed = "- 示例\n\n  ```python\n  def add(a, b):\n      return a + b\n  ```\n";
+        let parts = split(listed);
+        assert!(matches!(
+            parts.iter().find(|p| matches!(p, Part::Code { .. })),
+            Some(Part::Code { language, source })
+                if language == "python" && source == "def add(a, b):\n    return a + b\n"
+        ));
+
+        let meta = "```mermaid title=\"Refund\"\nflowchart LR\nA --> B\n```\n";
+        assert!(matches!(
+            split(meta).as_slice(),
+            [Part::Drawing(Drawing {
+                engine: Engine::Mermaid,
+                source
+            })] if source == "flowchart LR\nA --> B\n"
+        ));
     }
 }

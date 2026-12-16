@@ -1,7 +1,8 @@
 use crate::resources;
 use reqwest::blocking::{Client, Response};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ pub fn core_command() -> Command {
 #[derive(Clone)]
 pub struct Api {
     client: Client,
+    port: u16,
     origin: String,
     bearer: String,
 }
@@ -38,7 +40,7 @@ impl Api {
         Self::from_address(data["url"].as_str().unwrap_or_default())
     }
 
-    fn from_address(address: &str) -> Result<Self, String> {
+    pub(crate) fn from_address(address: &str) -> Result<Self, String> {
         let bad = "仅允许连接由本机核心启动的回环地址";
         let (origin, bearer) = address.split_once("/?token=").ok_or(bad)?;
         let port = origin
@@ -61,6 +63,7 @@ impl Api {
             .map_err(|_| "无法初始化本地连接")?;
         Ok(Self {
             client,
+            port,
             origin: format!("http://127.0.0.1:{port}"),
             bearer: bearer.to_string(),
         })
@@ -126,24 +129,59 @@ impl Api {
         Ok(bytes)
     }
 
-    pub fn events(&self, id: &str) -> Result<Events, String> {
-        let url = format!("{}/api/sessions/{id}/events", self.origin);
-        let response = self
-            .client
-            .get(url)
-            .bearer_auth(&self.bearer)
-            .send()
-            .and_then(Response::error_for_status)
-            .map_err(|_| "无法连接实时会话")?;
-        let mut events = Events(BufReader::new(response));
+    pub fn events(&self, id: &str) -> Result<(Events, EventAbort), String> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+            return Err("无效的会话标识".into());
+        }
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let mut stream =
+            TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(|_| "无法连接实时会话")?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+        let request = format!(
+            "GET /api/sessions/{id}/events HTTP/1.1\r\n\
+             Host: 127.0.0.1:{}\r\n\
+             Authorization: Bearer {}\r\n\
+             Accept: text/event-stream\r\n\
+             Connection: close\r\n\r\n",
+            self.port, self.bearer
+        );
+        stream.write_all(request.as_bytes()).map_err(|_| "无法连接实时会话")?;
+        let abort = EventAbort(stream.try_clone().map_err(|_| "无法连接实时会话")?);
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or_default() == 0
+            || (!line.starts_with("HTTP/1.1 200") && !line.starts_with("HTTP/1.0 200"))
+        {
+            return Err("无法连接实时会话".into());
+        }
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or_default() == 0 {
+                return Err("无法连接实时会话".into());
+            }
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+        }
+        let mut events = Events(reader);
         if events.next()?["type"] != "hello" {
             return Err("未收到会话确认".to_string());
         }
-        Ok(events)
+        // Handshake succeeded; drop the short timeout so idle streams rely on EventAbort for cancellation.
+        let _ = events.0.get_ref().set_read_timeout(None);
+        Ok((events, abort))
     }
 }
 
-pub struct Events(BufReader<Response>);
+pub struct EventAbort(TcpStream);
+impl EventAbort {
+    pub fn abort(&self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+pub struct Events(BufReader<TcpStream>);
 impl Events {
     // The service sends one JSON value per data line, with comment heartbeats between turns.
     pub fn next(&mut self) -> Reply {
@@ -182,6 +220,34 @@ mod tests {
     }
 
     #[test]
+    fn event_abort_immediately_unblocks_idle_sse_stream() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let _ = conn.read(&mut req);
+            conn.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                  data: {\"type\":\"hello\",\"seq\":1}\n\n",
+            )
+            .unwrap();
+            // Keep the server side open far longer than our abort deadline.
+            let mut hold = [0u8; 16];
+            let _ = conn.read(&mut hold);
+        });
+        let api = Api::from_address(&format!("http://127.0.0.1:{port}/?token=test_tok")).unwrap();
+        let (mut events, abort) = api.events("sess-1").unwrap();
+        let reader = std::thread::spawn(move || events.next());
+        std::thread::sleep(Duration::from_millis(40));
+        let started = std::time::Instant::now();
+        abort.abort();
+        assert!(reader.join().unwrap().is_err());
+        assert!(started.elapsed() < Duration::from_secs(1), "SSE abort stalled");
+        server.join().unwrap();
+    }
+
+    #[test]
     #[ignore = "uses the packaged Python service with a temporary home, never a model"]
     fn real_local_service() {
         let home = tempfile::tempdir().unwrap();
@@ -195,7 +261,7 @@ mod tests {
         let id = created["id"].as_str().unwrap();
         let path = format!("sessions/{id}");
         assert!(api.get(&path).unwrap()["history"].is_array());
-        let mut stream = api.events(id).unwrap();
+        let (mut stream, _abort) = api.events(id).unwrap();
         api.post(&format!("{path}/title"), &json!({"title":"本地工作区"}))
             .unwrap();
         assert_eq!(stream.next().unwrap()["type"], "title");

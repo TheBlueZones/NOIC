@@ -254,6 +254,17 @@ impl Workbench {
         self.open
     }
 
+    pub fn abort_write(&mut self, message: &str) {
+        if self.writing.take().is_some() {
+            self.error = message.into();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_writing_for_test(&mut self) {
+        self.writing = Some(("document", "保存文件", "save".into()));
+    }
+
     pub fn prevent_leave(&mut self) -> bool {
         if self.writing.is_some() || self.editor.as_ref().is_some_and(Editor::dirty) {
             self.open = true;
@@ -539,5 +550,19 @@ mod tests {
         assert_eq!(request.body["message"], panel.message);
         assert!(request.detail.contains("staged") && !request.detail.contains("changed"));
         assert!(request.body["paths"].is_null());
+    }
+
+    #[test]
+    fn abort_write_unblocks_leave_and_records_error() {
+        let mut panel = Workbench {
+            writing: Some(("git", "推送", "push".into())),
+            ..Default::default()
+        };
+        assert!(panel.prevent_leave());
+        panel.abort_write("连接已中断，请刷新确认操作是否生效");
+        assert!(!panel.prevent_leave());
+        assert_eq!(panel.error, "连接已中断，请刷新确认操作是否生效");
+        panel.abort_write("ignored when idle");
+        assert_eq!(panel.error, "连接已中断，请刷新确认操作是否生效");
     }
 }

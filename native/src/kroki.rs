@@ -5,7 +5,7 @@ use resvg::{tiny_skia, usvg};
 use std::io::Read;
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -144,13 +144,39 @@ pub fn render(server: &mut Option<Service>, drawing: &Drawing) -> Result<Image, 
 
 pub struct Service {
     child: Child,
+    _stdin: ChildStdin,
     http: Client,
     _dir: tempfile::TempDir,
 }
 
+// Watch the parent pipe on fd 3 (POSIX background jobs redirect fd 0 to /dev/null) so a crash or SIGKILL
+// terminates the JVM, stops any engine subprocesses in its process group, and removes the socket directory.
+const SUPERVISOR: &str = concat!(
+    "exec 3<&0\n",
+    "\"$1\" -Xmx256m -Djava.awt.headless=true -jar \"$2\" </dev/null 3<&- &\n",
+    "pid=$!\n",
+    "(while IFS= read -r _ <&3; do :; done; ",
+    "kill -TERM \"$pid\" 2>/dev/null || true; ",
+    "if kill -0 \"$pid\" 2>/dev/null; then sleep 0.2; kill -KILL \"$pid\" 2>/dev/null || true; fi) &\n",
+    "watcher=$!\n",
+    "exec 3<&-\n",
+    "wait \"$pid\"\n",
+    "status=$?\n",
+    "kill \"$watcher\" 2>/dev/null || true\n",
+    "wait \"$watcher\" 2>/dev/null || true\n",
+    "rm -rf \"$3\" 2>/dev/null || true\n",
+    "trap '' TERM\n",
+    "kill -TERM 0 2>/dev/null || true\n",
+    "exit \"$status\"\n",
+);
+
 impl Service {
     pub fn launch(root: &Path) -> Result<Self, String> {
         let root = root.canonicalize().map_err(|_| "未找到随应用安装的 Kroki 组件")?;
+        let java = root.join("jre/bin/java");
+        if !java.is_file() {
+            return Err("无法启动内置 Java，检查应用包是否完整".into());
+        }
         // macOS limits Unix socket paths to 104 bytes, and the default temporary path can be longer.
         let dir = tempfile::Builder::new()
             .prefix("noic-")
@@ -165,7 +191,7 @@ impl Service {
             .timeout(Duration::from_secs(25))
             .build()
             .map_err(|_| "无法创建本机连接")?;
-        let child = Command::new(root.join("jre/bin/java"))
+        let mut child = Command::new("/bin/sh")
             .process_group(0)
             .current_dir(dir.path())
             .env_clear()
@@ -182,14 +208,22 @@ impl Service {
             .env("KROKI_PLANTUML_BIN_PATH", root.join("plantuml"))
             .env("KROKI_D2_BIN_PATH", root.join("d2/bin/d2"))
             .env("KROKI_DITAA_BIN_PATH", root.join("ditaa"))
-            .args(["-Xmx256m", "-Djava.awt.headless=true", "-jar"])
+            .args(["-c", SUPERVISOR, "noic-kroki"])
+            .arg(&java)
             .arg(root.join("kroki.jar"))
-            .stdin(Stdio::null())
+            .arg(dir.path())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "无法启动内置 Java，检查应用包是否完整")?;
-        let mut service = Self { child, http, _dir: dir };
+        let stdin = child.stdin.take().ok_or("无法监视渲染进程")?;
+        let mut service = Self {
+            child,
+            _stdin: stdin,
+            http,
+            _dir: dir,
+        };
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
             if service.child.try_wait().ok().flatten().is_some() {
@@ -352,5 +386,56 @@ mod tests {
         );
         drop(service);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn supervisor_cleans_up_child_and_temp_dir_when_parent_pipe_closes() {
+        let dir = tempfile::Builder::new()
+            .prefix("noic-sup-")
+            .tempdir_in("/tmp")
+            .unwrap()
+            .keep();
+        let pid_file = dir.join("child.pid");
+        let fake = dir.join("fake-java");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\necho $$ > {}\nexec sleep 30\n", pid_file.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .process_group(0)
+            .args(["-c", SUPERVISOR, "noic-kroki"])
+            .arg(&fake)
+            .arg("ignored.jar")
+            .arg(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let ready = Instant::now() + Duration::from_secs(3);
+        let fake_pid = loop {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = raw.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            assert!(Instant::now() < ready, "fake-java never started");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // Simulate abrupt parent termination without Drop::killpg by closing the stdin pipe.
+        drop(stdin);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "supervisor did not exit after pipe EOF");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(
+            !dir.exists(),
+            "supervisor should remove its temp directory on parent exit"
+        );
+        assert_ne!(unsafe { libc::kill(fake_pid, 0) }, 0, "fake-java should be terminated");
     }
 }

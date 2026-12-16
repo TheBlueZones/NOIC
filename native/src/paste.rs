@@ -165,11 +165,30 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::Paste;
 
+#[cfg(any(not(target_os = "macos"), test))]
+fn wants_clipboard_fallback(active: bool, events: &[Event]) -> bool {
+    use eframe::egui::{Key, Modifiers};
+    if !active || events.iter().any(|e| matches!(e, Event::Paste(_))) {
+        return false;
+    }
+    events.iter().any(|e| {
+        matches!(
+            e,
+            Event::Key {
+                key: Key::V,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } if modifiers.matches_exact(Modifiers::COMMAND)
+        )
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 #[derive(Default)]
 pub struct Paste {
     active: bool,
-    had_text: bool,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -181,47 +200,62 @@ impl Paste {
         self.active = active;
     }
     pub fn drain(&mut self, raw: &mut RawInput) -> Vec<Input> {
-        use eframe::egui::Key;
         use image::{ImageFormat, RgbaImage};
-        if !self.active {
+        if !wants_clipboard_fallback(self.active, &raw.events) {
             return vec![];
         }
-        for event in &raw.events {
-            if matches!(event, Event::Paste(_)) {
-                self.had_text = true;
-            }
-            if let Event::Key {
-                key: Key::V,
-                pressed: false,
-                modifiers,
-                ..
-            } = event
+        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+            if let Ok(paths) = clipboard.get().file_list()
+                && !paths.is_empty()
             {
-                if std::mem::take(&mut self.had_text) || !modifiers.command {
-                    continue;
+                return paths.into_iter().map(Input::File).collect();
+            }
+            if let Ok(im) = clipboard.get_image()
+                && let Some(rgba) = RgbaImage::from_raw(im.width as u32, im.height as u32, im.bytes.into_owned())
+            {
+                let mut png = Vec::new();
+                if rgba
+                    .write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
+                    .is_ok()
+                {
+                    return vec![Input::Bytes("粘贴图片.png".into(), png)];
                 }
-                if let Ok(mut clipboard) = arboard::Clipboard::new() {
-                    if let Ok(paths) = clipboard.get().file_list()
-                        && !paths.is_empty()
-                    {
-                        return paths.into_iter().map(Input::File).collect();
-                    }
-                    if let Ok(im) = clipboard.get_image()
-                        && let Some(rgba) =
-                            RgbaImage::from_raw(im.width as u32, im.height as u32, im.bytes.into_owned())
-                    {
-                        let mut png = Vec::new();
-                        if rgba
-                            .write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
-                            .is_ok()
-                        {
-                            return vec![Input::Bytes("粘贴图片.png".into(), png)];
-                        }
-                    }
-                }
-                return vec![Input::Error("不支持此剪贴板格式")];
             }
         }
-        vec![]
+        vec![Input::Error("不支持此剪贴板格式")]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Key, Modifiers};
+
+    #[test]
+    fn non_macos_paste_triggers_on_keydown_without_sticky_state() {
+        let press = |modifiers, repeat| Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        };
+        let release = |modifiers| Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        };
+        assert!(!wants_clipboard_fallback(false, &[press(Modifiers::COMMAND, false)]));
+        // Same-frame text paste suppresses fallback; a subsequent Ctrl+V frame is unaffected.
+        assert!(!wants_clipboard_fallback(
+            true,
+            &[Event::Paste("hello".into()), press(Modifiers::COMMAND, false)]
+        ));
+        assert!(wants_clipboard_fallback(true, &[press(Modifiers::COMMAND, false)]));
+        // Releasing Ctrl before V no longer affects detection because fallback triggers on press.
+        assert!(!wants_clipboard_fallback(true, &[release(Modifiers::NONE)]));
+        assert!(!wants_clipboard_fallback(true, &[press(Modifiers::COMMAND, true)]));
     }
 }
