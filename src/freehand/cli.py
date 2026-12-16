@@ -57,7 +57,8 @@ def reasoning_round_trip(token: str, model: str, api_base: str) -> tuple[bool, s
     import urllib.request
 
     def call(items: list[dict[str, Any]]) -> dict[str, Any]:
-        body = {"model": model, "instructions": "You are a careful assistant.", "store": False, "stream": True,
+        body = {**providers.Responses.target(model, api_base), "instructions": "You are a careful assistant.",
+                "store": False, "stream": True,
                 "reasoning": {"effort": "high"}, "include": ["reasoning.encrypted_content"], "input": items}
         req = urllib.request.Request(f"{api_base.rstrip('/')}/responses", data=json.dumps(body).encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",

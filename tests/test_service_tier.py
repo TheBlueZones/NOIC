@@ -156,3 +156,70 @@ def test_invalid_tiers_fail_before_saving(client, tier, override):
 def test_future_tier_name_is_not_rewritten(client):
     assert wb.post(client, "advanced", values={"service_tier": "future-tier"})[0] == 200
     assert session.new_config(client.hub.cwd, interactive=False)["service_tier"] == "future-tier"
+
+
+@pytest.mark.parametrize("plan", [True, False])
+@pytest.mark.parametrize("tier,expected", [(None, "priority"), ("auto", "priority"), ("default", "priority"),
+                                            ("flex", "flex"), ("priority", "priority")])
+def test_responses_fast_is_a_local_alias_not_an_openai_model(plan, tier, expected):
+    agent = _dummy_agent("gpt-6.3-astra-fast", effort="max")
+    agent.cfg["service_tier"] = tier
+    before = dict(agent.cfg)
+    body = providers.Responses().body(agent, plan)
+    assert body["model"] == "gpt-6.3-astra"
+    assert body["service_tier"] == expected
+    assert body["reasoning"]["effort"] == "max"
+    assert agent.cfg == before
+
+
+@pytest.mark.parametrize("base,model", [
+    ("https://gateway.example/v1", "gpt-6.3-astra-fast"),
+    ("https://api.openai.com.example/v1", "gpt-6.3-astra-fast"),
+    ("https://api.openai.com/v1", "custom-fast"),
+    ("https://api.openai.com/v1", "other/gpt-6.3-astra-fast"),
+    ("https://api.openai.com/v1", "gpt-6.3-astra"),
+])
+def test_fast_does_not_rewrite_other_routes(base, model):
+    body = providers.Responses().body(_dummy_agent(model, api_base=base), True)
+    assert body["model"] == model and "service_tier" not in body
+
+
+def test_switching_fast_alias_uses_base_metadata_without_sticky_tier(client):
+    from freehand.runtime import auth
+
+    base = "gpt-6.3-astra"
+    alias = base + "-fast"
+    (auth.home() / "models.json").write_text(json.dumps({
+        "models": {base: {"context_window": 272000}, alias: {"context_window": 1050000}},
+        "efforts": {"openai": {base: "low high max"}},
+    }))
+    session.save_setting("model", alias)
+    session.save_setting("reasoning_effort", "max")
+    controller = client.hub.controller(wb.create(client))
+    for selected in [alias, base, alias]:
+        if controller.agent.cfg["model"] != selected:
+            controller.configure("model", selected)
+        cfg = controller.agent.cfg
+        assert cfg["model"] == selected and cfg["context_window"] == 272000
+        assert session.model_efforts(cfg) == ["low", "high", "max"]
+        request = providers.Responses().body(controller.agent, True)
+        assert request["model"] == base
+        assert request.get("service_tier") == ("priority" if selected == alias else None)
+
+
+def test_explicit_fast_check_uses_the_same_target(monkeypatch):
+    import io
+    import urllib.request
+    from freehand import cli
+
+    bodies = []
+
+    def reply(request, timeout):
+        bodies.append(json.loads(request.data))
+        return io.BytesIO()
+
+    monkeypatch.setattr(urllib.request, "urlopen", reply)
+    monkeypatch.setattr(cli.runtime, "read_stream", lambda _: {"output": []})
+    cli.reasoning_round_trip("", "gpt-6.3-astra-fast", "https://api.openai.com/v1")
+    assert bodies[0]["model"] == "gpt-6.3-astra"
+    assert bodies[0]["service_tier"] == "priority"

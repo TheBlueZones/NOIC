@@ -259,6 +259,16 @@ class Responses:
     api_key_env = "OPENAI_API_KEY"
     image_part = "an input_image part"
 
+    @staticmethod
+    def target(model: str, api_base: Any, tier: str | None = None) -> dict[str, str]:
+        """The Fast suffix selects a processing tier at OpenAI; gateways own their deployment names."""
+        if (model.lower().endswith("-fast") and urllib.parse.urlparse(str(api_base or "")).hostname == "api.openai.com"
+                and re.fullmatch(r"gpt-(?:[4-9]|[1-9]\d+)(?:\.\d+)?(?:-[a-z0-9.]+)*-fast", model, re.I)):
+            model = model[:-5]
+            if tier in (None, "auto", "default"):
+                tier = "priority"
+        return {"model": model} if tier is None else {"model": model, "service_tier": tier}
+
     def user(self, parts: list[dict[str, Any]]) -> dict[str, Any]:
         return {"type": "message", "role": "user", "content": parts}
 
@@ -355,14 +365,13 @@ class Responses:
                  for it in self.sendable(model_items(agent.items))]
         effort = cfg.get("reasoning_effort") or "medium"
         body: dict[str, Any] = {
-            "model": deployment(cfg["model"], cfg.get("accounts")), "instructions": agent.prompt, "input": items, "tools": agent.tools,
+            **self.target(deployment(cfg["model"], cfg.get("accounts")), cfg.get("api_base"), cfg.get("service_tier")),
+            "instructions": agent.prompt, "input": items, "tools": agent.tools,
             "parallel_tool_calls": bool(cfg.get("parallel_tool_calls", True)),
             "reasoning": {"effort": effort},
             "store": False, "include": ["reasoning.encrypted_content"],
             "stream": bool(cfg.get("stream", True)) or plan,       # a ChatGPT sign-in requires streaming
         }
-        if cfg.get("service_tier") is not None:
-            body["service_tier"] = cfg["service_tier"]
         if cfg.get("reasoning_summary"):
             body["reasoning"]["summary"] = cfg["reasoning_summary"]
         if cfg.get("prompt_cache_key", True):
