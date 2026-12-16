@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui_commonmark = { version = "0.22", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "gif"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json"] }
 rfd = "0.15"
 serde_json = "1"
@@ -26,5 +26,20 @@ syntect = { version = "5.3", default-features = false, features = [
     "default-syntaxes", "default-themes", "regex-fancy",
 ] }
 
+roxmltree = "0.20"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "NSResponder", "NSEvent", "NSWindow", "NSPasteboard", "NSPasteboardItem", "block2",
+] }
+objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+arboard = "3.7"
+
 [features]
-window-test = []
+window-test = ["objc2-app-kit/NSApplication", "objc2-app-kit/NSGraphicsContext"]

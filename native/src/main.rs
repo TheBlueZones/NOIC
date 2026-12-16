@@ -1,12 +1,15 @@
 mod api;
 mod app;
+mod attachments;
 mod bridge;
 mod cards;
 mod chat;
 mod diagram;
+mod documents;
 mod drawings;
 mod flow;
 mod kroki;
+mod paste;
 mod ripple;
 mod snippet;
 mod workbench;

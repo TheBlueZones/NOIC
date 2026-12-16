@@ -23,16 +23,19 @@ pub struct Annotation {
     pub annotation: Option<String>,
 }
 
+#[derive(Default)]
 pub struct UserMessage {
     pub text: String,
     pub annotations: Vec<Annotation>,
+    pub pictures: Vec<String>,
+    pub image_count: usize,
 }
 
 impl From<&str> for UserMessage {
     fn from(body: &str) -> Self {
         Self::imported(body).unwrap_or_else(|| Self {
             text: body.into(),
-            annotations: vec![],
+            ..Default::default()
         })
     }
 }
@@ -60,7 +63,11 @@ impl UserMessage {
             .unwrap_or(request)
             .trim_start()
             .to_owned();
-        Some(Self { text, annotations })
+        Some(Self {
+            text,
+            annotations,
+            ..Default::default()
+        })
     }
 }
 
@@ -134,7 +141,23 @@ impl Conversation {
         let body = text(&event["text"]);
         match kind {
             "external" => self.restore(event),
-            "user" => self.messages.push(Message::User(body.into())),
+            "user" => {
+                let mut message = UserMessage::from(body);
+                message.pictures = rows(&event["pictures"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(crate::attachments::MAX_IMAGES)
+                    .map(str::to_owned)
+                    .collect();
+                message.image_count = event["images"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .min(crate::attachments::MAX_IMAGES as u64) as usize;
+                if message.image_count > 0 && body == "(see the image)" {
+                    message.text.clear();
+                }
+                self.messages.push(Message::User(message));
+            }
             "assistant" => {
                 let mut body = body.to_owned();
                 let parts = finish_reply(&self.messages, &mut body);

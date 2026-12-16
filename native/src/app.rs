@@ -1,3 +1,4 @@
+use crate::attachments::{self, Attachment, Content, Input, Loader};
 use crate::bridge::{Action, Bridge, Update};
 use crate::cards::{Cards, Key as BlockKey};
 use crate::chat::{Conversation, Message, UserMessage, rows, text};
@@ -10,6 +11,9 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Instant;
+#[path = "attachment_ui.rs"]
+mod attachment_ui;
+use attachment_ui::{Album, Preview};
 #[path = "sidebar.rs"]
 mod sidebar;
 use sidebar::Projects;
@@ -55,20 +59,17 @@ fn install_fonts(ctx: &Context) {
 #[derive(Default)]
 struct Draft {
     text: String,
-    images: Vec<PathBuf>,
+    attachments: Vec<Attachment>,
     replies: Vec<(String, String)>,
 }
 impl Draft {
     fn payload(&self, auto: bool, queue: bool) -> Result<Value, String> {
+        self.check()?;
         let mut files = Vec::new();
-        for path in &self.images {
-            if path.metadata().map_err(|_| "图片不可用")?.len() > 4 * 1024 * 1024 {
-                return Err("每张图片最大 4 MiB".into());
+        for attachment in &self.attachments {
+            if let Some(image) = attachment.image() {
+                files.push(json!({"name":attachment.name,"data":STANDARD.encode(&image.bytes)}));
             }
-            let data = std::fs::read(path).map_err(|_| "无法读取图片")?;
-            files.push(
-                json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"data":STANDARD.encode(data)}),
-            );
         }
         let mut parts = Vec::new();
         for (quote, reply) in &self.replies {
@@ -86,6 +87,11 @@ impl Draft {
             parts.push(self.text.trim().to_string());
         }
         let mut prompt = parts.join("\n\n");
+        for file in &self.attachments {
+            if let Some(Ok(Content::Text(body))) = &file.result {
+                attachments::append_text(&mut prompt, &file.name, body);
+            }
+        }
         if !prompt.is_empty() && !prompt.starts_with('/') {
             prompt.push_str("\n\n");
             prompt.push_str(RESTATE);
@@ -121,6 +127,11 @@ pub struct App {
     quoting: Option<usize>,
     drafts: std::collections::HashMap<String, Draft>,
     draft: Draft,
+    paste: crate::paste::Paste,
+    loader: Loader,
+    album: Album,
+    preview: Option<Preview>,
+    refocus_chat: bool,
     query: String,
     results: Value,
     title: String,
@@ -180,6 +191,11 @@ impl App {
             quoting: None,
             drafts: Default::default(),
             draft: Default::default(),
+            paste: crate::paste::Paste::new(ctx),
+            loader: Loader::new(ctx),
+            album: Album::default(),
+            preview: None,
+            refocus_chat: false,
             query: String::new(),
             results: Value::Null,
             title: String::new(),
@@ -222,7 +238,7 @@ impl App {
             return false;
         }
         let draft = std::mem::take(&mut self.draft);
-        if !draft.text.is_empty() || !draft.images.is_empty() || !draft.replies.is_empty() {
+        if !draft.text.is_empty() || !draft.attachments.is_empty() || !draft.replies.is_empty() {
             self.drafts.insert(self.draft_key(), draft);
         }
         if let Action::Home(folder) = &action {
@@ -230,6 +246,9 @@ impl App {
         }
         self.quoting = None;
         self.chat = Conversation::default();
+        self.album = Album::default();
+        self.preview = None;
+        self.refocus_chat = false;
         self.models = Value::Null;
         self.drawings.clear();
         self.markdown = Default::default();
@@ -251,6 +270,8 @@ impl App {
         {
             Ok(body) => {
                 self.error.clear();
+                let photos = self.draft.images().cloned().collect::<Vec<_>>();
+                self.album.outgoing = (!photos.is_empty()).then(|| (text(&body["text"]).into(), photos));
                 self.sending = true;
                 self.bridge.go(Action::Send(body));
             }
@@ -299,11 +320,18 @@ impl App {
                         self.error = e;
                     }
                     self.group = self.projects.group(id).into();
+                    self.album.reset_live();
                     self.chat.restore(&data);
                     self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
                     self.title = text(&self.chat.state["title"]).into();
                 }
+                Update::Picture(name, result) => self.album.loaded(&self.loader, name, result),
                 Update::Event(data) => {
+                    match text(&data["type"]) {
+                        "user" => self.album.incoming(&self.chat, &data, &self.loader),
+                        "external" => self.album.reset_live(),
+                        _ => {}
+                    }
                     self.chat.apply(&data);
                     match text(&data["type"]) {
                         "title" => self.title = text(&data["title"]).into(),
@@ -349,6 +377,7 @@ impl App {
                     self.loading = false;
                 }
                 Update::Error(err) => {
+                    self.album.outgoing = None;
                     self.error = err;
                     self.sending = false;
                     self.loading = false;
@@ -415,16 +444,18 @@ impl App {
                             ui.separator();
                             if ui
                                 .add_enabled(
-                                    !self.sending && self.draft.images.len() < 6,
-                                    caption(ui, "paperclip", "添加图片"),
+                                    !self.sending
+                                        && !self.loading
+                                        && self.draft.attachments.len() < attachments::MAX_ITEMS,
+                                    caption(ui, "paperclip", "添加图片或文件"),
                                 )
                                 .clicked()
-                                && let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("图片", &["png", "jpeg", "jpg", "webp"])
-                                    .pick_file()
                             {
-                                self.draft.images.push(path);
                                 ui.close();
+                                if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                                    self.attach(paths.into_iter().map(Input::File).collect());
+                                    self.refocus_chat = true;
+                                }
                             }
                             self.directory(ui);
                             if ui.add(caption(ui, "flow", "离线画布")).clicked() {
@@ -626,16 +657,12 @@ impl App {
                             }
                         });
                 }
-                if !self.draft.images.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        self.draft.images.retain(|path| {
-                            !ui.small_button(format!(
-                                "{}  ×",
-                                path.file_name().unwrap_or_default().to_string_lossy()
-                            ))
-                            .clicked()
-                        });
-                    });
+                if focused && !self.sending && !self.loading {
+                    self.attach(Draft::collect_long_pastes(ui.ctx()));
+                }
+                if attachment_ui::strip(ui, &mut self.draft, self.sending, &mut self.preview) {
+                    self.refocus_chat = true;
+                    ui.ctx().request_repaint();
                 }
                 let shortcut = composer_enter(ui.ctx(), input_id, focused);
                 let login = self.home["ready"] == false && self.chat.state.is_null();
@@ -665,8 +692,9 @@ impl App {
                     let can_send = editable
                         && !self.disconnected
                         && !needs_trust
+                        && self.draft.check().is_ok()
                         && (!self.draft.text.trim().is_empty()
-                            || !self.draft.images.is_empty()
+                            || !self.draft.attachments.is_empty()
                             || !self.draft.replies.is_empty());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
                         let label = if login {
@@ -784,7 +812,9 @@ impl App {
                             for (i, item) in self.chat.messages.iter().enumerate() {
                                 ui.push_id(i, |ui| match item {
                                     Message::User(body) => {
-                                        user_bubble(ui, body);
+                                        user_bubble(ui, body, &mut self.preview, |ui, preview| {
+                                            self.album.pictures(ui, body, i, &mut self.bridge, preview);
+                                        });
                                     }
                                     Message::Assistant(raw, parts) => {
                                         ui.horizontal(|ui| {
@@ -924,6 +954,12 @@ impl App {
             }
         }
         self.workbench.show(ctx, &mut self.bridge);
+        if self.preview.as_mut().is_some_and(|p| p.show(ctx)) {
+            self.preview = None;
+            // egui still excludes background widgets from focus on the frame after a modal closes.
+            self.refocus_chat = true;
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -1026,7 +1062,12 @@ fn send_button(ui: &mut Ui, enabled: bool) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn user_bubble(ui: &mut Ui, message: &UserMessage) -> egui::Response {
+fn user_bubble(
+    ui: &mut Ui,
+    message: &UserMessage,
+    preview: &mut Option<Preview>,
+    pictures: impl FnOnce(&mut Ui, &mut Option<Preview>),
+) -> egui::Response {
     let width = ui.available_width() * 0.82;
     let palette = ripple::palette(ui);
     // Right-align the frame, not its line layout: a horizontal row extends unbroken JSON past the column.
@@ -1043,9 +1084,17 @@ fn user_bubble(ui: &mut Ui, message: &UserMessage) -> egui::Response {
             })
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 7.;
-                let body = clean_prompt(&message.text);
+                pictures(ui, preview);
+                let (body, documents) = attachments::split_text(clean_prompt(&message.text));
+                for (name, text) in documents {
+                    if attachment_ui::document_button(ui, name, text) {
+                        *preview = Some(Preview::Text(name.into(), text.into()));
+                    }
+                }
                 if message.annotations.is_empty() {
-                    ui.add(egui::Label::new(body).halign(egui::Align::Min).wrap());
+                    if !body.is_empty() {
+                        ui.add(egui::Label::new(body).halign(egui::Align::Min).wrap());
+                    }
                     return;
                 }
                 ui.vertical(|ui| {
@@ -1096,9 +1145,10 @@ fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
 }
 
 impl eframe::App for App {
-    #[cfg(feature = "window-test")]
-    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        #[cfg(feature = "window-test")]
         self.probe.tour.input(input);
+        self.files(ctx, input);
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -1106,6 +1156,16 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.leave())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if self.refocus_chat {
+            if ctx.memory(|m| m.top_modal_layer().is_some()) {
+                ctx.request_repaint();
+            } else {
+                self.refocus_chat = false;
+                if self.accepts_drop(ctx) {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
+                }
+            }
         }
         if ctx.memory(|m| m.top_modal_layer().is_none()) {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
@@ -1133,6 +1193,9 @@ impl eframe::App for App {
             self.content(ctx);
         }
         self.panels(ctx);
+        let input_id = egui::Id::new("input-message");
+        self.paste
+            .enable(self.accepts_drop(ctx) && ctx.memory(|m| m.has_focus(input_id)));
         #[cfg(feature = "window-test")]
         self.probe(ctx);
         // Never let model-authored Markdown open a local executable or a custom URL handler.
@@ -1231,7 +1294,7 @@ mod tests {
                                  ## My request:\n"
                             );
                             for body in ["OK".into(), "长中文消息".repeat(64), "x".repeat(1200), annotated] {
-                                let row = user_bubble(ui, &body.as_str().into()).rect;
+                                let row = user_bubble(ui, &body.as_str().into(), &mut None, |_, _| {}).rect;
                                 assert!(row.width() <= width * 0.82 + 1., "{row:?} exceeds {width}");
                                 assert!((row.right() - right).abs() < 1.);
                                 assert!(body != "OK" || (row.height() < 65. && row.width() < 100.));
@@ -1355,3 +1418,7 @@ mod tests {
         assert_eq!(body["mode"], "queue");
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/probe/paste_test.rs"]
+mod paste_test;

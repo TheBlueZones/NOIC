@@ -6,10 +6,22 @@
   退出窗口不会中断正在运行的 Agent。模型配置由[配置 Skill](../skills/noic-config/SKILL.md) 和配置文件管理。
 - 打开或创建会话后，从右上角「工作台」进入「会话变更」「项目文件」或「Git」。
   新建会话用 `⌘/Ctrl + N`，收起侧栏用 `⌘/Ctrl + B`，`Enter` 发送，`Shift + Enter` 换行，仍支持 `⌘/Ctrl + Enter`。
-- 右上角「•••」可添加图片、选择工作目录、查看模型；已有会话可在「模型与思考」里切换模型和思考强度。
+- 右上角「•••」可添加图片或文件、选择工作目录、查看模型；已有会话可在「模型与思考」里切换模型和思考强度。
   新对话未登录时会保留草稿。运行 `noic login` 登录，点击「刷新」后再发送。
 - 内置核心为 `core/noic`，不需要另装 CLI。设置和会话在 `~/.noic/`，可用 `NOIC_HOME` 覆盖。
   可切换到本仓库的 NOIC Electron 版继续会话。两端均不读取或迁移上游 `~/.freehand/` 中的会话。
+
+### 粘贴与附件
+
+- 在 macOS 聊天输入框中按 `⌘V` 粘贴截图、复制的图片或 Finder 文件。也可以拖入文件，或用「••• → 添加图片或文件」多选。
+  仅在主动粘贴时读取剪贴板；点击缩略图可放大，点附件旁的 `×` 移除。纯图片也能按回车发送。
+- 短文字在光标处插入，保留换行、制表符和缩进。超过 2,000 字符或 30 行的粘贴内容折叠为文本附件。
+  可预览实际将发送的文字。文件只读取一次，发送时使用草稿中的副本。
+- 支持 PNG、JPEG、WebP、GIF、TIFF 等图片；TIFF 转为 PNG。单个文件最多 20 MB，图片超过模型限制时自动压缩。
+  每条消息最多 16 个附件，其中最多 8 张图，每张发送上限为模型限制与 4 MB 中的较小值。
+- UTF-8 文件、DOCX、XLSX、PPTX 在本地提取文字；macOS 还支持带文字层的 PDF、DOC、RTF、ODT 和 HTML。
+  发送的是文件名及提取正文，合计正文不超过 1 MB，不上传原始文档；不包含嵌入图片、原版式或扫描件 OCR。
+  附件仍在处理、出错或超限时不能发送，请先移除出错的附件。只在发送时将内容提交给模型服务。
 
 ### 配置与登录
 
@@ -112,6 +124,7 @@ cargo test --locked --manifest-path native/Cargo.toml -- --include-ignored
 cargo clippy --locked --manifest-path native/Cargo.toml --all-features --all-targets -- -D warnings
 uv run python native/tests/window.py
 uv run python native/tests/tour.py
+uv run python native/tests/paste.py  # macOS: 独立剪贴板和离线模型，不使用通用剪贴板
 ```
 
 窗口测试需要图形会话，使用临时工作区和脚本化本地模型，覆盖会话回放、绘图、编辑、暂存及提交确认。

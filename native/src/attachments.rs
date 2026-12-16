@@ -1,0 +1,300 @@
+//! Prepare immutable, send-ready copies. The original file may change between drop and send.
+use crate::documents;
+use eframe::egui::{self, ColorImage, Context, TextureHandle};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, imageops::FilterType};
+use std::io::{Cursor, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+
+pub const MAX_INPUT: usize = 20_000_000;
+pub const MAX_OUTPUT: usize = 4_000_000;
+pub const MAX_IMAGES: usize = 8;
+pub const MAX_ITEMS: usize = 16;
+const TOO_BIG: &str = "单个文件不能超过 20 MB";
+const INVALID: &str = "图片损坏或格式不支持";
+const PIXELS: &str = "图片分辨率过大（上限 4000 万像素）";
+
+pub enum Input {
+    File(PathBuf),
+    Bytes(String, Vec<u8>),
+    Text(String),
+    Error(&'static str),
+}
+
+impl Input {
+    pub fn name(&self) -> String {
+        let name = match self {
+            Self::File(path) => path.file_name().and_then(|n| n.to_str()).unwrap_or("文件"),
+            Self::Bytes(name, _) => name,
+            Self::Text(_) => "粘贴的文本",
+            Self::Error(_) => "附件",
+        };
+        name.rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("文件")
+            .replace(char::is_control, " ")
+    }
+
+    fn prepare(self, ctx: &Context, budget: usize) -> Result<Content, &'static str> {
+        let name = self.name();
+        let data = match self {
+            Self::Error(message) => return Err(message),
+            Self::Text(text) => return Ok(Content::Text(text.into())),
+            Self::Bytes(_, bytes) => bytes,
+            Self::File(path) => {
+                let info = path.symlink_metadata().map_err(|_| "无法访问文件")?;
+                if !info.is_file() {
+                    return Err("请添加普通文件，不支持文件夹和符号链接");
+                }
+                if info.len() > MAX_INPUT as u64 {
+                    return Err(TOO_BIG);
+                }
+                let mut data = Vec::new();
+                std::fs::File::open(path)
+                    .map_err(|_| "无法打开文件")?
+                    .take(MAX_INPUT as u64 + 1)
+                    .read_to_end(&mut data)
+                    .map_err(|_| "文件读取失败")?;
+                data
+            }
+        };
+        if data.len() > MAX_INPUT {
+            return Err(TOO_BIG);
+        }
+        let ext = Path::new(&name)
+            .extension()
+            .and_then(|t| t.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if let Ok(format) = image::guess_format(&data) {
+            return picture(ctx, data, format, budget).map(Content::Image);
+        }
+        if matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "tiff" | "tif" | "webp" | "heic"
+        ) {
+            return Err(INVALID);
+        }
+        documents::extract(&ext, &data).map(|s| Content::Text(s.into()))
+    }
+}
+
+#[derive(Clone)]
+pub struct Photo {
+    pub bytes: Arc<[u8]>,
+    pub thumb: TextureHandle,
+    pub size: [u32; 2],
+}
+
+#[derive(Clone)]
+pub enum Content {
+    Image(Photo),
+    Text(Arc<str>),
+}
+
+type Prepared = Result<Content, &'static str>;
+
+pub struct Attachment {
+    pub name: String,
+    pub result: Option<Prepared>,
+    pending: Option<mpsc::Receiver<Prepared>>,
+}
+
+impl Attachment {
+    pub fn from_photo(photo: Photo) -> Self {
+        Self {
+            name: String::new(),
+            result: Some(Ok(Content::Image(photo))),
+            pending: None,
+        }
+    }
+
+    pub fn poll(&mut self) {
+        if let Some(rx) = &self.pending {
+            self.result = Some(match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => Err("处理附件时出现错误"),
+                Ok(result) => result,
+            });
+            self.pending = None;
+        }
+    }
+}
+
+struct Job {
+    input: Input,
+    budget: usize,
+    reply: mpsc::Sender<Prepared>,
+}
+
+pub struct Loader(mpsc::SyncSender<Job>);
+
+impl Loader {
+    pub fn new(ctx: &Context) -> Self {
+        let (tx, jobs) = mpsc::sync_channel::<Job>(MAX_ITEMS);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            // Serial decoding bounds peak pixel memory when a whole set of images is dropped.
+            for job in jobs {
+                #[cfg(target_os = "macos")]
+                let result = objc2::rc::autoreleasepool(|_| job.input.prepare(&ctx, job.budget));
+                #[cfg(not(target_os = "macos"))]
+                let result = job.input.prepare(&ctx, job.budget);
+                if job.reply.send(result).is_ok() {
+                    ctx.request_repaint();
+                }
+            }
+        });
+        Self(tx)
+    }
+
+    pub fn submit(&self, input: Input, budget: usize) -> Attachment {
+        let name = input.name();
+        let mut attachment = Attachment {
+            name,
+            result: None,
+            pending: None,
+        };
+        match input {
+            Input::Text(t) if t.len() > documents::TEXT_LIMIT => {
+                attachment.result = Some(Err("请将文本拆分为每段不超过 1 MB"));
+            }
+            Input::Text(t) => attachment.result = Some(Ok(Content::Text(t.into()))),
+            Input::Error(e) => attachment.result = Some(Err(e)),
+            input => {
+                let (reply, rx) = mpsc::channel();
+                if self.0.try_send(Job { input, budget, reply }).is_ok() {
+                    attachment.pending = Some(rx);
+                } else {
+                    attachment.result = Some(Err("等待处理的附件过多，请稍后重试"));
+                }
+            }
+        }
+        attachment
+    }
+}
+
+fn decode(data: &[u8], format: ImageFormat) -> Result<DynamicImage, &'static str> {
+    let mut reader = ImageReader::with_format(Cursor::new(data), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256_000_000);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(|_| INVALID)?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 40_000_000 || decoder.total_bytes() > 256_000_000 {
+        return Err(PIXELS);
+    }
+    let orientation = decoder.orientation().map_err(|_| INVALID)?;
+    let mut pixels = DynamicImage::from_decoder(decoder).map_err(|_| INVALID)?;
+    pixels.apply_orientation(orientation);
+    Ok(pixels)
+}
+
+fn texture(ctx: &Context, img: &DynamicImage, side: u32) -> TextureHandle {
+    let img = img.thumbnail(side.min(img.width()), side.min(img.height())).to_rgba8();
+    let color = ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+    ctx.load_texture("attachment", color, egui::TextureOptions::LINEAR)
+}
+
+impl Photo {
+    pub fn preview(&self, ctx: &Context) -> Result<TextureHandle, &'static str> {
+        let img = decode(&self.bytes, image::guess_format(&self.bytes).map_err(|_| INVALID)?)?;
+        Ok(texture(ctx, &img, ctx.input(|i| i.max_texture_side.min(4096) as u32)))
+    }
+}
+
+pub fn picture(
+    ctx: &Context,
+    mut data: Vec<u8>,
+    format: ImageFormat,
+    budget: usize,
+) -> Result<Photo, &'static str> {
+    let mut img = decode(&data, format)?;
+    let budget = budget.min(MAX_OUTPUT);
+    if data.len() > budget || format == ImageFormat::Tiff {
+        if budget < 1024 {
+            return Err("当前模型的图片大小限制过低");
+        }
+        if img.width().max(img.height()) > 4096 {
+            img = img.resize(4096, 4096, FilterType::Triangle);
+        }
+        for _ in 0..8 {
+            data.clear();
+            if format == ImageFormat::Jpeg {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 90)
+                    .encode_image(&img)
+                    .map_err(|_| INVALID)?;
+            } else {
+                img.write_to(&mut Cursor::new(&mut data), ImageFormat::Png)
+                    .map_err(|_| INVALID)?;
+            }
+            if data.len() <= budget {
+                break;
+            }
+            let scale = ((budget as f64 / data.len() as f64).sqrt() * 0.96).min(0.9);
+            let side = |v| ((f64::from(v) * scale) as u32).max(1);
+            img = img.resize(side(img.width()), side(img.height()), FilterType::Triangle);
+        }
+        if data.len() > budget {
+            return Err("压缩后仍超出模型的图片大小限制");
+        }
+    }
+    Ok(Photo {
+        bytes: data.into(),
+        thumb: texture(ctx, &img, 180),
+        size: [img.width(), img.height()],
+    })
+}
+
+impl Attachment {
+    pub fn ready(&self) -> bool {
+        matches!(self.result, Some(Ok(_)))
+    }
+
+    pub fn image(&self) -> Option<&Photo> {
+        match self.result.as_ref()? {
+            Ok(Content::Image(photo)) => Some(photo),
+            _ => None,
+        }
+    }
+}
+
+// Text attachments travel as plain user content through the existing message protocol. A byte length
+// makes boundaries unambiguous even when the attachment itself contains Markdown or another attachment.
+pub fn append_text(prompt: &mut String, name: &str, text: &str) {
+    if !prompt.is_empty() {
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(&format!("【附件 · {name} · {} 字节】\n", text.len()));
+    prompt.push_str(text);
+}
+
+pub fn split_text(prompt: &str) -> (&str, Vec<(&str, &str)>) {
+    const START: &str = "【附件 · ";
+    let Some(index) = prompt.find(START) else {
+        return (prompt, vec![]);
+    };
+    let original = &prompt[..index];
+    if !original.is_empty() && !original.ends_with("\n\n") {
+        return (prompt, vec![]);
+    }
+    let mut rest = &prompt[index..];
+    let mut parts = vec![];
+    while !rest.is_empty() && parts.len() < MAX_ITEMS {
+        let Some((header, content)) = rest.strip_prefix(START).and_then(|s| s.split_once('\n')) else {
+            return (prompt, vec![]);
+        };
+        let Some((name, size)) = header.strip_suffix(" 字节】").and_then(|h| h.rsplit_once(" · ")) else {
+            return (prompt, vec![]);
+        };
+        let Some((body, tail)) = size.parse::<usize>().ok().and_then(|n| content.split_at_checked(n)) else {
+            return (prompt, vec![]);
+        };
+        parts.push((name, body));
+        rest = tail.strip_prefix("\n\n").unwrap_or(tail);
+    }
+    if !rest.is_empty() {
+        return (prompt, vec![]);
+    }
+    (original.strip_suffix("\n\n").unwrap_or(original), parts)
+}

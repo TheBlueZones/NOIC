@@ -8,6 +8,7 @@ pub(in crate::app) struct Tour {
     next: usize,
     submitted: usize,
     events: Vec<Event>,
+    drops: Vec<egui::DroppedFile>,
     press: Option<Pos2>,
     release: Option<Pos2>,
     delay: u8,
@@ -43,6 +44,7 @@ impl Tour {
             });
         }
         input.events.append(&mut self.events);
+        input.dropped_files.append(&mut self.drops);
     }
 }
 
@@ -50,6 +52,8 @@ enum Step {
     Click(&'static str),
     ClickFirst(&'static str),
     Hover(&'static str),
+    Paste(&'static str),
+    AttachmentCount(usize),
     Workspace,
     ContinueChat,
     ReopenChat,
@@ -62,6 +66,40 @@ enum Step {
 }
 
 use Step::*;
+const ATTACHMENTS: &[Step] = &[
+    Click("描述一个任务，或直接粘贴代码…"),
+    Paste("png"),
+    AttachmentCount(1),
+    Shot("paste", "@attachment"),
+    Click("@attachment"),
+    See("100%"),
+    Click("@plus"),
+    Shot("paste-zoom", "130%"),
+    Press(Key::Escape),
+    Press(Key::Enter),
+    See("收到图片"),
+    Shot("photo", "@attachment"),
+    Click("继续提问，或描述下一个任务…"),
+    Paste("file"),
+    Paste("drop"),
+    Paste("long"),
+    Paste("table"),
+    AttachmentCount(4),
+    Click("项目 说明.txt"),
+    See("文档内容"),
+    Press(Key::Escape),
+    Click("@close"),
+    AttachmentCount(3),
+    Shot("paste-mixed", "项目 说明.txt"),
+    Press(Key::Enter),
+    See("收到混合消息"),
+    ReopenChat,
+    Shot("paste-reopen", "项目 说明.txt"),
+    Click("@attachment"),
+    See("100%"),
+    Press(Key::Escape),
+];
+
 const STEPS: &[Step] = &[
     Shot("start", "新建对话"),
     Click("@plus"),
@@ -319,21 +357,59 @@ impl App {
             tour.delay -= 1;
             return;
         }
-        let Some(step) = STEPS.get(tour.next) else {
-            if tour.next == STEPS.len() {
+        let attachments = std::env::var("NOIC_UI_TOUR").as_deref() == Ok("attachments");
+        let steps = if attachments { ATTACHMENTS } else { STEPS };
+        let Some(step) = steps.get(tour.next) else {
+            if tour.next == steps.len() {
                 std::fs::write(Path::new(dir).join("tour.ok"), "OK").unwrap();
                 tour.next += 1;
-                let clicks = STEPS.iter().filter(|s| matches!(s, Click(_) | ClickFirst(_))).count();
-                let views = STEPS.iter().filter(|s| matches!(s, Shot(_, _))).count();
+                let clicks = steps.iter().filter(|s| matches!(s, Click(_) | ClickFirst(_))).count();
+                let views = steps.iter().filter(|s| matches!(s, Shot(_, _))).count();
                 eprintln!(
                     "UI walk: {} steps including {clicks} clicks and {views} views OK",
-                    STEPS.len()
+                    steps.len()
                 );
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
         match *step {
+            Paste(kind) => {
+                assert!(ctx.memory(|m| m.has_focus(egui::Id::new("input-message"))));
+                match kind {
+                    "drop" => {
+                        for name in ["screenshot.png", "other.png"] {
+                            tour.drops.push(egui::DroppedFile {
+                                path: Some(Path::new(dir).join(name)),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    "long" => tour.events.push(Event::Paste("  SELECT 1;\n".repeat(32))),
+                    #[cfg(target_os = "macos")]
+                    _ => {
+                        if !crate::paste::probe::post(Path::new(dir), kind) {
+                            tour.retries += 1;
+                            assert!(tour.retries < 180, "test window did not become main");
+                            return;
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    _ => unreachable!(),
+                }
+            }
+            AttachmentCount(n) => {
+                if self.draft.attachments.len() != n || self.draft.attachments.iter().any(|a| a.result.is_none()) {
+                    tour.retries += 1;
+                    assert!(
+                        tour.retries < 180,
+                        "expected {n} attachments, got {}",
+                        self.draft.attachments.len()
+                    );
+                    return;
+                }
+                self.draft.check().unwrap();
+            }
             Resize => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(800., 530.))),
             Workspace => {
                 let root = Path::new(text(&self.chat.state["cwd"])).canonicalize().unwrap();
@@ -403,7 +479,15 @@ impl App {
                     }
                 }
             }
-            Press(key) => tour.press_key(key),
+            Press(key) => {
+                if matches!(key, Key::Enter) && attachments {
+                    assert!(
+                        ctx.memory(|m| m.has_focus(egui::Id::new("input-message"))),
+                        "preview must return focus to chat"
+                    );
+                }
+                tour.press_key(key);
+            }
             Type(text) => tour.events.push(Event::Text(text.to_owned())),
             Hover(target) | ClickFirst(target) | Click(target) | See(target) | Shot(_, target) => {
                 if matches!(step, Shot("studio-split" | "compact-studio", _))
@@ -439,6 +523,14 @@ impl App {
                     return;
                 };
                 if let Shot(name, _) = step {
+                    if matches!(*name, "photo" | "paste-reopen") {
+                        let expected = if *name == "photo" { 1 } else { 3 };
+                        if controls.iter().filter(|(s, _)| s == "@attachment").count() < expected {
+                            tour.retries += 1;
+                            assert!(tour.retries < 200, "missing sent thumbnails");
+                            return;
+                        }
+                    }
                     if matches!(*name, "start" | "main-menu") {
                         assert!(
                             !controls.iter().any(|(s, _)| {

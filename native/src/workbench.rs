@@ -250,6 +250,10 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn prevent_leave(&mut self) -> bool {
         if self.writing.is_some() || self.editor.as_ref().is_some_and(Editor::dirty) {
             self.open = true;

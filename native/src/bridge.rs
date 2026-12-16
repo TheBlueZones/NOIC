@@ -13,6 +13,7 @@ pub enum Action {
     Home(Option<String>),
     Open(String),
     Send(Value),
+    Picture(String),
     Session(&'static str, Value),
     Global(&'static str, Value),
     Search(String),
@@ -30,6 +31,7 @@ pub enum Update {
     Overview(Value),
     Snapshot(Value),
     Event(Value),
+    Picture(String, Result<Vec<u8>, &'static str>),
     State(Value),
     #[cfg(feature = "window-test")]
     Settings(Value),
@@ -188,6 +190,12 @@ impl Worker {
                 self.id = None;
                 self.watch(id)?;
                 self.sink.send(Update::Overview(self.overview()?));
+            }
+            Action::Picture(name) => {
+                if let Some(id) = &self.id {
+                    let data = self.api.picture(id, &name);
+                    self.sink.send(Update::Picture(name, data));
+                }
             }
             Action::Send(body) => {
                 if self.id.is_none() {

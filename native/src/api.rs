@@ -1,7 +1,7 @@
 use crate::resources;
 use reqwest::blocking::{Client, Response};
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -101,6 +101,29 @@ impl Api {
     pub fn archived(&self, project: Option<&str>) -> Reply {
         let scope = project.map_or(("no_project", "1"), |path| ("path", path));
         self.query("archived", &[scope])
+    }
+
+    pub fn picture(&self, id: &str, name: &str) -> Result<Vec<u8>, &'static str> {
+        const ERROR: &str = "历史图片不可用";
+        let (index, ext) = name.split_once('.').ok_or(ERROR)?;
+        if index.len() != 4
+            || !index.bytes().all(|b| b.is_ascii_digit())
+            || !matches!(ext, "png" | "jpg" | "webp" | "gif")
+        {
+            return Err(ERROR);
+        }
+        let mut bytes = Vec::new();
+        self.client
+            .get(format!("{}/api/sessions/{id}/images/{name}", self.origin))
+            .bearer_auth(&self.bearer)
+            .timeout(Duration::from_secs(8))
+            .send()
+            .and_then(Response::error_for_status)
+            .map_err(|_| ERROR)?
+            .take(crate::attachments::MAX_INPUT as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ERROR)?;
+        Ok(bytes)
     }
 
     pub fn events(&self, id: &str) -> Result<Events, String> {
