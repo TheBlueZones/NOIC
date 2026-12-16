@@ -223,7 +223,9 @@ def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_
     workflow = (WORKFLOWS / "noic-macos.yml").read_text()
     assert "tags: ['noic-v*']" in workflow
     build = job(workflow, "package")
-    assert "runs-on: macos-15" in build and "persist-credentials: false" in build
+    assert "contains(github.ref_name, '+build.') && 'macos-26' || 'macos-15'" in build
+    assert 'test "$(uname -m)" = arm64' in build and "persist-credentials: false" in build
+    assert 'test "${GITHUB_REF_NAME%%+*}" = "noic-v$version"' in build
     assert "contents: write" not in build and "secrets." not in build
     assert build.index("cargo test --locked") < build.index("python native/bundle.py") < build.index("ditto -c")
     for path in ("MacOS/noic-desktop", "Resources/core/noic"):

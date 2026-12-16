@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-15
+    # A numbered rebuild can use the other ARM64 image if macOS 15 has no available runners.
+    runs-on: ${{ contains(github.ref_name, '+build.') && 'macos-26' || 'macos-15' }}
     timeout-minutes: 60
     env:
       UV_PYTHON: '3.12'
@@ -31,7 +32,10 @@ jobs:
           uv sync --locked --extra dev
           version=$(uv run --no-sync python -c 'from freehand import __version__; print(__version__)')
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            test "$GITHUB_REF_NAME" = "noic-v$version"
+            test "${GITHUB_REF_NAME%%+*}" = "noic-v$version"
+            if [[ "$GITHUB_REF_NAME" == *+* ]]; then
+              [[ "${GITHUB_REF_NAME#*+}" =~ ^build\.[1-9][0-9]*$ ]]
+            fi
           fi
           echo "PACKAGE=NOIC-$version-macos-arm64.zip" >> "$GITHUB_ENV"
       - name: Test the checked-out version

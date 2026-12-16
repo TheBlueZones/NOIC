@@ -157,6 +157,7 @@ uv run python native/tests/paste.py  # macOS: 独立剪贴板和离线模型，�
 在启用 GitHub Actions 的仓库中，向包含 `.github/workflows/noic-macos.yml` 的已测试提交推送
 `noic-vX.Y.Z` 标签，版本号需与客户端一致。工作流在 macOS ARM64 上运行测试、打包并校验
 `NOIC.app`，创建带 ZIP 和 SHA-256 校验文件的 GitHub 预发布草稿。新版本使用新标签，保留旧包。
+如果 macOS 15 构建机排队超时，可用同一版本的 `noic-vX.Y.Z+build.2` 标签在 macOS 26 ARM64 上重试。
 工作流进入默认分支后，也可在 Actions 中手动运行，仅生成构建产物。
 
 在同一目录下载 ZIP 和校验文件，运行 `shasum -a 256 -c NOIC-X.Y.Z-macos-arm64.zip.sha256`，
