@@ -226,7 +226,9 @@ def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_
     assert "runs-on: macos-15" in build and "persist-credentials: false" in build
     assert "contents: write" not in build and "secrets." not in build
     assert build.index("cargo test --locked") < build.index("python native/bundle.py") < build.index("ditto -c")
-    assert "lipo -verify_arch arm64" in build and "codesign --verify --deep --strict" in build
+    for path in ("MacOS/noic-desktop", "Resources/core/noic"):
+        assert f'lipo "$app/Contents/{path}" -verify_arch arm64' in build
+    assert "codesign --verify --deep --strict" in build
     draft = job(workflow, "draft")
     assert "needs: package" in draft and "if: github.ref_type == 'tag'" in draft
     assert draft.index("sha256sum -c") < draft.index("gh release create")

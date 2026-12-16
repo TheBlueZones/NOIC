@@ -40,12 +40,23 @@ jobs:
           cargo test --locked --manifest-path native/Cargo.toml
       - name: Build and validate the bundled core and offline renderers
         run: |
-          uv run --no-sync python native/bundle.py
+          set -o pipefail
+          log="$RUNNER_TEMP/native-bundle.log"
+          if ! uv run --no-sync python native/bundle.py 2>&1 | tee "$log"; then
+            tail -n 18 "$log" | while IFS= read -r line; do
+              echo "::error title=Native bundle::${line//%/%25}"
+            done
+            exit 1
+          fi
+      - name: Verify Apple Silicon binaries and signature
+        run: |
           app=build/NOIC.app
-          lipo -verify_arch arm64 "$app/Contents/MacOS/noic-desktop"
-          lipo -verify_arch arm64 "$app/Contents/Resources/core/noic"
+          lipo "$app/Contents/MacOS/noic-desktop" -verify_arch arm64
+          lipo "$app/Contents/Resources/core/noic" -verify_arch arm64
           codesign --verify --deep --strict "$app"
-          ditto -c -k --keepParent "$app" "$PACKAGE"
+      - name: Archive and checksum NOIC.app
+        run: |
+          ditto -c -k --keepParent build/NOIC.app "$PACKAGE"
           shasum -a 256 "$PACKAGE" > "$PACKAGE.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
