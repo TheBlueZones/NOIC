@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 type Groups = BTreeMap<String, Vec<String>>;
 
@@ -38,6 +38,16 @@ impl Projects {
             .find(|(_, list)| list.iter().any(|s| s == id))
             .map(|(name, _)| name.as_str())
             .unwrap_or_default()
+    }
+
+    pub(super) fn first_group(&self, tasks: &Value) -> Option<&str> {
+        if rows(&tasks["items"])
+            .iter()
+            .any(|row| row["archived"] != true && self.group(text(&row["id"])).is_empty())
+        {
+            return None;
+        }
+        self.groups.keys().next().map(String::as_str)
     }
 
     fn validate(&self, name: &str) -> Result<(), &'static str> {
@@ -97,16 +107,70 @@ enum Entry<'a> {
     Session(&'a Value),
 }
 
-fn relative_time(seconds: f64) -> String {
-    if seconds < 90. {
-        "刚刚".into()
-    } else if seconds < 3600. {
-        format!("{}m", (seconds / 60.).round())
-    } else if seconds < 86400. {
-        format!("{}h", (seconds / 3600.).round())
-    } else {
-        format!("{}d", (seconds / 86400.).round())
+pub(super) const PAGE: usize = 5;
+
+fn page_end(tasks: &[&Value], current: &Value, limit: usize) -> usize {
+    let active = tasks
+        .iter()
+        .position(|task| task["id"] == *current)
+        .map_or(0, |i| i + 1);
+    limit.max(active).min(tasks.len())
+}
+
+fn recent(tasks: &mut Vec<&Value>) {
+    tasks.retain(|task| task["archived"] != true);
+    tasks.sort_by(|a, b| {
+        (b["pinned"] == true).cmp(&(a["pinned"] == true)).then_with(|| {
+            b["updated"]
+                .as_f64()
+                .unwrap_or_default()
+                .total_cmp(&a["updated"].as_f64().unwrap_or_default())
+        })
+    });
+}
+
+fn project_tile(ui: &mut Ui, name: &str, index: usize, active: bool, busy: bool) -> egui::Response {
+    use egui::{Align2, FontId, Sense, StrokeKind};
+    let p = ripple::palette(ui);
+    let (rect, button) = ui.allocate_exact_size(vec2(40., 40.), Sense::click());
+    let tone = [0xe49c68, 0x83bd82, 0x59c3b1, 0xb193e8, 0x65b5d4, 0xe18aa9][index % 6];
+    let color = ripple::rgb(tone);
+    let label = if name.is_empty() { "未分类" } else { name };
+    if active || button.hovered() || button.has_focus() {
+        ui.painter().rect_filled(rect, 9, p.hover);
+        if active || button.has_focus() {
+            ui.painter()
+                .rect_stroke(rect, 9, Stroke::new(1.5_f32, p.ink), StrokeKind::Inside);
+        }
     }
+    let inner = rect.shrink(4.);
+    if name.is_empty() {
+        ripple::icon(ui, "folder", p.soft, 18.).paint_at(ui, inner.shrink(7.));
+    } else {
+        ui.painter().rect_filled(inner, 7, p.side.lerp_to_gamma(color, 0.24));
+        let initial = name.chars().next().unwrap().to_ascii_uppercase();
+        let ink = if ui.visuals().dark_mode {
+            color
+        } else {
+            color.lerp_to_gamma(p.ink, 0.5)
+        };
+        ui.painter().text(
+            inner.center(),
+            Align2::CENTER_CENTER,
+            initial,
+            FontId::proportional(16.),
+            ink,
+        );
+    }
+    if busy {
+        let pos = inner.right_bottom() - vec2(1., 1.);
+        ui.painter().circle_filled(pos, 5.5, p.side);
+        busy_dot(ui, pos);
+    }
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    button
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label)
 }
 
 // Keep the status in its own gutter so starting a task never moves the title.
@@ -130,7 +194,7 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
     let p = ripple::palette(ui);
     let id = ui.id();
     let project = matches!(entry, Entry::Project(..));
-    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 30.));
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 32.));
     let mut body = rect;
     let mut expanded = true;
     let mut secondary = false;
@@ -164,9 +228,9 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
         .as_ref()
         .is_some_and(|r| hovered || r.has_focus() || row.has_focus() || egui::Popup::menu(r).is_open());
     if selected && !project {
-        ui.painter().rect_filled(rect, 8, p.tint);
+        ui.painter().rect_filled(rect, 6, p.tint);
     } else if hovered || row.has_focus() || show_menu {
-        ui.painter().rect_filled(rect, 8, p.hover);
+        ui.painter().rect_filled(rect, 6, p.hover);
     }
     if let Some(toggle) = arrow {
         let glyph = if expanded { "down" } else { "right" };
@@ -188,18 +252,18 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
             let center = rect.left_center() + vec2(13., 0.);
             if session["busy"] == true {
                 busy_dot(ui, center);
-            } else if session["pinned"] == true {
-                ui.painter()
-                    .text(center, Align2::CENTER_CENTER, "★", FontId::proportional(12.), p.muted);
+            } else if matches!(text(&session["status"]), "failed" | "error" | "waiting") {
+                let tone = if session["status"] == "waiting" {
+                    0xe9a34b
+                } else {
+                    0xed7078
+                };
+                ui.painter().circle_filled(center, 3., ripple::rgb(tone));
             }
-            let age = session["updated"].as_f64().filter(|t| *t > 0.).map(|updated| {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs_f64();
-                relative_time(now - updated)
-            });
-            (if title.is_empty() { "新会话" } else { title }, age)
+            (
+                if title.is_empty() { "新会话" } else { title },
+                (session["pinned"] == true).then(|| "◆".to_owned()),
+            )
         }
     };
     let mut end = rect.right() - 8.;
@@ -215,7 +279,7 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
         );
         end = number.left() - 8.;
     }
-    let left = rect.left_center() + vec2(29., 0.);
+    let left = rect.left_center() + vec2(if project { 29. } else { 24. }, 0.);
     let label = egui::WidgetText::from(RichText::new(title).size(13.5)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
@@ -266,6 +330,25 @@ fn session_link(ui: &mut Ui, row: &Value, state: &Value) -> bool {
     .inner
 }
 
+fn project_menu(ui: &mut Ui, edit: &mut Option<ProjectDialog>, name: &str) {
+    if ui.button("重命名").clicked() {
+        *edit = Some(ProjectDialog {
+            old: name.into(),
+            name: name.into(),
+            ..Default::default()
+        });
+        ui.close();
+    }
+    if ui.button("删除项目，保留会话").clicked() {
+        *edit = Some(ProjectDialog {
+            old: name.into(),
+            deleting: true,
+            ..Default::default()
+        });
+        ui.close();
+    }
+}
+
 impl App {
     pub(super) fn poll_sessions(&mut self, ctx: &Context) {
         let now = Instant::now();
@@ -282,21 +365,115 @@ impl App {
         }
     }
 
+    fn ticket(&self) -> Option<&Value> {
+        let id = self.linked.as_deref()?;
+        rows(&self.tasks["development"]).iter().find(|t| t["id"] == id)
+    }
+
+    pub(super) fn start_here(&mut self) {
+        if let Some(ticket) = self.ticket() {
+            let path = text(&ticket["active"]).to_owned();
+            if self.navigate(Action::Home(Some(path))) {
+                self.group.clear();
+            }
+        } else {
+            self.new_chat(self.group.clone());
+        }
+    }
+
     pub(super) fn sidebar(&mut self, ctx: &Context) {
         let mut open = None;
-        let mut new_group = None;
-        let mut development = None;
+        let mut new_here = false;
+        let mut request = None;
         let mut move_to = None;
+        let mut choose = None;
+        let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
+        for task in rows(&self.tasks["items"]) {
+            groups
+                .entry(self.projects.group(text(&task["id"])))
+                .or_default()
+                .push(task);
+        }
+        for group in groups.values_mut() {
+            recent(group);
+        }
+        let tickets = rows(&self.tasks["development"]);
+        let mut linked = BTreeMap::new();
+        for ticket in tickets {
+            let mut members = rows(&self.tasks["items"])
+                .iter()
+                .filter(|t| rows(&ticket["sessions"]).contains(&t["id"]))
+                .collect();
+            recent(&mut members);
+            linked.insert(text(&ticket["id"]), members);
+        }
+        let rail = egui::SidePanel::left("workspaces")
+            .exact_width(60.)
+            .resizable(false)
+            .frame(Frame::new().fill(self.palette.base).inner_margin(10));
+        rail.show(ctx, |ui| {
+            ui.add_space(3.);
+            ui.spacing_mut().item_spacing.y = 8.;
+            ScrollArea::vertical()
+                .id_salt("tiles")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (i, (name, idea)) in self
+                        .projects
+                        .groups
+                        .keys()
+                        .map(|n| (n.as_str(), false))
+                        .chain(tickets.iter().map(|t| (text(&t["id"]), true)))
+                        .chain([("", false)])
+                        .enumerate()
+                    {
+                        let active = if idea {
+                            self.linked.as_deref() == Some(name)
+                        } else {
+                            self.linked.is_none() && name == self.group
+                        };
+                        let items = if idea { linked.get(name) } else { groups.get(name) };
+                        let busy = items.is_some_and(|list| list.iter().any(|t| t["busy"] == true));
+                        let tile = ui
+                            .push_id((name, idea), |ui| project_tile(ui, name, i, active, busy))
+                            .inner;
+                        if tile.clicked() && (!active || self.search_open) {
+                            let first = items.and_then(|list| list.first()).map(|t| text(&t["id"]).to_owned());
+                            choose = Some((name.to_owned(), idea, first));
+                        }
+                        if !idea && !name.is_empty() {
+                            tile.context_menu(|ui| project_menu(ui, &mut self.edit_group, name));
+                        }
+                    }
+                    ui.vertical_centered(|ui| {
+                        if tool(ui, "plus", "新建项目分类") {
+                            self.edit_group = Some(ProjectDialog::default());
+                        }
+                    });
+                });
+        });
+        let ticket = self
+            .linked
+            .as_deref()
+            .and_then(|id| tickets.iter().find(|t| t["id"] == id));
+        let active = ticket.map(|t| text(&t["id"])).unwrap_or(&self.group);
+        let tasks = if ticket.is_some() {
+            linked.get(active)
+        } else {
+            groups.get(active)
+        };
+        let tasks = tasks.map(Vec::as_slice).unwrap_or_default();
+        let label = if active.is_empty() { "未分类" } else { active };
         egui::SidePanel::left("projects")
-            .default_width(264.)
-            .width_range(220.0..=385.)
+            .default_width(236.)
+            .width_range(202.0..=330.)
             .frame(Frame::new().fill(self.palette.side).inner_margin(12))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 3.;
+                ui.spacing_mut().item_spacing.y = 4.;
                 ui.add_space(4.);
                 ui.horizontal(|ui| {
                     ui.add_space(8.);
-                    self.logo(ui, 92.);
+                    ui.image((self.mark[self.dark as usize].id(), vec2(86., 86. * 74. / 253.)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let hint = if cfg!(target_os = "macos") {
                             "收起侧栏  ⌘B"
@@ -308,15 +485,22 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(14.);
+                ui.add_space(12.);
                 let (new, search) = if cfg!(target_os = "macos") {
                     ("⌘N", "⌘K")
                 } else {
                     ("Ctrl+N", "Ctrl+K")
                 };
-                if ripple::nav(ui, "new", "新建对话", new, false) {
-                    new_group = Some(self.group.clone());
-                }
+                let width = ui.available_width();
+                let rect = egui::Rect::from_min_size(ui.next_widget_position(), vec2(width, 36.));
+                ui.painter().rect_filled(rect, 8, self.palette.surface);
+                ui.painter().rect_stroke(
+                    rect,
+                    8,
+                    Stroke::new(1_f32, self.palette.border),
+                    egui::StrokeKind::Inside,
+                );
+                new_here = ripple::nav(ui, "new", "新建对话", new, false);
                 let toggle_search = ripple::nav(ui, "search", "搜索对话", search, self.search_open);
                 if toggle_search {
                     self.search_open = !self.search_open;
@@ -335,7 +519,7 @@ impl App {
                         search.request_focus();
                     }
                     if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.is_empty() {
-                        self.dispatch(Action::Search(self.query.clone()));
+                        request = Some(Action::Search(self.query.clone()));
                     }
                     if search.changed() {
                         self.results = Value::Null;
@@ -346,40 +530,34 @@ impl App {
                         self.search_open = false;
                     }
                 }
-                if ripple::nav(ui, "flow", "图表", "", false) {
-                    self.cards.open_studio(0);
-                }
-                if ripple::nav(ui, "code", "代码", "", false) {
-                    if self.chat.state["id"].is_string() {
-                        self.workbench.open(&mut self.bridge);
-                    } else {
-                        self.drawings.note = "选择一个已有会话即可打开项目工作台".into();
+                ui.columns(2, |cols| {
+                    if ripple::nav(&mut cols[0], "flow", "图表", "", false) {
+                        self.cards.open_studio(0);
                     }
-                }
-                ui.add_space(16.);
-                ui.horizontal(|ui| {
-                    ui.add_space(8.);
-                    ui.label(RichText::new("项目").size(12.).color(self.palette.faint));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tool(ui, "plus", "新建项目分类") {
-                            self.edit_group = Some(ProjectDialog::default());
+                    if ripple::nav(&mut cols[1], "code", "代码", "", false) {
+                        if self.chat.state["id"].is_string() {
+                            self.workbench.open(&mut self.bridge);
+                        } else {
+                            self.drawings.note = "选择一个已有会话即可打开项目工作台".into();
                         }
-                    });
+                    }
                 });
+                ui.add_space(6.);
+                ui.separator();
                 if !self.task_error.is_empty() {
                     ui.weak(&self.task_error);
                 }
+                let scope = (ticket.is_some(), active);
                 ScrollArea::vertical()
-                    .id_salt("session-list")
-                    .max_height((ui.available_height() - 48.).max(1.))
+                    .id_salt(("session-list", scope, &self.query))
+                    .max_height((ui.available_height() - 50.).max(1.))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.;
                         if !self.results.is_null() {
                             ui.weak("搜索结果");
                             for row in rows(&self.results["hits"]) {
                                 if session_link(ui, row, &self.chat.state) {
-                                    open = Some(text(&row["id"]).to_string());
+                                    open = Some(text(&row["id"]).to_owned());
                                 }
                             }
                             if rows(&self.results["hits"]).is_empty() {
@@ -387,118 +565,95 @@ impl App {
                             }
                             return;
                         }
-                        self.cards.conversation_links(ui);
-                        for ticket in rows(&self.tasks["development"]) {
-                            let id = text(&ticket["id"]);
-                            let active = text(&ticket["active"]);
-                            let folder = std::path::Path::new(active).file_name().unwrap_or_default();
-                            let sessions = rows(&ticket["sessions"]);
-                            ui.push_id(("linked-project", id), |ui| {
-                                let heading = format!("{id} · {}", folder.to_string_lossy());
-                                if ui
-                                    .add(Button::new(RichText::new(heading).strong()).frame(false).truncate())
-                                    .on_hover_text(format!("在 IDEA 当前工作树中新建会话：{active}"))
-                                    .clicked()
-                                {
-                                    development = Some(active.to_owned());
-                                }
-                                for row in rows(&self.tasks["items"]) {
-                                    if row["archived"] != true
-                                        && sessions.contains(&row["id"])
-                                        && session_link(ui, row, &self.chat.state)
+                        let menu = (ticket.is_none() && !active.is_empty())
+                            .then_some(|ui: &mut Ui| project_menu(ui, &mut self.edit_group, active));
+                        let (clicked, expanded) = ui
+                            .push_id(("heading", scope), |ui| {
+                                tree_row(ui, Entry::Project(label, tasks.len()), true, menu)
+                            })
+                            .inner;
+                        if clicked {
+                            new_here = true;
+                        }
+                        if let Some(t) = ticket {
+                            let path = text(&t["active"]);
+                            let folder = std::path::Path::new(path).file_name().unwrap_or_default();
+                            ui.add(
+                                egui::Label::new(RichText::new(folder.to_string_lossy()).weak().size(12.))
+                                    .truncate(),
+                            )
+                            .on_hover_text(path);
+                        }
+                        if expanded {
+                            let end = page_end(tasks, &self.chat.state["id"], self.session_limit);
+                            for row in &tasks[..end] {
+                                let id = text(&row["id"]);
+                                ui.push_id(("session", id), |ui| {
+                                    let menu = |ui: &mut Ui| {
+                                        ui.weak("移至项目");
+                                        for target in self.projects.groups.keys().map(String::as_str).chain([""]) {
+                                            let label = if target.is_empty() { "未分类" } else { target };
+                                            if ui
+                                                .selectable_label(self.projects.group(id) == target, label)
+                                                .clicked()
+                                            {
+                                                move_to = Some((id.to_owned(), target.to_owned()));
+                                                ui.close();
+                                            }
+                                        }
+                                    };
+                                    if tree_row(ui, Entry::Session(row), self.chat.state["id"] == id, Some(menu)).0
                                     {
-                                        open = Some(text(&row["id"]).to_owned());
-                                    }
-                                }
-                                ui.separator();
-                            });
-                        }
-                        let mut grouped = BTreeMap::<&str, Vec<&Value>>::new();
-                        for row in rows(&self.tasks["items"]) {
-                            if row["archived"] != true {
-                                grouped
-                                    .entry(self.projects.group(text(&row["id"])))
-                                    .or_default()
-                                    .push(row);
-                            }
-                        }
-                        for name in self.projects.groups.keys().map(String::as_str).chain([""]) {
-                            let label = if name.is_empty() {
-                                "最近对话 · 未分类"
-                            } else {
-                                name
-                            };
-                            let mut tasks = grouped.remove(name).unwrap_or_default();
-                            tasks.sort_by_key(|row| row["pinned"] != true);
-                            ui.push_id(name, |ui| {
-                                let menu = (!name.is_empty()).then_some(|ui: &mut Ui| {
-                                    if ui.button("重命名").clicked() {
-                                        self.edit_group = Some(ProjectDialog {
-                                            old: name.into(),
-                                            name: name.into(),
-                                            ..Default::default()
-                                        });
-                                        ui.close();
-                                    }
-                                    if ui.button("删除项目，保留会话").clicked() {
-                                        self.edit_group = Some(ProjectDialog {
-                                            old: name.into(),
-                                            deleting: true,
-                                            ..Default::default()
-                                        });
-                                        ui.close();
+                                        open = Some(id.to_owned());
                                     }
                                 });
-                                let (clicked, expanded) =
-                                    tree_row(ui, Entry::Project(label, tasks.len()), self.group == name, menu);
-                                if clicked {
-                                    new_group = Some(name.to_owned());
-                                }
-                                if !expanded {
-                                    return;
-                                }
-                                for row in tasks {
-                                    let id = text(&row["id"]);
-                                    ui.push_id(id, |ui| {
-                                        let menu = |ui: &mut Ui| {
-                                            ui.weak("移至项目");
-                                            for target in
-                                                self.projects.groups.keys().map(String::as_str).chain([""])
-                                            {
-                                                let label = if target.is_empty() { "未分类" } else { target };
-                                                if ui.selectable_label(target == name, label).clicked() {
-                                                    move_to = Some((id.to_owned(), target.to_owned()));
-                                                    ui.close();
-                                                }
-                                            }
-                                        };
-                                        let selected = self.chat.state["id"] == id;
-                                        if tree_row(ui, Entry::Session(row), selected, Some(menu)).0 {
-                                            open = Some(id.to_owned());
-                                        }
-                                    });
-                                }
-                                ui.add_space(6.);
-                            });
+                            }
+                            if tasks.is_empty() {
+                                ui.add_space(4.);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(14.);
+                                    ui.weak("暂无会话");
+                                });
+                            } else if end < tasks.len() && ripple::nav(ui, "down", "加载更多", "", false) {
+                                self.session_limit = end + PAGE;
+                            }
+                        }
+                        if self.chat.state["id"].is_string() {
+                            ui.add_space(8.);
+                            self.cards.conversation_links(ui);
                         }
                     });
                 ui.add_space(6.);
                 if ripple::nav(ui, "inbox", "已归档", "", self.show_archive) {
                     self.show_archive = true;
                     self.archive = Value::Null;
-                    self.dispatch(Action::Archived);
+                    request = Some(Action::Archived);
                 }
             });
+        if let Some(action) = request {
+            self.dispatch(action);
+        }
         if let Some(id) = open {
             self.navigate(Action::Open(id));
         }
-        if let Some(path) = development
-            && self.navigate(Action::Home(Some(path)))
-        {
-            self.group.clear();
+        if let Some((name, idea, first)) = choose {
+            let path = || {
+                rows(&self.tasks["development"])
+                    .iter()
+                    .find(|t| t["id"] == name)
+                    .map(|t| text(&t["active"]).to_owned())
+            };
+            let action = first
+                .map(Action::Open)
+                .unwrap_or_else(|| Action::Home(if idea { path() } else { None }));
+            if self.navigate(action) {
+                self.session_limit = PAGE;
+                self.linked = idea.then(|| name.clone());
+                self.group = if idea { String::new() } else { name };
+            }
         }
-        if let Some(group) = new_group {
-            self.new_chat(group);
+        if new_here {
+            self.start_here();
         }
         if let Some((id, group)) = move_to {
             if let Err(e) = self.projects.assign(&id, &group) {
@@ -612,16 +767,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_age_matches_the_web_minute_and_hour_cutoffs() {
-        for (seconds, expected) in [(-2., "刚刚"), (89., "刚刚"), (90., "2m"), (3600., "1h"), (86400., "1d")] {
-            assert_eq!(relative_time(seconds), expected);
-        }
+    fn projects_page_pinned_and_recent_sessions_without_hiding_the_active_one() {
+        let items: Vec<_> = (0..13)
+            .map(|i| json!({"id":i,"updated":i,"pinned":i==0,"archived":i==11}))
+            .collect();
+        let mut tasks = items.iter().collect();
+        recent(&mut tasks);
+        assert_eq!(tasks.len(), 12);
+        assert_eq!(tasks[0]["id"], 0);
+        assert_eq!(tasks[1]["id"], 12);
+        assert_eq!(tasks[2]["id"], 10);
+        assert_eq!(page_end(&tasks, &Value::Null, PAGE), 5);
+        assert_eq!(page_end(&tasks, &json!(12), 2 * PAGE), 10);
+        assert_eq!(page_end(&tasks, &json!(1), PAGE), 12);
+        assert_eq!(page_end(&[], &Value::Null, PAGE), 0);
     }
 
     #[test]
-    fn status_and_time_leave_room_for_long_session_titles() {
+    fn status_and_pin_leave_room_for_long_session_titles() {
         let ctx = Context::default();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
         let viewport = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(212., 120.))),
             ..Default::default()
@@ -629,9 +793,7 @@ mod tests {
         let output = ctx.run(viewport, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 for busy in [false, true] {
-                    let row = json!({
-                        "id": busy.to_string(), "title": "long ".repeat(50), "busy": busy, "updated": now - 7200.
-                    });
+                    let row = json!({"id":busy.to_string(),"title":"long ".repeat(50),"busy":busy,"pinned":true});
                     session_link(ui, &row, &Value::Null);
                 }
             });
@@ -645,13 +807,13 @@ mod tests {
             })
             .collect();
         let titles: Vec<_> = labels.iter().filter(|t| t.galley.text().starts_with("long")).collect();
+        let pins: Vec<_> = labels.iter().filter(|t| t.galley.text() == "◆").collect();
         assert_eq!(titles.len(), 2);
         assert_eq!(titles[0].pos.x, titles[1].pos.x);
-        let times: Vec<_> = labels.iter().filter(|t| t.galley.text() == "2h").collect();
-        assert_eq!(times.len(), 2);
-        for (title, time) in titles.iter().zip(times) {
+        assert_eq!(pins.len(), 2);
+        for (title, pin) in titles.iter().zip(pins) {
             assert!(title.galley.elided);
-            assert!(title.pos.x + title.galley.size().x < time.pos.x);
+            assert!(title.pos.x + title.galley.size().x < pin.pos.x);
         }
     }
 }

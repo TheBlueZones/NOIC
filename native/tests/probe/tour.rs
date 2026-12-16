@@ -137,6 +137,7 @@ const STEPS: &[Step] = &[
     Click("删除项目，保留会话"),
     See("删除项目"),
     Click("删除项目"),
+    ClickFirst("界"),
     RightClick("界面验收"),
     Click("重命名"),
     Shot("rename", "重命名项目"),
@@ -616,7 +617,7 @@ impl App {
                     step,
                     RightClick(_) | Hover("临时分类") | Hover("$session") | Click("界面验收组")
                 ) {
-                    controls.retain(|(_, pos)| pos.x < 252.);
+                    controls.retain(|(_, pos)| pos.x < 297.);
                 }
                 let target = if target == "$session" {
                     text(&self.tasks["items"][0]["title"]).trim()
@@ -660,7 +661,7 @@ impl App {
                     }
                     if *name == "sidebar-hover" {
                         assert_eq!(controls.iter().filter(|(s, _)| s == "@more").count(), 1);
-                        assert!(pos.x > 200. && pos.x < 252.);
+                        assert!(pos.x > 224. && pos.x < 297.);
                     }
                     if *name == "sidebar-collapsed" {
                         let title = text(&self.tasks["items"][0]["title"]);

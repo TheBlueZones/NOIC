@@ -126,6 +126,8 @@ pub struct App {
     models: Value,
     cwd: Option<String>,
     group: String,
+    linked: Option<String>,
+    session_limit: usize,
     projects: Projects,
     edit_group: Option<sidebar::ProjectDialog>,
     tasks: Value,
@@ -189,6 +191,8 @@ impl App {
             models: Value::Null,
             cwd: None,
             group: String::new(),
+            linked: None,
+            session_limit: sidebar::PAGE,
             projects,
             edit_group: None,
             tasks: Value::Null,
@@ -234,6 +238,10 @@ impl App {
 
     fn new_chat(&mut self, group: String) {
         if self.navigate(Action::Home(None)) {
+            if self.group != group || self.linked.is_some() {
+                self.session_limit = sidebar::PAGE;
+            }
+            self.linked = None;
             self.group = group;
         }
     }
@@ -390,6 +398,24 @@ impl App {
                     }
                 }
                 Update::Tasks(Ok(data)) => {
+                    if self.tasks.is_null()
+                        && self.chat.state.is_null()
+                        && self.group.is_empty()
+                        && self.cwd.is_none()
+                        && self.draft.is_empty()
+                        && !self.sending
+                        && let Some(name) = self.projects.first_group(&data)
+                    {
+                        self.group = name.to_owned();
+                    }
+                    if self.linked.is_some()
+                        && !rows(&data["development"])
+                            .iter()
+                            .any(|t| t["id"].as_str() == self.linked.as_deref())
+                    {
+                        self.linked = None;
+                        self.session_limit = sidebar::PAGE;
+                    }
                     self.tasks = data;
                     self.task_error.clear();
                 }
@@ -403,7 +429,21 @@ impl App {
                     {
                         self.error = e;
                     }
-                    self.group = self.projects.group(id).into();
+                    let group = self.projects.group(id);
+                    if self.group != group {
+                        self.session_limit = sidebar::PAGE;
+                    }
+                    self.group = group.into();
+                    if self.linked.is_some()
+                        && !self.sending
+                        && !rows(&self.tasks["development"]).iter().any(|ticket| {
+                            ticket["id"].as_str() == self.linked.as_deref()
+                                && rows(&ticket["sessions"]).contains(&data["state"]["id"])
+                        })
+                    {
+                        self.linked = None;
+                        self.session_limit = sidebar::PAGE;
+                    }
                     self.album.reset_live();
                     self.chat.restore(&data);
                     self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
@@ -440,6 +480,7 @@ impl App {
                             self.models = Value::Null;
                             self.title.clear();
                             self.group.clear();
+                            self.linked = None;
                             self.cwd = None;
                             self.sending = false;
                             if !self.workbench.prevent_leave() {
@@ -1347,7 +1388,7 @@ impl eframe::App for App {
         }
         if ctx.memory(|m| m.top_modal_layer().is_none()) {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
-                self.new_chat(self.group.clone());
+                self.start_here();
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
                 self.sidebar = !self.sidebar;
@@ -1629,6 +1670,8 @@ mod tests {
             models: Value::Null,
             cwd: None,
             group: String::new(),
+            linked: None,
+            session_limit: sidebar::PAGE,
             projects: Projects::load(dir.path().join("native-projects.json")).unwrap(),
             edit_group: None,
             tasks: Value::Null,
