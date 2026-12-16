@@ -83,27 +83,6 @@ impl Projects {
     }
 }
 
-pub(super) fn phase(row: &Value) -> &'static str {
-    if row["busy"] == true {
-        match text(&row["doing"]["kind"]) {
-            "thinking" => "思考中",
-            "writing" => "回复中",
-            "command" => "执行命令",
-            "tool" => "调用工具",
-            "compacting" => "压缩上下文",
-            "retrying" => "重试中",
-            _ => "处理中",
-        }
-    } else {
-        match text(&row["status"]) {
-            "replied" | "done" => "已完成",
-            "error" | "failed" => "出错",
-            "interrupted" | "cancelled" => "已停止",
-            _ => "空闲",
-        }
-    }
-}
-
 #[derive(Default)]
 pub(super) struct ProjectDialog {
     old: String,
@@ -114,11 +93,11 @@ pub(super) struct ProjectDialog {
 }
 
 impl App {
-    pub(super) fn activity(&mut self, ctx: &Context) {
+    pub(super) fn poll_sessions(&mut self, ctx: &Context) {
         let now = Instant::now();
         if self.next_poll <= now && !self.disconnected && !self.loading {
             self.bridge.go(Action::Tasks);
-            self.next_poll = now + Duration::from_secs(if self.floating { 2 } else { 12 });
+            self.next_poll = now + Duration::from_secs(12);
         }
         if !self.disconnected {
             ctx.request_repaint_after(
@@ -126,66 +105,6 @@ impl App {
                     .saturating_duration_since(now)
                     .max(Duration::from_millis(250)),
             );
-        }
-        if !self.floating {
-            return;
-        }
-        let mut open = None;
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("noic-progress"),
-            egui::ViewportBuilder::default()
-                .with_title("NOIC · 会话进度")
-                .with_inner_size([340., 330.])
-                .with_min_inner_size([250., 140.])
-                .with_always_on_top(),
-            |ctx, _| {
-                if ctx.input(|i| i.viewport().close_requested()) {
-                    self.floating = false;
-                }
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let tasks = rows(&self.tasks["items"]);
-                    let busy = tasks.iter().filter(|s| s["busy"] == true).count();
-                    ui.horizontal(|ui| {
-                        self.logo(ui, 65.);
-                        ui.strong(format!("{busy} 个会话进行中"));
-                    });
-                    if self.disconnected || !self.task_error.is_empty() {
-                        ui.label("进度暂时无法刷新");
-                    }
-                    if tasks.is_empty() {
-                        ui.weak("暂无会话");
-                    }
-                    ScrollArea::vertical().show(ui, |ui| {
-                        for row in tasks
-                            .iter()
-                            .filter(|r| r["busy"] == true)
-                            .chain(tasks.iter().filter(|r| r["busy"] != true && r["archived"] != true))
-                        {
-                            ui.separator();
-                            ui.horizontal(|ui| {
-                                if row["busy"] == true {
-                                    ui.spinner();
-                                }
-                                ui.colored_label(self.palette.accent, phase(row));
-                                let name = self.projects.group(text(&row["id"]));
-                                ui.add(egui::Label::new(RichText::new(name).weak()).truncate())
-                                    .on_hover_text(name);
-                            });
-                            if session_row(ui, row, &self.chat.state) {
-                                open = Some(text(&row["id"]).to_owned());
-                            }
-                            if let Some(label) = row["doing"]["label"].as_str() {
-                                ui.add(egui::Label::new(RichText::new(label).small().weak()).truncate());
-                            }
-                        }
-                    });
-                });
-            },
-        );
-        if let Some(id) = open {
-            self.navigate(Action::Open(id));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 
@@ -266,7 +185,7 @@ impl App {
                     ui.weak(&self.task_error);
                 }
                 ScrollArea::vertical()
-                    .max_height((ui.available_height() - 73.).max(60.))
+                    .id_salt("session-list")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if !self.results.is_null() {
@@ -400,32 +319,6 @@ impl App {
                             self.bridge.go(Action::Archived);
                         }
                     });
-                ui.separator();
-                ui.add_space(6.);
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(35., 35.), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 17., self.palette.action);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "N",
-                        egui::FontId::proportional(16.),
-                        self.palette.base,
-                    );
-                    ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - 45.).max(70.));
-                        ui.label(RichText::new("NOIC").size(13.).strong());
-                        ui.small("本地工作区");
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().button_padding = vec2(5., 4.);
-                        if tool(ui, "activity", "进度悬浮窗") {
-                            self.floating = !self.floating;
-                            self.next_poll = Instant::now();
-                            ctx.request_repaint();
-                        }
-                    });
-                });
             });
         if let Some(id) = open {
             self.navigate(Action::Open(id));

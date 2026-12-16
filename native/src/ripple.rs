@@ -19,33 +19,19 @@ pub struct Palette {
     pub code: Color32,
     pub grid: Color32,
     pub tile: Color32,
-    pub action: Color32,
 }
 
 impl Palette {
     pub fn new(dark: bool) -> Self {
-        let [
-            base,
-            side,
-            surface,
-            border,
-            accent,
-            tint,
-            ink,
-            muted,
-            code,
-            grid,
-            tile,
-            action,
-        ] = if dark {
+        let [base, side, surface, border, accent, tint, ink, muted, code, grid, tile] = if dark {
             [
                 0x191a1d, 0x121315, 0x242529, 0x323339, 0x8bdbcf, 0x1e302f, 0xeeeff1, 0xa9acb7, 0x151619, 0x17181b,
-                0x202125, 0x96d9ce,
+                0x202125,
             ]
         } else {
             [
                 0xfefefe, 0xf5f6f8, 0xffffff, 0xe0e3e8, 0x11776e, 0xe1f2ee, 0x212328, 0x626876, 0xf6f7f9, 0xfafbfd,
-                0xf7f8fa, 0x367e75,
+                0xf7f8fa,
             ]
         }
         .map(rgb);
@@ -61,7 +47,6 @@ impl Palette {
             code,
             grid,
             tile,
-            action,
         }
     }
 }
@@ -351,7 +336,6 @@ pub fn glyph(name: &str) -> &'static str {
                 -2.4-.4v-2.8l2.4-.4.7-1.7-1.4-1.9 2-2L8.5 6zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"
         }
         "inbox" => "M4 13h4.5l1.5 2.5h4l1.5-2.5H20M4 13l2.5-8h11L20 13v6H4z",
-        "activity" => "M3 12h4l3-7 4 14 3-7h4",
         "wrap" => "M4 6h16M4 12h12.5a3 3 0 0 1 0 6H13M15 16l-2 2 2 2M4 18h5",
         "checkCircle" => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8.5 12.5l2.5 2.5 4.5-5",
         "flow" => "M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4",

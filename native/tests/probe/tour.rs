@@ -55,7 +55,6 @@ enum Step {
     ReopenChat,
     VerifyChat,
     Resize,
-    Floating(bool),
     Type(&'static str),
     Press(Key),
     See(&'static str),
@@ -155,10 +154,6 @@ const STEPS: &[Step] = &[
     Click("编辑"),
     Shot("code-window", "代码工作台"),
     Click("完成"),
-    Click("@activity"),
-    Floating(true),
-    Click("@activity"),
-    Floating(false),
     Click("•••"),
     Shot("conversation-menu", "保存名称"),
     Hover("模型与思考"),
@@ -339,7 +334,6 @@ impl App {
             return;
         };
         match *step {
-            Floating(expected) => assert_eq!(self.floating, expected),
             Resize => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(800., 530.))),
             Workspace => {
                 let root = Path::new(text(&self.chat.state["cwd"])).canonicalize().unwrap();
@@ -446,7 +440,12 @@ impl App {
                 };
                 if let Shot(name, _) = step {
                     if matches!(*name, "start" | "main-menu") {
-                        assert!(!controls.iter().any(|(s, _)| s == "设置" || s == "@gear"));
+                        assert!(
+                            !controls.iter().any(|(s, _)| {
+                                matches!(s.as_str(), "设置" | "@gear" | "本地工作区" | "@activity")
+                            }),
+                            "unexpected sidebar footer"
+                        );
                     }
                     if *name == "studio-source" {
                         assert!(

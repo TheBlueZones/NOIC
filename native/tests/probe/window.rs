@@ -172,14 +172,12 @@ impl App {
         crate::drawings::save_png(&image, &std::path::Path::new(&dir).join(file)).unwrap();
         match self.probe.step {
             1 => {
-                self.floating = true;
                 self.draft.replies.push(("应用".into(), "NOIC".into()));
                 self.draft.replies.push(("服务".into(), "本地绘图".into()));
                 self.draft.text = "画一张 NOIC 调用本地绘图服务的时序图。".into();
                 self.send();
             }
             2 => {
-                self.floating = false;
                 self.cards.open_studio(2);
             }
             8 | 12 => {

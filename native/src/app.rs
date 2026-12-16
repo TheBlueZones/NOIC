@@ -13,8 +13,6 @@ use std::time::Instant;
 #[path = "sidebar.rs"]
 mod sidebar;
 use sidebar::Projects;
-#[cfg(test)]
-use sidebar::phase;
 
 const LOGIN_HINT: &str = "尚未连接模型。请在终端运行 noic login，完成后刷新。";
 const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始执行，包括调用工具。";
@@ -120,7 +118,6 @@ pub struct App {
     tasks: Value,
     task_error: String,
     next_poll: Instant,
-    floating: bool,
     quoting: Option<usize>,
     drafts: std::collections::HashMap<String, Draft>,
     draft: Draft,
@@ -180,7 +177,6 @@ impl App {
             tasks: Value::Null,
             task_error: String::new(),
             next_poll: Instant::now(),
-            floating: false,
             quoting: None,
             drafts: Default::default(),
             draft: Default::default(),
@@ -1124,7 +1120,7 @@ impl eframe::App for App {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("search")));
             }
         }
-        self.activity(ctx);
+        self.poll_sessions(ctx);
         if self.sidebar && (!self.cards.editing() || (self.cards.is_graph() && ctx.content_rect().width() > 1300.))
         {
             self.sidebar(ctx);
@@ -1326,14 +1322,6 @@ mod tests {
         std::fs::write(&file, "invalid").unwrap();
         assert!(Projects::load(file.clone()).is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), "invalid");
-    }
-
-    #[test]
-    fn activity_distinguishes_waiting_completion_and_failure() {
-        assert_eq!(phase(&json!({"busy":true,"doing":{"kind":"command"}})), "执行命令");
-        assert_eq!(phase(&json!({"busy":true,"doing":{"kind":"writing"}})), "回复中");
-        assert_eq!(phase(&json!({"busy":false,"status":"replied"})), "已完成");
-        assert_eq!(phase(&json!({"busy":false,"status":"error"})), "出错");
     }
 
     #[test]
