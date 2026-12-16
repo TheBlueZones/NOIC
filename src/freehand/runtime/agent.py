@@ -1368,7 +1368,11 @@ class Agent:
         out = int(u.get("output_tokens") or 0)
         reasoning = int(((u.get("output_tokens_details") or {}).get("reasoning_tokens")) or 0)
         priced = str(self.cfg.get("model"))
-        pr = self.cfg.get("pricing_per_token") or PRICING.get(base_model(priced)) or cached_pricing(priced)
+        resolved = (_providers.Responses.target(priced, self.cfg.get("api_base"))["model"]
+                    if self.provider.name == _providers.RESPONSES else priced)
+        pr = (self.cfg.get("pricing_per_token") or PRICING.get(base_model(priced))
+              or PRICING.get(base_model(resolved)) or cached_pricing(priced)
+              or (cached_pricing(resolved) if resolved != priced else None))
         m = self.meta
         reported_cost = u.get("cost_usd")
         if pr:

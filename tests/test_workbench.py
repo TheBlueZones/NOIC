@@ -469,6 +469,20 @@ def test_editor_argv_and_busy_folder_writes(client, monkeypatch):
     assert post(client, "editor", sid, editor="code", path="a space.py", line=7)[0] == 200
     assert calls == [["code", "--goto", str(c.cwd / "a space.py") + ":7"]]
     assert post(client, "editor", sid, editor="arbitrary-executable")[0] == 400
+    calls.clear()
+    monkeypatch.setattr(workbench.sys, "platform", "darwin")
+    monkeypatch.setattr(workbench.shutil, "which", lambda name: None)
+
+    def missing_cli_then_open(cwd, args, timeout=20):
+        calls.append(args)
+        if args[0] == "code":
+            raise workbench.WorkbenchError("Could not start code. Is it installed?", 409)
+        return ""
+
+    monkeypatch.setattr(workbench, "run", missing_cli_then_open)
+    assert post(client, "editor", sid, editor="code", path="a space.py", line=7)[0] == 200
+    assert calls == [["code", "--goto", str(c.cwd / "a space.py") + ":7"],
+                     ["/usr/bin/open", "-a", "Visual Studio Code", str(c.cwd / "a space.py")]]
     c.busy = True
     try:
         assert post(client, "save-as", sid, path="a space.py", destination=str(c.cwd.parent / "out"))[0] == 409

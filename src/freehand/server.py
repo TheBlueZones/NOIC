@@ -966,7 +966,11 @@ class Handler(BaseHTTPRequestHandler):
                                  for t in tools]})
         elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
             c = hub.controller(parts[2])
-            self.json({"state": c.state(), "history": history(c.dir),
+            with c.lock:
+                snap_seq = c.seq
+                snap_state = c.state()
+                snap_history = history(c.dir)
+            self.json({"state": snap_state, "history": snap_history, "seq": snap_seq,
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
@@ -1079,8 +1083,10 @@ class Handler(BaseHTTPRequestHandler):
                     event: dict[str, Any] | None = pending.pop(0)
                 else:
                     try:
-                        event = inbox.get(timeout=PING_S)
+                        event = inbox.get_nowait() if c.closed else inbox.get(timeout=PING_S)
                     except queue.Empty:
+                        if c.closed:
+                            break
                         event = None
                 if event:
                     eid = f"id: {event['seq']}\n" if "seq" in event else ""
@@ -1089,6 +1095,8 @@ class Handler(BaseHTTPRequestHandler):
                     data = ": ping\n\n"
                 self.wfile.write(data.encode("utf-8"))
                 self.wfile.flush()
+                if event and event.get("type") == "deleted":
+                    break
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:

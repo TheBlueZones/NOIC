@@ -56,6 +56,8 @@ class Screen:
         elif kind in ('interrupt', 'stopping', 'retry', 'compaction_start'):
             line = {'interrupt': '已停止', 'stopping': '停止中', 'retry': '重试中',
                     'compaction_start': '压缩上下文'}[kind]
+        elif kind == 'deleted':
+            line = '会话已删除，已断开实时连接。'
         elif kind == 'idle' and event.get('problem'):
             line = str(event['problem'])
         if line or (self.streaming and kind in ('block_end', 'idle')):
@@ -75,6 +77,14 @@ def events(stream: http.client.HTTPResponse) -> Iterator[dict]:
     for line in stream:
         if line.startswith(b'data: '):
             yield json.loads(line[6:])
+
+
+class RequestRejected(Exception):
+    """Definitive 4xx rejection from the local service, carrying its user-facing error message."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message or f'NOIC HTTP {status}')
+        self.status = status
 
 
 class Connection:
@@ -101,6 +111,16 @@ class Connection:
             client.request('POST' if body is not None else 'GET', self.path + suffix, payload, headers)
             with client.getresponse() as response:
                 if response.status != 200:
+                    raw = response.read(8192)
+                    if 400 <= response.status < 500:
+                        detail = ''
+                        try:
+                            payload = json.loads(raw.decode('utf-8', 'replace'))
+                            if isinstance(payload, dict) and payload.get('error'):
+                                detail = str(payload['error'])
+                        except ValueError:
+                            detail = raw.decode('utf-8', 'replace').strip()
+                        raise RequestRejected(response.status, detail or f'NOIC HTTP {response.status}')
                     raise OSError(f'NOIC HTTP {response.status}')
                 yield response
         finally:
@@ -126,8 +146,9 @@ class Connection:
                         raise ValueError('Invalid event handshake')
                     if not hello.get('resumed'):
                         with self.request('') as response:
-                            screen.restore(json.load(response))
-                        cursor = hello['seq']
+                            snapshot = json.load(response)
+                        screen.restore(snapshot)
+                        cursor = max(hello['seq'], snapshot.get('seq', hello['seq']))
                     ready.set()
                     for event in feed:
                         if stop.is_set():
@@ -135,11 +156,16 @@ class Connection:
                         if event['seq'] <= cursor:
                             continue
                         cursor = event['seq']
+                        if event['type'] == 'deleted':
+                            screen.show(event)
+                            ready.clear()
+                            stop.set()
+                            return
                         if event['type'] == 'external':
                             screen.restore(event)
                         else:
                             screen.show(event)
-            except (http.client.HTTPException, OSError, ValueError, StopIteration):
+            except (http.client.HTTPException, OSError, ValueError, StopIteration, RequestRejected):
                 pass
             if ready.is_set() and not stop.is_set():
                 screen.write('\n连接中断，正在恢复事件流…\n')
@@ -184,13 +210,15 @@ def run(directory: Path, first: str | None, state: dict | None) -> int:
                 return 1
             print('共享模式 · /stop 停止任务 · /exit 仅断开终端 · 独立模式使用 --local')
             draft = ''
-            while True:
+            while not stop.is_set():
                 try:
                     message, first = (first or prompt.prompt('› ', default=draft)).strip(), None
                 except KeyboardInterrupt:
                     draft = ''
                     continue
                 except EOFError:
+                    return 0
+                if stop.is_set():
                     return 0
                 draft = ''
                 if message in ('/exit', '/quit'):
@@ -206,6 +234,9 @@ def run(directory: Path, first: str | None, state: dict | None) -> int:
                     continue
                 try:
                     connection.send(message)
+                except RequestRejected as exc:
+                    print(ui.clean(str(exc)))
+                    draft = message
                 except (OSError, http.client.HTTPException):
                     print('未确认发送结果，请先核对会话。不会自动重发。')
                     draft = message

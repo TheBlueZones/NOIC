@@ -1363,6 +1363,110 @@ def test_identical_followups_deliver_with_their_own_ids_and_empty_the_queue(proj
     monkeypatch.setattr(c, "turn", turn)
     c.work("start", [])
     assert pending_at_turn_start == [ids, ids[1:], []]
-    assert [e["queue_id"] for e in seen if e["type"] == "user"] == ids
+    user_events = [e for e in seen if e["type"] == "user"]
+    assert [e["queue_id"] for e in user_events] == ids
+    assert [len(e["state"]["queued_messages"]) for e in user_events] == [1, 0]
     assert c.state()["queued_messages"] == []
     assert not c.queued and not c.deferred
+
+
+def test_delivered_steer_event_includes_decremented_queue_state(project):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    seen = []
+    c.listeners.append(seen.append)
+    c.busy = True
+    try:
+        c.send("steer me", mode="steer")
+        c.send("queue next", mode="queue")
+        c.agent.take_pending()
+        c.observe("delivered", {"text": "steer me"})
+    finally:
+        c.busy = False
+    delivered = next(e for e in seen if e["type"] == "user" and e.get("queued"))
+    assert [m["text"] for m in delivered["state"]["queued_messages"]] == ["queue next"]
+    assert delivered["state"]["queued"] == ["queue next"]
+
+
+def test_failed_turn_returns_undelivered_steer_and_clears_agent_inbox(project):
+    from http.server import BaseHTTPRequestHandler
+    from fakes import say, send_json
+    from test_runtime import serve
+
+    bodies = []
+    started, release = threading.Event(), threading.Event()
+
+    class FailThenOk(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if len(bodies) == 1:
+                started.set()
+                release.wait(5)
+                send_json(self, 400, {"error": {"type": "invalid_request_error", "message": "bad request"}})
+            else:
+                send_json(self, 200, {"id": "r2", "status": "completed", "output": [say("ok")],
+                                      "usage": {"input_tokens": 10, "output_tokens": 5}})
+
+    srv, url = serve(FailThenOk)
+    try:
+        session.save_setting("api_base", url)
+        session.save_setting("stream", False)
+        session.save_setting("auth", "none")
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        c = project.hub.controller(sid)
+        seen = []
+        c.listeners.append(seen.append)
+        png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+               b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01"
+               b"\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82")
+        c.send("first")
+        assert started.wait(5)
+        assert c.send("steered followup", [("shot.png", png)], mode="steer") == "queued"
+        assert c.send("deferred followup", mode="queue") == "queued"
+        release.set()
+        c.worker.join(5)
+        returned = [e for e in seen if e["type"] == "returned"]
+        assert len(returned) == 1
+        assert returned[0]["texts"] == ["steered followup", "deferred followup"]
+        assert len(returned[0]["images"]) == 1 and returned[0]["images"][0]["name"] == "shot.png"
+        assert c.agent._inbox == [] and c.queued == [] and c.waiting == [] and c.deferred == []
+        c.send("fresh second turn")
+        c.worker.join(5)
+        user_texts = [p.get("text", "") for it in bodies[1]["input"] if it.get("role") == "user"
+                      for p in (it.get("content") or []) if isinstance(p, dict)]
+        assert "steered followup" not in " ".join(user_texts)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_session_snapshot_includes_seq_and_delete_closes_sse_stream(project):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    c.emit({"type": "text", "delta": "hi"})
+    status, snap = project.request(f"/api/sessions/{sid}")
+    assert status == 200 and snap["seq"] == c.seq
+    events = []
+    closed = threading.Event()
+    req = urllib.request.Request(project.base + f"/api/sessions/{sid}/events",
+                                 headers={"Authorization": f"Bearer {project.hub.token}"})
+
+    def read_stream():
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            for raw in resp:
+                if raw.startswith(b"data: "):
+                    events.append(json.loads(raw[6:]))
+        closed.set()
+
+    t = threading.Thread(target=read_stream, daemon=True)
+    t.start()
+    wait_until(lambda: any(e["type"] == "hello" for e in events))
+    assert project.request(f"/api/sessions/{sid}/delete", {})[0] == 200
+    assert closed.wait(5)
+    assert any(e["type"] == "deleted" for e in events)

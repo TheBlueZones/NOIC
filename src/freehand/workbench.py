@@ -722,13 +722,20 @@ class Workbench:
             return {"ok": True}
         if action == "editor":
             editor = data.get("editor") or "code"
-            require(editor in ("code", "cursor", "windsurf", "zed"), "Choose a supported editor.")
+            apps = {"code": "Visual Studio Code", "cursor": "Cursor", "windsurf": "Windsurf", "zed": "Zed"}
+            require(editor in apps, "Choose a supported editor.")
             target = inside(cwd, data.get("path") or ".")
             line = int(data.get("line") or 1)
             args = [editor, str(target)]
             if target.is_file() and editor != "zed":
                 args = [editor, "--goto", f"{target}:{max(1, line)}"]
-            run(cwd, args)
+            try:
+                run(cwd, args)
+            except WorkbenchError:
+                if sys.platform != "darwin" or shutil.which(editor):
+                    raise
+                # GUI installations on macOS often run without optional CLI shims on PATH.
+                run(cwd, ["/usr/bin/open", "-a", apps[editor], str(target)])
             return {"ok": True}
         if action in ("save-as", "promote"):
             self.idle_folder(cwd)

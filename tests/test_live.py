@@ -92,3 +92,60 @@ def test_cli_resumes_live_but_honors_explicit_local_mode(tmp_path, monkeypatch):
     assert cli.main(['--live', '--resume', 'missing-session']) == 2
     with pytest.raises(SystemExit):
         cli.main(['--live', '-p', 'no'])
+
+
+def test_live_deduplicates_events_journaled_between_hello_and_snapshot(tmp_path):
+    c = Client(tmp_path)
+    stop = threading.Event()
+    try:
+        sid = session.create(tmp_path, interactive=True).name
+        controller = c.hub.controller(sid)
+        out = io.StringIO()
+        screen = live.Screen(out.write)
+        orig_request = live.Connection.request
+        injected = [False]
+
+        class RacingConnection(live.Connection):
+            def request(self, suffix, body=None):
+                if suffix == '' and not injected[0]:
+                    injected[0] = True
+                    controller.agent.journal('user', text='RACE_MSG_ONCE')
+                    controller.emit({'type': 'user', 'text': 'RACE_MSG_ONCE'})
+                return orig_request(self, suffix, body)
+
+        conn = RacingConnection({'url': c.base, 'token': c.hub.token}, sid)
+        ready = threading.Event()
+        thread = threading.Thread(target=conn.follow, args=(screen, ready, stop), daemon=True)
+        thread.start()
+        assert ready.wait(5)
+        controller.emit({'type': 'text', 'delta': 'AFTER_SNAP'})
+        wait_until(lambda: 'AFTER_SNAP' in out.getvalue())
+        assert out.getvalue().count('RACE_MSG_ONCE') == 1
+    finally:
+        stop.set()
+        c.close()
+
+
+def test_live_exits_cleanly_on_deleted_session_and_reports_4xx_rejections(tmp_path):
+    c = Client(tmp_path)
+    stop = threading.Event()
+    try:
+        sid = session.create(tmp_path, interactive=True).name
+        conn = live.Connection({'url': c.base, 'token': c.hub.token}, sid)
+        out = io.StringIO()
+        screen = live.Screen(out.write)
+        ready = threading.Event()
+        thread = threading.Thread(target=conn.follow, args=(screen, ready, stop), daemon=True)
+        thread.start()
+        assert ready.wait(5)
+        with pytest.raises(live.RequestRejected) as rejected:
+            conn.send('hello without credentials')
+        assert rejected.value.status == 409
+        assert 'Not signed in' in str(rejected.value)
+        assert c.request(f'/api/sessions/{sid}/delete', {})[0] == 200
+        thread.join(5)
+        assert not thread.is_alive() and stop.is_set() and not ready.is_set()
+        assert '会话已删除' in out.getvalue()
+    finally:
+        stop.set()
+        c.close()

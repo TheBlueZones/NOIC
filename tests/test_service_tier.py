@@ -223,3 +223,35 @@ def test_explicit_fast_check_uses_the_same_target(monkeypatch):
     cli.reasoning_round_trip("", "gpt-6.3-astra-fast", "https://api.openai.com/v1")
     assert bodies[0]["model"] == "gpt-6.3-astra"
     assert bodies[0]["service_tier"] == "priority"
+
+
+def test_fast_alias_accounting_uses_base_openai_pricing_and_enforces_budget(tmp_path):
+    from freehand.runtime import agent as runtime_agent
+
+    direct = session.create(tmp_path, interactive=True, overrides={"model": "gpt-6-astra-fast", "max_cost_usd": 1.0})
+    a = runtime_agent.Agent(direct)
+    a.start()
+    a.account({"usage": {"input_tokens": 100_000, "output_tokens": 10_000}})
+    assert a.meta["cost_known"] is True and a.meta["cost_usd"] == pytest.approx(1.5)
+    status, _ = a.run_turn(interactive=True)
+    assert status == "stopped_max_cost"
+
+    gateway = session.create(tmp_path, interactive=True,
+                             overrides={"model": "gpt-6-astra-fast", "api_base": "https://gateway.example/v1"})
+    g = runtime_agent.Agent(gateway)
+    g.start()
+    g.account({"usage": {"input_tokens": 100_000, "output_tokens": 10_000}})
+    assert g.meta["cost_known"] is False and g.meta["cost_usd"] == 0.0
+
+
+def test_gateway_override_keeps_own_fast_metadata_and_default_openai_efforts_resolve(tmp_path):
+    from freehand.runtime import auth
+
+    (auth.home() / "models.json").write_text(json.dumps({
+        "models": {"gpt-6.3-astra": {"context_window": 272000}, "gpt-6.3-astra-fast": {"context_window": 1050000}},
+        "efforts": {"openai": {"gpt-6.3-astra": "low high"}},
+    }))
+    gw_cfg = session.new_config(tmp_path, interactive=True,
+                                overrides={"model": "gpt-6.3-astra-fast", "api_base": "https://gateway.example/v1"})
+    assert gw_cfg["context_window"] == 1050000
+    assert session.model_efforts({"provider": "openai-responses"}, "gpt-6.3-astra-fast") == ["low", "high"]

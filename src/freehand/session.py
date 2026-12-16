@@ -255,7 +255,7 @@ def sync_connection(data: dict[str, Any]) -> None:
 def _catalog_model(config: dict[str, Any], model: str) -> str:
     if (config.get("provider") or providers.RESPONSES) != providers.RESPONSES:
         return model
-    return providers.Responses.target(model, config.get("api_base"))["model"]
+    return providers.Responses.target(model, config.get("api_base") or providers.Responses.api_base)["model"]
 
 
 def model_efforts(config: dict[str, Any], model: str | None = None) -> list[str]:
@@ -263,8 +263,11 @@ def model_efforts(config: dict[str, Any], model: str | None = None) -> list[str]
     publishes, [] when it cannot be set, and every level but "none" when nothing is known (a gateway, say)."""
     name = str(model if model is not None else config.get("model") or "")
     name = _catalog_model(config, name)
+    api_base = config.get("api_base") or (
+        providers.Responses.api_base if (config.get("provider") or providers.RESPONSES) == providers.RESPONSES else None
+    )
     cached = modelmetadata.clean_efforts(models_cache().get("efforts"))
-    found = modelmetadata.efforts([cached, modelmetadata.bundled_efforts()], config.get("api_base"), name)
+    found = modelmetadata.efforts([cached, modelmetadata.bundled_efforts()], api_base, name)
     return list(modelmetadata.DEFAULT_EFFORTS) if found is None else found
 
 
@@ -569,9 +572,14 @@ def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None
     config["model_defaults"] = {k: (overrides or {}).get(k, config.get(k)) for k in
                                 ("reasoning_effort", "context_window", "max_output_tokens", "image_max_bytes",
                                  "request_extra", "service_tier")}
-    model = str((overrides or {}).get("model") or config.get("model") or "")
+    overrides = overrides or {}
+    # Apply routing fields before resolving model metadata so gateway overrides keep their own model names.
+    for key in ("provider", "api_base", "model", "accounts"):
+        if key in overrides:
+            config[key] = overrides[key]
+    model = str(config.get("model") or "")
     config.update(model_changes(config, model))
-    config.update(overrides or {})
+    config.update(overrides)
     config.setdefault("context_window", context_window(str(config["model"])) if config.get("model") else None)
     config["reasoning_effort"] = fit_effort(config.get("reasoning_effort"), model_efforts(config))
     # Last, once the address is settled: the provider's own key only goes to the provider's own address.

@@ -461,8 +461,10 @@ class Controller:
                 entry = self.forget_waiting(text, "steer")
                 pictures = [export.store_image(self.dir, base64.b64decode(p["image_url"].split(",", 1)[1])).name
                             for p in data.get("images", [])]
+                state = self.state()
             self.emit({"type": "user", "text": text, "queued": True,
-                       "queue_id": entry.get("id") if entry else None, "images": len(pictures), "pictures": pictures})
+                       "queue_id": entry.get("id") if entry else None, "images": len(pictures),
+                       "pictures": pictures, "state": state})
         elif kind == "retry":
             self._said = ""                               # the call streams the whole reply again
             self.emit({"type": "retry", **data})
@@ -623,7 +625,8 @@ class Controller:
                         entry = self.forget_waiting(message, mode)
                         self.emit({"type": "user", "text": message, "images": len(images),
                                    "queue_id": entry.get("id") if entry else None,
-                                   "pics": [p["image_url"] for p in parts], "n": len(self.asked())})
+                                   "pics": [p["image_url"] for p in parts], "n": len(self.asked()),
+                                   "state": self.state()})
                     else:
                         break
         finally:
@@ -633,12 +636,28 @@ class Controller:
                 self.mine()
                 self.busy = False
                 self.stopping = False
-                if self.deferred:
-                    # A failed turn must not silently discard the follow-ups it never started.
-                    self.emit({"type": "returned", "texts": [text for text, _ in self.deferred],
-                               "images": [{"name": name, "data": base64.b64encode(data).decode("ascii"),
-                                           "url": (image_part(data) or {}).get("image_url")}
-                                          for _, images in self.deferred for name, data in images]})
+                pending = self.agent.take_pending()
+                steer_names = iter(img.get("name") or "image" for e in self.waiting
+                                   if e.get("mode") == "steer" for img in e.get("images") or [])
+                queued_left = list(self.queued)
+                returned_texts: list[str] = []
+                returned_images: list[dict[str, Any]] = []
+                for queued_text, parts in pending:
+                    if queued_text in queued_left:
+                        queued_left.remove(queued_text)
+                        returned_texts.append(queued_text)
+                        for p in parts:
+                            url = p.get("image_url") or ""
+                            returned_images.append({"name": next(steer_names, "image"),
+                                                    "data": url.split(",", 1)[1] if "," in url else "", "url": url})
+                for queued_text, deferred_images in self.deferred:
+                    returned_texts.append(queued_text)
+                    for name, data in deferred_images:
+                        returned_images.append({"name": name, "data": base64.b64encode(data).decode("ascii"),
+                                                "url": (image_part(data) or {}).get("image_url")})
+                if returned_texts or returned_images:
+                    # A failed turn returns undelivered follow-ups so none stay stranded in the inbox or vanish.
+                    self.emit({"type": "returned", "texts": returned_texts, "images": returned_images})
                 self.queued.clear()
                 self.waiting.clear()
                 self.deferred.clear()
