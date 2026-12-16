@@ -10,6 +10,7 @@ pub(in crate::app) struct Tour {
     events: Vec<Event>,
     drops: Vec<egui::DroppedFile>,
     press: Option<Pos2>,
+    drag: Option<Pos2>,
     release: Option<Pos2>,
     delay: u8,
     retries: u8,
@@ -59,6 +60,8 @@ enum Step {
     ReopenChat,
     VerifyChat,
     Resize,
+    Select(&'static str, usize, usize),
+    Progress,
     Type(&'static str),
     Press(Key),
     See(&'static str),
@@ -181,12 +184,16 @@ const STEPS: &[Step] = &[
     Click("描述一个任务，或直接粘贴代码…"),
     Type("测试对话"),
     Press(Key::Enter),
-    Shot("conversation", "引用"),
+    Shot("conversation", "这是一条离线测试回复。"),
     Workspace,
+    Select("这是一条离线测试回复。", 4, 8),
+    Shot("quote", "引用"),
     Click("引用"),
-    Shot("quote", "引用全文"),
-    Click("引用全文"),
+    See("引用 1 · 离线测试"),
     See("回复这段引用…"),
+    Click("@chat"),
+    See("引用 2 · 这是一条离线测试回复。"),
+    Click("×"),
     Click("×"),
     Click("@wrap"),
     Click("编辑"),
@@ -266,13 +273,13 @@ const STEPS: &[Step] = &[
     Click("•••"),
     Click("移出归档"),
     See("界面验收组  ·  1"),
-    See("引用"),
+    See("这是一条离线测试回复。"),
     Resize,
     Click("@plus"),
     Shot("compact-project", "新建项目"),
     Press(Key::Escape),
-    Click("引用"),
-    Shot("compact-quote", "引用全文"),
+    Select("这是一条离线测试回复。", 4, 8),
+    Shot("compact-quote", "引用"),
     Press(Key::Escape),
     Click("工作台"),
     Click("Git"),
@@ -286,10 +293,25 @@ const STEPS: &[Step] = &[
     Shot("compact-original", "复制原文"),
     Press(Key::Escape),
     Click("完成"),
+    Select("这是一条离线测试回复。", 8, 4),
+    Click("引用"),
+    See("引用 1 · 离线测试"),
+    Type("只核对这一段"),
+    Shot("quote-reply", "只核对这一段"),
+    Press(Key::Enter),
+    See("第 2 轮回复"),
     ContinueChat,
     ReopenChat,
     VerifyChat,
     Shot("chat-reopened", "第 15 轮回复"),
+    Progress,
+    Shot("harness", "查看详情"),
+    Click("查看详情"),
+    Shot("harness-details", "收起详情"),
+    Click("收起详情"),
+    Select("侧栏筛选规则", 0, 6),
+    Click("引用"),
+    See("引用 1 · 侧栏筛选规则"),
 ];
 
 fn visible(ctx: &Context, screenshot: bool) -> Vec<(String, Pos2)> {
@@ -346,6 +368,11 @@ impl App {
         let tour = &mut self.probe.tour;
         if let Some(pos) = tour.press.take() {
             tour.events.push(button(pos, true));
+            tour.release = Some(pos);
+            return;
+        }
+        if let Some(pos) = tour.drag.take() {
+            tour.events.push(Event::PointerMoved(pos));
             tour.release = Some(pos);
             return;
         }
@@ -440,7 +467,7 @@ impl App {
             }
             ContinueChat => {
                 // The first exchange opened the workbench. Keep using its conversation, not a fresh session.
-                let round = tour.submitted + 1;
+                let round = tour.submitted + 2;
                 if self.chat.messages.len() < round * 2 {
                     tour.retries += 1;
                     assert!(tour.retries < 240, "no reply for round {round}");
@@ -473,6 +500,9 @@ impl App {
                     if i == 0 {
                         assert_eq!(clean_prompt(&user.text), "测试对话");
                         assert!(reply.contains("离线测试回复"));
+                    } else if i == 1 {
+                        assert_eq!(clean_prompt(&user.text), "> 离线测试\n\n只核对这一段");
+                        assert_eq!(reply, "第 2 轮回复");
                     } else {
                         assert_eq!(clean_prompt(&user.text), format!("第 {} 轮问题", i + 1));
                         assert_eq!(reply, &format!("第 {} 轮回复", i + 1));
@@ -487,6 +517,47 @@ impl App {
                     );
                 }
                 tour.press_key(key);
+            }
+            Progress => {
+                self.chat = Conversation::default();
+                self.title = "会话分组排查".into();
+                self.chat
+                    .apply(&json!({"type":"user","text":"帮我看看未分类会话是怎么筛选的。"}));
+                for title in [
+                    "检查工作区和会话目录",
+                    "核对项目索引",
+                    "检查归档状态",
+                    "核对侧栏筛选规则",
+                ] {
+                    self.chat
+                        .apply(&json!({"type":"tool_start", "args":{"description":title}}));
+                    self.chat
+                        .apply(&json!({"type":"tool_end", "ok":true,"output":"示例结果", "status":"0.1s"}));
+                }
+                self.chat
+                    .apply(&json!({"type":"tool_start", "args":{"description":"查询会话接口"}}));
+                self.chat
+                    .apply(&json!({"type":"tool_end", "ok":false, "status":"exit 1", "output":"连接失败"}));
+                self.chat
+                    .apply(&json!({"type":"tool_start", "args":{"description":"核对本地服务状态"}}));
+            }
+            Select(needle, from, to) => {
+                let (start, end) = ctx
+                    .graphics(|g| {
+                        g.get(egui::LayerId::background())?.all_entries().find_map(|e| {
+                            let egui::Shape::Text(t) = &e.shape else { return None };
+                            let line = t.galley.text();
+                            let offset = line[..line.find(needle)?].chars().count();
+                            let at = |i| {
+                                t.pos + t.galley.pos_from_cursor(egui::text::CCursor::new(i)).center().to_vec2()
+                            };
+                            Some((at(offset + from), at(offset + to)))
+                        })
+                    })
+                    .expect("visible reply");
+                tour.events.push(Event::PointerMoved(start));
+                tour.press = Some(start);
+                tour.drag = Some(end);
             }
             Type(text) => tour.events.push(Event::Text(text.to_owned())),
             Hover(target) | ClickFirst(target) | Click(target) | See(target) | Shot(_, target) => {
@@ -523,6 +594,23 @@ impl App {
                     return;
                 };
                 if let Shot(name, _) = step {
+                    if *name == "harness" {
+                        assert_eq!(controls.iter().filter(|(s, _)| s == "Harness").count(), 1);
+                        assert!(!controls.iter().any(|(s, _)| s == "示例结果"));
+                        assert!(
+                            controls
+                                .iter()
+                                .any(|(s, _)| s.contains("失败") && s.contains("正在核对"))
+                        );
+                    }
+                    if *name == "harness-details" {
+                        assert!(
+                            controls
+                                .iter()
+                                .any(|(s, _)| s.contains("执行中") && s.contains("本地服务")),
+                            "opening details should show the current operation"
+                        );
+                    }
                     if matches!(*name, "photo" | "paste-reopen") {
                         let expected = if *name == "photo" { 1 } else { 3 };
                         if controls.iter().filter(|(s, _)| s == "@attachment").count() < expected {
@@ -562,6 +650,18 @@ impl App {
                             "workbench inset: {bounds:?}"
                         );
                     }
+                    if view == "quote" {
+                        assert!(ctx.memory(|m| m.top_modal_layer().is_none()));
+                        assert!(!controls.iter().any(|(label, _)| label == "引用全文"));
+                        let button = ctx.memory(|m| m.area_rect(egui::Id::new("quote-selection"))).unwrap();
+                        let copy = controls.iter().find(|(s, _)| s == "@copy").unwrap().1;
+                        assert!(
+                            !button.intersects(egui::Rect::from_center_size(copy, vec2(28., 28.))),
+                            "selection button {button:?} covers message controls at {copy:?}"
+                        );
+                        let reply = controls.iter().find(|(s, _)| s == "这是一条离线测试回复。").unwrap().1;
+                        assert!(button.bottom() < reply.y && button.distance_to_pos(reply) < 130.);
+                    }
                     if view == "original" {
                         let top =
                             |name: &str| controls.iter().rev().find(|(s, _)| s.starts_with(name)).unwrap().1.y;
@@ -577,7 +677,6 @@ impl App {
                             | "rename"
                             | "remove-project"
                             | "original"
-                            | "quote"
                             | "stash-check"
                             | "push-check"
                     ) {

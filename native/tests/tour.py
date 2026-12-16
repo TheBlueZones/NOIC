@@ -10,7 +10,7 @@ from window import ROOT, FakeResponses, say
 
 
 def tour(theme, exe, build):
-    questions = ["测试对话"] + [f"第 {i} 轮问题" for i in range(2, 16)]
+    questions = ["测试对话", "> 离线测试\n\n只核对这一段"] + [f"第 {i} 轮问题" for i in range(3, 16)]
     answers = ["这是一条离线测试回复。\n\n```java\nint count = 6;\n```"] + [f"第 {i} 轮回复" for i in range(2, 16)]
     server = FakeResponses([[say(text)] for text in answers])
     try:
@@ -33,7 +33,7 @@ def tour(theme, exe, build):
                 for i, body in enumerate(server.requests, 1):
                     turns = [item for item in body["input"] if item.get("role") in ("user", "assistant")]
                     sent = [item["content"][0]["text"].rsplit("</context>\n\n", 1)[-1] for item in turns]
-                    assert [text.partition("\n\n")[0] for text in sent[::2]] == questions[:i]
+                    assert [text.rpartition("\n\n")[0] for text in sent[::2]] == questions[:i]
                     assert sent[1::2] == answers[:i - 1]
                     assert all("plantuml" not in text for text in sent[::2])
                 print(f"{theme}: 15 Enter submissions, ordered history and session reopen OK", flush=True)

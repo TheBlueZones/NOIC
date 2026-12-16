@@ -1,3 +1,4 @@
+use crate::activity::Activity;
 use crate::diagram::{self, Part};
 use serde_json::{Value, json};
 
@@ -12,7 +13,7 @@ pub struct Conversation {
 pub enum Message {
     User(UserMessage),
     Assistant(String, Vec<Part>),
-    Tool { title: String, output: String },
+    Tools(Activity),
     Note(String),
 }
 
@@ -138,6 +139,14 @@ impl Conversation {
         if event["state"].is_object() {
             self.state = event["state"].clone()
         }
+        // The core runs tools serially, but a user correction may land before the result.
+        if matches!(kind, "tool_end" | "interrupt" | "idle" | "turn_end" | "tool_start")
+            && let Some(Message::Tools(group)) =
+                self.messages.iter_mut().rev().find(|m| matches!(m, Message::Tools(_)))
+            && group.running()
+        {
+            group.finish(event);
+        }
         let body = text(&event["text"]);
         match kind {
             "external" => self.restore(event),
@@ -178,24 +187,17 @@ impl Conversation {
                 self.activity = "正在回复".into();
             }
             "tool" | "tool_start" => {
-                let title = event["args"]["description"].as_str().unwrap_or(text(&event["name"]));
-                self.messages.push(Message::Tool {
-                    title: title.into(),
-                    output: text(&event["output"]).into(),
-                });
-                self.activity = title.to_owned();
-            }
-            "tool_end" => {
-                if let Some(Message::Tool { output, .. }) = self
-                    .messages
-                    .iter_mut()
-                    .rev()
-                    .find(|m| matches!(m, Message::Tool { .. }))
-                {
-                    *output = text(&event["output"]).into();
+                if !matches!(self.messages.last(), Some(Message::Tools(_))) {
+                    self.messages.push(Message::Tools(Activity::default()));
                 }
-                self.activity.clear();
+                if let Some(Message::Tools(group)) = self.messages.last_mut() {
+                    let title = group.start(event);
+                    if kind == "tool_start" {
+                        self.activity = title.to_owned();
+                    }
+                }
             }
+            "tool_end" => self.activity.clear(),
             "turn_end" if !text(&event["summary"]).is_empty() => {
                 self.messages.push(Message::Note(text(&event["summary"]).into()));
             }
@@ -311,13 +313,33 @@ mod tests {
         assert!(!chat.busy());
     }
     #[test]
+    fn group_consecutive_tools_in_both_event_stream_and_history() {
+        let mut chat = Conversation::default();
+        for title in ["核对工作目录", "检查项目索引", "检查项目索引"] {
+            chat.apply(&json!({"type":"tool_start","name":"bash","args":{"description":title}}));
+            chat.apply(&json!({"type":"tool_end","name":"bash","ok":true,"output":"OK"}));
+        }
+        assert_eq!(chat.messages.len(), 1, "one paragraph, not three disclosures");
+        chat.apply(&json!({"type":"text","delta":"先看这里"}));
+        chat.apply(&json!({"type":"tool_start","name":"bash","args":{"description":"检查改动"}}));
+        assert_eq!(chat.messages.len(), 3, "preserve assistant text between operations");
+        chat.restore(&json!({"history":[
+            {"type":"tool","name":"bash","args":{"description":"读取文件"},"done":true,"ok":true},
+            {"type":"tool","name":"bash","args":{"description":"检查文件"},"done":true,"ok":false},
+            {"type":"user","text":"换个位置"},
+            {"type":"tool","name":"bash","args":{},"done":false,"status":"stopped"}
+        ]}));
+        assert_eq!(chat.messages.len(), 3, "never merge across user corrections");
+    }
+
+    #[test]
     fn user_input_and_tool_output_are_not_automatically_executed() {
         let mut chat = Conversation::default();
         chat.apply(&json!({"type":"user","text":"```d2\na -> b\n```"}));
         chat.apply(&json!({"type":"tool_start","name":"bash","args":{"description":"检查文件"}}));
         chat.apply(&json!({"type":"tool_end","output":"```d2\nx -> y\n```"}));
         chat.apply(&json!({"type":"idle","state":{"busy":false}}));
-        assert!(matches!(&chat.messages[..], [Message::User(_), Message::Tool { .. }]));
+        assert!(matches!(&chat.messages[..], [Message::User(_), Message::Tools(_)]));
         assert!(!chat.busy());
     }
 }

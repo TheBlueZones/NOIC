@@ -14,6 +14,8 @@ use std::time::Instant;
 #[path = "attachment_ui.rs"]
 mod attachment_ui;
 use attachment_ui::{Album, Preview};
+#[path = "quote.rs"]
+mod quote;
 #[path = "sidebar.rs"]
 mod sidebar;
 use sidebar::Projects;
@@ -124,7 +126,7 @@ pub struct App {
     tasks: Value,
     task_error: String,
     next_poll: Instant,
-    quoting: Option<usize>,
+    selection: quote::Picker,
     drafts: std::collections::HashMap<String, Draft>,
     draft: Draft,
     paste: crate::paste::Paste,
@@ -188,7 +190,7 @@ impl App {
             tasks: Value::Null,
             task_error: String::new(),
             next_poll: Instant::now(),
-            quoting: None,
+            selection: Default::default(),
             drafts: Default::default(),
             draft: Default::default(),
             paste: crate::paste::Paste::new(ctx),
@@ -244,7 +246,7 @@ impl App {
         if let Action::Home(folder) = &action {
             self.cwd = folder.clone();
         }
-        self.quoting = None;
+        self.selection = Default::default();
         self.chat = Conversation::default();
         self.album = Album::default();
         self.preview = None;
@@ -628,8 +630,10 @@ impl App {
                 bottom: 10,
             })
             .show(ui, |ui| {
+                let mut shortcut = false;
                 if !self.draft.replies.is_empty() {
                     ScrollArea::vertical()
+                        .stick_to_bottom(true)
                         .id_salt("quoted-replies")
                         .max_height(132.)
                         .show(ui, |ui| {
@@ -644,9 +648,13 @@ impl App {
                                     ui.add(egui::Label::new(RichText::new(title).weak()).truncate())
                                         .on_hover_text(quote.as_str());
                                 });
+                                let id = egui::Id::new(("quote-reply", i));
+                                let active = ui.memory(|m| m.has_focus(id));
+                                shortcut |= composer_enter(ui.ctx(), id, active);
                                 ui.add_enabled(
                                     !self.sending,
                                     TextEdit::multiline(answer)
+                                        .id(id)
                                         .desired_rows(1)
                                         .desired_width(f32::INFINITY)
                                         .hint_text("回复这段引用…"),
@@ -664,7 +672,7 @@ impl App {
                     self.refocus_chat = true;
                     ui.ctx().request_repaint();
                 }
-                let shortcut = composer_enter(ui.ctx(), input_id, focused);
+                shortcut |= composer_enter(ui.ctx(), input_id, focused);
                 let login = self.home["ready"] == false && self.chat.state.is_null();
                 let editable = !self.sending && !self.loading;
                 let hint = if self.chat.messages.is_empty() {
@@ -793,6 +801,7 @@ impl App {
     }
 
     fn content(&mut self, ctx: &Context) {
+        let mut quote = None;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(self.palette.base).inner_margin(22))
             .show(ctx, |ui| {
@@ -817,63 +826,70 @@ impl App {
                                         });
                                     }
                                     Message::Assistant(raw, parts) => {
-                                        ui.horizontal(|ui| {
-                                            ui.add(
-                                                egui::Image::new((
-                                                    self.mark[self.dark as usize].id(),
-                                                    vec2(22., 18.),
-                                                ))
-                                                .uv(
-                                                    egui::Rect::from_min_max(
-                                                        egui::Pos2::ZERO,
-                                                        egui::pos2(0.298, 1.),
+                                        let header_end = ui
+                                            .horizontal(|ui| {
+                                                ui.add(
+                                                    egui::Image::new((
+                                                        self.mark[self.dark as usize].id(),
+                                                        vec2(22., 18.),
+                                                    ))
+                                                    .uv(
+                                                        egui::Rect::from_min_max(
+                                                            egui::Pos2::ZERO,
+                                                            egui::pos2(0.298, 1.),
+                                                        ),
                                                     ),
-                                                ),
-                                            );
-                                            ui.strong("NOIC");
-                                            ui.style_mut().visuals.button_frame = false;
-                                            if ui.add_enabled(!self.sending, Button::new("引用").small()).clicked()
-                                            {
-                                                self.quoting = Some(i);
-                                            }
-                                            if tool(ui, "copy", "复制回复") {
-                                                ctx.copy_text(raw.clone());
-                                            }
-                                        });
-                                        if parts.is_empty() {
-                                            ui.label(raw);
-                                        }
-                                        for (n, part) in parts.iter().enumerate() {
-                                            ui.push_id(n, |ui| match part {
-                                                Part::Markdown(body) => {
-                                                    CommonMarkViewer::new().explicit_image_uri_scheme(true).show(
-                                                        ui,
-                                                        &mut self.markdown,
-                                                        body,
-                                                    );
+                                                );
+                                                ui.strong("NOIC");
+                                                ui.style_mut().visuals.button_frame = false;
+                                                if !self.sending && tool(ui, "chat", "引用全文") {
+                                                    quote = Some(raw.clone());
                                                 }
-                                                block => {
-                                                    let (language, source) = match block {
-                                                        Part::Code { source, language } => {
-                                                            (language.as_str(), source.as_str())
+                                                if tool(ui, "copy", "复制回复") {
+                                                    ctx.copy_text(raw.clone());
+                                                }
+                                                ui.cursor().left()
+                                            })
+                                            .inner;
+                                        let body = ui
+                                            .scope(|ui| {
+                                                if parts.is_empty() {
+                                                    ui.label(raw);
+                                                }
+                                                for (n, part) in parts.iter().enumerate() {
+                                                    ui.push_id(n, |ui| match part {
+                                                        Part::Markdown(body) => {
+                                                            CommonMarkViewer::new()
+                                                                .explicit_image_uri_scheme(true)
+                                                                .show(ui, &mut self.markdown, body);
                                                         }
-                                                        Part::Drawing(d) => (d.engine.label(), d.source.as_str()),
-                                                        _ => unreachable!(),
-                                                    };
-                                                    let key = BlockKey::new(session, ordinal, n, language, source);
-                                                    self.cards.register(key, language, source);
-                                                    self.cards.inline(ui, &mut self.drawings, key);
+                                                        block => {
+                                                            let (language, source) = match block {
+                                                                Part::Code { source, language } => {
+                                                                    (language.as_str(), source.as_str())
+                                                                }
+                                                                Part::Drawing(d) => {
+                                                                    (d.engine.label(), d.source.as_str())
+                                                                }
+                                                                _ => unreachable!(),
+                                                            };
+                                                            let key = BlockKey::new(
+                                                                session, ordinal, n, language, source,
+                                                            );
+                                                            self.cards.register(key, language, source);
+                                                            self.cards.inline(ui, &mut self.drawings, key);
+                                                        }
+                                                    });
                                                 }
-                                            });
-                                        }
+                                            })
+                                            .response
+                                            .rect;
+                                        self.selection.observe(ui, i, body, header_end);
                                         ordinal += 1;
                                     }
-                                    Message::Tool { title, output } => {
-                                        ui.collapsing(title, |ui| {
-                                            ScrollArea::vertical().max_height(220.).show(ui, |ui| {
-                                                ui.monospace(output);
-                                            });
-                                        });
+                                    Message::Tools(group) => {
+                                        let (paragraph, header_end) = group.show(ui);
+                                        self.selection.observe(ui, i, paragraph, header_end);
                                     }
                                     Message::Note(message) => {
                                         ui.weak(message);
@@ -884,48 +900,18 @@ impl App {
                         });
                     });
             });
+        if !self.sending
+            && let Some(text) = quote.or_else(|| self.selection.show(ctx))
+        {
+            self.selection = Default::default();
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new(("quote-reply", self.draft.replies.len()))));
+            self.draft.replies.push((text, String::new()));
+            ctx.request_repaint();
+        }
     }
 
     fn panels(&mut self, ctx: &Context) {
         self.project_dialog(ctx);
-        if let Some(i) = self.quoting
-            && let Some(Message::Assistant(raw, _)) = self.chat.messages.get(i)
-        {
-            let close = ripple::dialog(ctx, "chat", "引用回复", 532., |ui| {
-                ui.weak("拖选原文后添加，可分段回复。");
-                let output = ScrollArea::vertical().max_height(260.).show(ui, |ui| {
-                    TextEdit::multiline(&mut raw.as_str())
-                        .desired_width(f32::INFINITY)
-                        .margin(12)
-                        .show(ui)
-                });
-                let selection = output.inner.cursor_range.map(|c| c.slice_str(raw)).unwrap_or("").trim();
-                ui.add_space(8.);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!self.sending && !selection.is_empty(), Button::new("添加选中内容"))
-                        .clicked()
-                    {
-                        self.draft.replies.push((selection.into(), String::new()));
-                    }
-                    if ui.add_enabled(!self.sending, Button::new("引用全文")).clicked() {
-                        self.draft.replies.push((raw.clone(), String::new()));
-                        self.quoting = None;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ripple::primary(ui, "完成", true) {
-                            self.quoting = None;
-                        }
-                        if !self.draft.replies.is_empty() {
-                            ui.weak(format!("已引用 {} 段", self.draft.replies.len()));
-                        }
-                    });
-                });
-            });
-            if close {
-                self.quoting = None;
-            }
-        }
         if self.show_archive {
             let mut open = None;
             let close = ripple::dialog(ctx, "inbox", "已归档会话", 470., |ui| {
