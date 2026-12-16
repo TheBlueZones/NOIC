@@ -10,8 +10,9 @@ mod panel;
 use crate::api::{Api, Reply};
 use crate::bridge::{Action, Bridge};
 use crate::chat::{rows, text};
+use crate::ripple;
 use editor::Editor;
-use eframe::egui::{self, Button, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Button, ScrollArea, Ui};
 use git::GitPanel;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -413,11 +414,26 @@ impl Workbench {
         }
         let mut open = true;
         let mut action = None;
+        // A previously dragged window can otherwise snap flush to an edge after the viewport shrinks.
+        let bounds = ctx.content_rect().shrink(15.);
+        let frame = ripple::sheet_frame(ctx);
+        let padding = frame.total_margin().sum();
+        let max = bounds.size() - padding;
+        let size = egui::vec2(820., 570.).min(max);
         egui::Window::new("项目工作台")
-            .open(&mut open)
-            .default_size([820., 535.])
+            .frame(frame)
+            .title_bar(false)
+            .fade_in(false)
+            .constrain_to(bounds)
+            .default_pos(bounds.center() - (size + padding) * 0.5)
+            .default_size(size)
+            .max_size(max)
             .min_width(400.)
             .show(ctx, |ui| {
+                ui.set_min_size(ui.available_size().min(max));
+                if ripple::sheet_header(ui, "panel", "项目工作台") {
+                    open = false;
+                }
                 if let Some((_, label, _)) = &self.writing {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -448,25 +464,16 @@ impl Workbench {
                 _ => ("放弃修改", "未保存的文字将丢失，磁盘上的文件不会被修改。"),
             };
             let (mut yes, mut no) = (false, false);
-            let id = egui::Id::new("workbench-confirm");
-            let modal = egui::Modal::new(id)
-                .area(egui::Modal::default_area(id).fade_in(false))
-                .show(ctx, |ui| {
-                    ui.set_width(430.);
-                    ui.heading(format!("确认{label}？"));
-                    ScrollArea::vertical().max_height(280.).show(ui, |ui| {
-                        ui.label(detail);
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        no = ui.button("取消").clicked();
-                        yes = ui.button(RichText::new(label).strong()).clicked();
-                    });
+            let closed = ripple::dialog(ctx, "panel", &format!("确认{label}"), 430., |ui| {
+                ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                    ui.label(detail);
                 });
+                (yes, no) = ripple::confirm_row(ui, label, true);
+            });
             if yes {
                 let action = self.confirm.take().unwrap();
                 self.act(action, bridge, true);
-            } else if no || modal.should_close() {
+            } else if no || closed {
                 self.confirm = None;
             }
         }

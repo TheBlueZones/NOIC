@@ -16,7 +16,10 @@ impl App {
     }
 
     pub(super) fn preferences(&mut self, ctx: &Context) {
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
             self.show_settings = false;
         }
         egui::SidePanel::left("preferences")
@@ -67,7 +70,7 @@ impl App {
                     centered(ui, if self.preference == 0 { 376. } else { 510. }, |ui| {
                         ui.spacing_mut().item_spacing.y = 13.;
                         if !self.error.is_empty() && !self.error.starts_with("Not signed in") {
-                            ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                            show_error(ui, &self.error);
                         }
                         match self.preference {
                             0 => self.connection(ui),
@@ -183,10 +186,17 @@ impl App {
             }
             if self.show_key {
                 ui.label("保存在本机凭据库，作为新会话的默认连接。");
+                let services = rows(&self.settings["credentials"]);
+                let selected = services
+                    .iter()
+                    .find(|r| r["id"] == self.key_service)
+                    .and_then(|r| r["label"].as_str())
+                    .unwrap_or(&self.key_service);
                 egui::ComboBox::from_id_salt("credential")
-                    .selected_text(&self.key_service)
+                    .width(ui.available_width())
+                    .selected_text(selected)
                     .show_ui(ui, |ui| {
-                        for row in rows(&self.settings["credentials"]) {
+                        for row in services {
                             if text(&row["label"]).ends_with(" API key") {
                                 ui.selectable_value(
                                     &mut self.key_service,
@@ -198,11 +208,16 @@ impl App {
                     });
                 ui.add(
                     TextEdit::singleline(&mut self.key_input)
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::Margin::symmetric(12, 10))
                         .password(true)
                         .hint_text("API 密钥"),
                 );
                 if ui
-                    .add_enabled(!self.key_input.trim().is_empty(), Button::new("保存并使用"))
+                    .add_enabled(
+                        !self.key_input.trim().is_empty(),
+                        Button::new("保存并使用").min_size(vec2(ui.available_width(), 38.)),
+                    )
                     .clicked()
                 {
                     let key = std::mem::take(&mut self.key_input);

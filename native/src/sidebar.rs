@@ -40,11 +40,18 @@ impl Projects {
             .unwrap_or_default()
     }
 
-    pub(super) fn rename(&mut self, old: &str, name: &str) -> Result<(), String> {
-        let name = name.trim();
-        if name.is_empty() || name == "未分类" || self.groups.contains_key(name) {
-            return Err("请输入不重复的项目名称".into());
+    fn validate(&self, name: &str) -> Result<(), &'static str> {
+        match name.trim() {
+            "" => Err("请输入项目名称"),
+            "未分类" => Err("「未分类」是默认分组，请换一个名称"),
+            key if self.groups.contains_key(key) => Err("已有同名项目"),
+            _ => Ok(()),
         }
+    }
+
+    pub(super) fn rename(&mut self, old: &str, name: &str) -> Result<(), String> {
+        self.validate(name)?;
+        let name = name.trim();
         let mut groups = self.groups.clone();
         let members = if old.is_empty() {
             vec![]
@@ -95,6 +102,15 @@ pub(super) fn phase(row: &Value) -> &'static str {
             _ => "空闲",
         }
     }
+}
+
+#[derive(Default)]
+pub(super) struct ProjectDialog {
+    old: String,
+    name: String,
+    deleting: bool,
+    focused: bool,
+    error: String,
 }
 
 impl App {
@@ -151,7 +167,9 @@ impl App {
                                     ui.spinner();
                                 }
                                 ui.colored_label(self.palette.accent, phase(row));
-                                ui.weak(self.projects.group(text(&row["id"])));
+                                let name = self.projects.group(text(&row["id"]));
+                                ui.add(egui::Label::new(RichText::new(name).weak()).truncate())
+                                    .on_hover_text(name);
                             });
                             if session_row(ui, row, &self.chat.state) {
                                 open = Some(text(&row["id"]).to_owned());
@@ -176,7 +194,6 @@ impl App {
         let mut new_group = None;
         let mut development = None;
         let mut move_to = None;
-        let mut remove = None;
         egui::SidePanel::left("projects")
             .default_width(252.)
             .width_range(220.0..=385.)
@@ -196,26 +213,33 @@ impl App {
                 if ripple::nav(ui, "new", "新建对话", "⌘ N", false) {
                     new_group = Some(self.group.clone());
                 }
-                if ripple::nav(ui, "search", "搜索对话", "⌘ K", self.search_open) {
+                let toggle_search = ripple::nav(ui, "search", "搜索对话", "⌘ K", self.search_open);
+                if toggle_search {
                     self.search_open = !self.search_open;
                     self.results = Value::Null;
                     self.query.clear();
-                    if self.search_open {
-                        ui.memory_mut(|m| m.request_focus(egui::Id::new("search")));
-                    }
                 }
                 if self.search_open {
                     let search = ui.add(
                         TextEdit::singleline(&mut self.query)
                             .id(egui::Id::new("search"))
+                            .margin(egui::Margin::symmetric(10, 8))
                             .hint_text("输入关键词，回车查找")
                             .desired_width(f32::INFINITY),
                     );
+                    if toggle_search {
+                        search.request_focus();
+                    }
                     if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.is_empty() {
                         self.bridge.go(Action::Search(self.query.clone()));
                     }
                     if search.changed() {
                         self.results = Value::Null;
+                    }
+                    if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                        self.query.clear();
+                        self.results = Value::Null;
+                        self.search_open = false;
                     }
                 }
                 if ripple::nav(ui, "flow", "图表", "", false) {
@@ -235,7 +259,7 @@ impl App {
                     ui.weak("项目");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if tool(ui, "plus", "新建项目分类") {
-                            self.edit_group = Some((String::new(), String::new()));
+                            self.edit_group = Some(ProjectDialog::default());
                         }
                     });
                 });
@@ -313,11 +337,19 @@ impl App {
                                         ui.add(ripple::icon(ui, "folder", self.palette.accent, 16.));
                                         ui.menu_button("···", |ui| {
                                             if ui.button("重命名").clicked() {
-                                                self.edit_group = Some((name.into(), name.into()));
+                                                self.edit_group = Some(ProjectDialog {
+                                                    old: name.into(),
+                                                    name: name.into(),
+                                                    ..Default::default()
+                                                });
                                                 ui.close();
                                             }
                                             if ui.button("删除项目，保留会话").clicked() {
-                                                remove = Some(name.to_owned());
+                                                self.edit_group = Some(ProjectDialog {
+                                                    old: name.into(),
+                                                    deleting: true,
+                                                    ..Default::default()
+                                                });
                                                 ui.close();
                                             }
                                         });
@@ -417,46 +449,102 @@ impl App {
                 self.group = group;
             }
         }
-        if let Some(name) = remove {
-            if let Err(e) = self.projects.delete(&name) {
-                self.error = e;
-            } else if self.group == name {
-                self.group.clear();
+    }
+
+    pub(super) fn project_dialog(&mut self, ctx: &Context) {
+        let Some(mut form) = self.edit_group.take() else { return };
+        let creating = form.old.is_empty();
+        let (title, button) = if form.deleting {
+            ("删除项目", "删除项目")
+        } else if creating {
+            ("新建项目", "创建")
+        } else {
+            ("重命名项目", "保存")
+        };
+        let (mut submit, mut cancel) = (false, false);
+        let symbol = if form.deleting { "trash" } else { "folder" };
+        let closed = ripple::dialog(ctx, symbol, title, 382., |ui| {
+            if form.deleting {
+                ui.label(format!("删除「{}」后，其中的会话会移至「未分类」。", form.old));
+                ui.weak("不会删除会话、文件或工作目录。");
+                if !form.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, &form.error);
+                }
+                (submit, cancel) = ripple::confirm_row(ui, button, true);
+                return;
             }
-        }
-        if let Some((old, mut name)) = self.edit_group.take() {
-            let mut shown = true;
-            let title = if old.is_empty() {
-                "新建项目"
+            ui.label(RichText::new("项目名称").size(13.).color(self.palette.muted));
+            let id = ui.id().with("project-name");
+            let border = if ui.memory(|m| m.has_focus(id)) {
+                self.palette.border.lerp_to_gamma(self.palette.accent, 0.6)
             } else {
-                "重命名项目"
+                self.palette.border
             };
-            let mut done = false;
-            egui::Window::new(title)
-                .open(&mut shown)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    let field = ui.add(TextEdit::singleline(&mut name).char_limit(64).hint_text("项目名称"));
-                    ui.weak("仅用于归类会话，无需选择目录。");
-                    if ui.button("保存").clicked() || field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-                    {
-                        match self.projects.rename(&old, &name) {
-                            Ok(()) => {
-                                if old.is_empty() {
-                                    self.new_chat(name.trim().into());
-                                } else if old == self.group {
-                                    self.group = name.trim().into();
-                                }
-                                done = true;
-                            }
-                            Err(e) => self.error = e,
-                        }
-                    }
+            let field = Frame::new()
+                .fill(self.palette.base)
+                .stroke(Stroke::new(1., border))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut form.name)
+                            .id(id)
+                            .frame(false)
+                            .margin(0)
+                            .desired_width(f32::INFINITY)
+                            .char_limit(64)
+                            .hint_text("例如：客户端设计"),
+                    )
+                })
+                .inner;
+            // The opening pointer release and the invisible area sizing pass can both surrender focus.
+            if !form.focused && !ui.is_sizing_pass() && field.enabled() && !ui.input(|i| i.pointer.any_released()) {
+                field.request_focus();
+                form.focused = true;
+            }
+            if field.changed() {
+                form.error.clear();
+            }
+            let name = form.name.trim();
+            let invalid = self.projects.validate(name).err();
+            ui.horizontal(|ui| {
+                if !form.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, RichText::new(&form.error).size(13.));
+                } else if name != form.old
+                    && let Some(reason) = invalid
+                {
+                    ui.colored_label(ui.visuals().error_fg_color, RichText::new(reason).size(13.));
+                } else {
+                    ui.label(RichText::new("用于整理对话，不会创建文件夹。").size(13.).weak());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(format!("{} / 64", form.name.chars().count()));
                 });
-            if shown && !done {
-                self.edit_group = Some((old, name));
+            });
+            (submit, cancel) = ripple::confirm_row(ui, button, invalid.is_none());
+            submit |= invalid.is_none() && field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        });
+        if closed || cancel {
+            return;
+        }
+        if submit {
+            let result = if form.deleting {
+                self.projects.delete(&form.old)
+            } else {
+                self.projects.rename(&form.old, &form.name)
+            };
+            match result {
+                Ok(()) => {
+                    if creating {
+                        self.new_chat(form.name.trim().into());
+                    } else if form.old == self.group {
+                        self.group = form.name.trim().into();
+                    }
+                    return;
+                }
+                Err(e) => form.error = e,
             }
         }
+        self.edit_group = Some(form);
     }
 }

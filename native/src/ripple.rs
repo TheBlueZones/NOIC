@@ -88,6 +88,14 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
     v.weak_text_color = Some(p.muted);
     v.code_bg_color = p.code;
     let border = Stroke::new(1., p.border);
+    v.window_stroke = border;
+    v.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 5],
+        blur: 20,
+        spread: 0,
+        color: Color32::from_black_alpha(if dark { 62 } else { 24 }),
+    };
+    v.window_shadow = v.popup_shadow;
     let w = &mut v.widgets;
     w.noninteractive.bg_stroke = border;
     w.noninteractive.fg_stroke = Stroke::new(1., p.ink);
@@ -120,6 +128,76 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
         s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(13.));
     });
     p
+}
+
+pub fn sheet_frame(ctx: &egui::Context) -> Frame {
+    let p = Palette::new(ctx.style().visuals.dark_mode);
+    Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1., p.border))
+        .corner_radius(18)
+        .shadow(ctx.style().visuals.popup_shadow)
+        .inner_margin(22)
+}
+
+pub fn sheet_header(ui: &mut Ui, symbol: &str, title: &str) -> bool {
+    let p = palette(ui);
+    let close = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
+            ui.add(icon(ui, symbol, p.accent, 21.));
+            ui.label(RichText::new(title).size(18.).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| tool(ui, "close", "关闭"))
+                .inner
+        })
+        .inner;
+    ui.add_space(8.);
+    close
+}
+
+/// Returns true on dismissal. The caller owns the draft and decides what can be discarded.
+pub fn dialog(ctx: &egui::Context, symbol: &str, title: &str, width: f32, content: impl FnOnce(&mut Ui)) -> bool {
+    let id = egui::Id::new(("ripple-dialog", title));
+    let modal = egui::Modal::new(id)
+        .area(egui::Modal::default_area(id).fade_in(false))
+        .backdrop_color(Color32::from_black_alpha(if ctx.style().visuals.dark_mode {
+            122
+        } else {
+            55
+        }))
+        .frame(sheet_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width(width.min((ctx.content_rect().width() - 80.).max(1.)));
+            let close = sheet_header(ui, symbol, title);
+            content(ui);
+            close
+        });
+    modal.inner || modal.should_close()
+}
+
+pub fn primary(ui: &mut Ui, label: &str, enabled: bool) -> bool {
+    let p = palette(ui);
+    let (fill, ink) = if enabled { (p.ink, p.base) } else { (p.border, p.muted) };
+    let button = Button::new(RichText::new(label).color(ink).strong())
+        .min_size(vec2(76., 35.))
+        .corner_radius(10)
+        .fill(fill)
+        .stroke(Stroke::NONE);
+    ui.add_enabled(enabled, button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+pub fn confirm_row(ui: &mut Ui, label: &str, enabled: bool) -> (bool, bool) {
+    ui.add_space(12.);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let yes = primary(ui, label, enabled);
+        let cancel = ui
+            .add(Button::new("取消").min_size(vec2(66., 35.)).frame_when_inactive(false))
+            .clicked();
+        (yes, cancel)
+    })
+    .inner
 }
 
 pub fn centered(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {

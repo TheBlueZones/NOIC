@@ -414,7 +414,8 @@ impl Cards {
                     ui.set_min_height(43.);
                     ui.add(ripple::icon(ui, if diagram { "flow" } else { "code" }, p.accent, 17.));
                     if let Some(current) = editor.sample {
-                        ui.menu_button(format!("离线画布  /  {}  ▾", SAMPLES[current].0), |ui| {
+                        let title = format!("离线画布  /  {}", SAMPLES[current].0);
+                        ui.menu_button((title, ripple::icon(ui, "down", p.muted, 15.)), |ui| {
                             ui.weak("切换示例 · 各自保存，不发送给模型");
                             for (i, (title, engine, _)) in SAMPLES.iter().enumerate() {
                                 let name = format!("{title}    ·    {}", engine.label());
@@ -594,8 +595,8 @@ impl Cards {
                         vec2(ui.available_width(), h),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            ui.set_min_height(h);
-                            Frame::new().inner_margin(12).show(ui, |ui| {
+                            Frame::new().fill(p.code).inner_margin(12).show(ui, |ui| {
+                                ui.set_min_size(ui.available_size());
                                 if editor.diff.is_empty() {
                                     ui.weak("尚无修改。编辑后可在此对照原始回复。");
                                 } else {
@@ -626,15 +627,29 @@ impl Cards {
                         }
                     });
                 });
-                egui::Window::new("原始内容 · 源码")
-                    .open(&mut editor.original)
-                    .default_width(580.)
-                    .show(ctx, |ui| {
-                        if ui.button("复制原文").clicked() {
-                            ctx.copy_text(card.original.clone());
-                        }
-                        snippet::read(ui, &card.original, &card.lang, true);
-                    });
+                if editor.original
+                    && ripple::dialog(ctx, "code", "原始内容 · 源码", 580., |ui| {
+                        // set_max_height resets the cursor, so constrain the code child, not the sheet header.
+                        Frame::new()
+                            .fill(p.code)
+                            .corner_radius(10)
+                            .inner_margin(14)
+                            .show(ui, |ui| {
+                                ui.set_max_height((ctx.content_rect().height() - 222.).clamp(96., 390.));
+                                snippet::read(ui, &card.original, &card.lang, true);
+                            });
+                        ui.add_space(8.);
+                        ui.horizontal(|ui| {
+                            right(ui, |ui| {
+                                if ui.add(caption(ui, "copy", "复制原文")).clicked() {
+                                    ctx.copy_text(card.original.clone());
+                                }
+                            })
+                        });
+                    })
+                {
+                    editor.original = false;
+                }
             });
         };
         if full {
@@ -770,6 +785,43 @@ mod tests {
         assert!(cards.leave());
         cards.open_studio(0);
         assert!(cards.items[&key].copy.layout.hide_arrows);
+    }
+
+    #[test]
+    fn code_preview_has_a_theme_background_in_split_and_fullscreen() {
+        let dir = tempfile::tempdir().unwrap();
+        for dark in [false, true] {
+            for full in [false, true] {
+                let ctx = egui::Context::default();
+                let colors = ripple::style(&ctx, dark);
+                let mut cards = Cards::new(dir.path().to_owned());
+                let mut drawings = Drawings::new(&ctx);
+                let key = Key::new("preview", 0, 0, "java", "int i;");
+                cards.register(key, "java", "int i;");
+                cards.open(key, full);
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1152., 776.));
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let output = ctx.run(input, |ctx| {
+                    cards.show(ctx, &mut drawings);
+                });
+                // Empty space below the preview label must not expose the renderer's clear color.
+                let sample = egui::pos2(220., 660.);
+                let background = output.shapes.iter().rev().find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect)
+                        if shape.clip_rect.contains(sample)
+                            && rect.rect.contains(sample)
+                            && rect.fill.is_opaque() =>
+                    {
+                        Some(rect.fill)
+                    }
+                    _ => None,
+                });
+                assert_eq!(background, Some(colors.code), "dark={dark}, full={full}");
+            }
+        }
     }
 
     #[test]

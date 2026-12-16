@@ -15,6 +15,7 @@
 
 - 侧栏「项目」旁的「＋」只创建分类。点项目名新建会话，发送前可单独选择工作目录，不选则使用独立工作区。
   通过会话左侧的「···」移动会话；重命名或删除分类都不会改变工作目录或删除文件。未归类的会话显示在「未分类」。
+  名称最多 64 个字符，不可重名或使用「未分类」。按回车提交有效名称，按 Esc 取消。删除分类需再次确认。
   分类保存在 NOIC 配置目录下的 `native-projects.json`，与 Web 项目列表独立。
 - 在助手消息上点「引用」，拖选一段再点「添加选中内容」，可跨消息重复添加。逐段回复后一起发送。
   发送普通文本时附加「先复述再执行」偏好，悬停查看原文。它随消息保存，不强制拦截工具调用，
@@ -101,10 +102,16 @@ cargo run --locked --manifest-path native/Cargo.toml
 cargo test --locked --manifest-path native/Cargo.toml -- --include-ignored
 cargo clippy --locked --manifest-path native/Cargo.toml --all-features --all-targets -- -D warnings
 uv run python native/tests/window.py
+uv run python native/tests/tour.py
 ```
 
 窗口测试需要图形会话，使用临时工作区和脚本化本地模型，覆盖会话回放、绘图、编辑、暂存及提交确认。
 深浅色截图在 `build/native-*.png`。Git 端到端测试只向临时目录中的裸仓库推送，不访问真实远端。
+
+`tour.py` 向隔离的原生窗口发送点击、悬停和键盘事件，不移动系统指针。默认依次运行深色和浅色，
+覆盖项目分类、会话、设置、画布、文件和 Git，检查弹窗边界、焦点、菜单返回及 800 × 530 小窗口布局。
+截图保存在 `build/native-{dark,light}-*.png`。使用 `NOIC_TOUR_QUICK=1 uv run python native/tests/tour.py dark`
+可跳过截图快速复测深色界面。巡检不进行实际账号授权、系统文件选择或远端写入。
 
 ## 迁移范围
 

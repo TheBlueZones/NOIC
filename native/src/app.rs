@@ -120,7 +120,7 @@ pub struct App {
     cwd: Option<String>,
     group: String,
     projects: Projects,
-    edit_group: Option<(String, String)>,
+    edit_group: Option<sidebar::ProjectDialog>,
     tasks: Value,
     task_error: String,
     next_poll: Instant,
@@ -537,7 +537,7 @@ impl App {
     fn composer(&mut self, ui: &mut Ui) {
         if !self.error.is_empty() && !self.error.starts_with("Not signed in") {
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().error_fg_color, &self.error);
+                show_error(ui, &self.error);
                 if self.disconnected && ui.button("重新连接").clicked() {
                     self.bridge = Bridge::connect(ui.ctx());
                     self.disconnected = false;
@@ -758,7 +758,11 @@ impl App {
                     ripple::waves(ui, &self.mark[self.dark as usize]);
                     ui.add_space(13.);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("今天想做些什么?").strong().size(28.));
+                        let greeting = RichText::new("今天想做些什么?").strong().size(28.);
+                        ui.add_visible(
+                            self.edit_group.is_none() && !self.show_archive,
+                            egui::Label::new(greeting),
+                        );
                     });
                     ui.add_space(24.);
                     self.composer(ui);
@@ -859,68 +863,104 @@ impl App {
     }
 
     fn panels(&mut self, ctx: &Context) {
+        self.project_dialog(ctx);
         if let Some(i) = self.quoting
             && let Some(Message::Assistant(raw, _)) = self.chat.messages.get(i)
         {
-            let mut shown = true;
-            egui::Window::new("选择要引用的内容")
-                .open(&mut shown)
-                .default_width(520.)
-                .show(ctx, |ui| {
-                    ui.weak("拖选文字后添加，可重复选择多段。每一段都有独立的回复框。");
-                    let output = ScrollArea::vertical().max_height(260.).show(ui, |ui| {
-                        TextEdit::multiline(&mut raw.as_str())
-                            .desired_width(f32::INFINITY)
-                            .show(ui)
-                    });
-                    let selection = output.inner.cursor_range.map(|c| c.slice_str(raw)).unwrap_or("").trim();
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(!self.sending && !selection.is_empty(), Button::new("添加选中内容"))
-                            .clicked()
-                        {
-                            self.draft.replies.push((selection.into(), String::new()));
-                        }
-                        if ui.add_enabled(!self.sending, Button::new("引用全文")).clicked() {
-                            self.draft.replies.push((raw.clone(), String::new()));
+            let close = ripple::dialog(ctx, "chat", "引用回复", 532., |ui| {
+                ui.weak("拖选原文后添加，可分段回复。");
+                let output = ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                    TextEdit::multiline(&mut raw.as_str())
+                        .desired_width(f32::INFINITY)
+                        .margin(12)
+                        .show(ui)
+                });
+                let selection = output.inner.cursor_range.map(|c| c.slice_str(raw)).unwrap_or("").trim();
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!self.sending && !selection.is_empty(), Button::new("添加选中内容"))
+                        .clicked()
+                    {
+                        self.draft.replies.push((selection.into(), String::new()));
+                    }
+                    if ui.add_enabled(!self.sending, Button::new("引用全文")).clicked() {
+                        self.draft.replies.push((raw.clone(), String::new()));
+                        self.quoting = None;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ripple::primary(ui, "完成", true) {
                             self.quoting = None;
                         }
-                        if ui
-                            .button(format!("完成 · 已引用 {} 段", self.draft.replies.len()))
-                            .clicked()
-                        {
-                            self.quoting = None;
+                        if !self.draft.replies.is_empty() {
+                            ui.weak(format!("已引用 {} 段", self.draft.replies.len()));
                         }
                     });
                 });
-            if !shown {
+            });
+            if close {
                 self.quoting = None;
             }
         }
-        let mut open = None;
-        egui::Window::new("已归档会话")
-            .open(&mut self.show_archive)
-            .vscroll(true)
-            .show(ctx, |ui| {
+        if self.show_archive {
+            let mut open = None;
+            let close = ripple::dialog(ctx, "inbox", "已归档会话", 470., |ui| {
                 if self.archive.is_null() {
                     ui.spinner();
-                    return;
-                }
-                ui.label("打开后，可在右上角「•••」菜单中移出归档。");
-                for row in rows(&self.archive["hits"]) {
-                    if session_row(ui, row, &self.chat.state) {
-                        open = Some(Action::Open(text(&row["id"]).into()));
-                    }
+                } else if rows(&self.archive["hits"]).is_empty() {
+                    ui.weak("暂无归档会话");
+                } else {
+                    ui.weak("打开后可从右上角「•••」菜单移出归档。");
+                    ScrollArea::vertical()
+                        .max_height(ctx.content_rect().height() * 0.55)
+                        .show(ui, |ui| {
+                            for row in rows(&self.archive["hits"]) {
+                                if session_row(ui, row, &self.chat.state) {
+                                    open = Some(Action::Open(text(&row["id"]).into()));
+                                }
+                            }
+                        });
                 }
             });
-        if let Some(action) = open {
-            self.navigate(action);
+            if close {
+                self.show_archive = false;
+            }
+            if let Some(action) = open {
+                self.navigate(action);
+            }
         }
         self.workbench.show(ctx, &mut self.bridge);
         if !self.show_settings || !self.show_key || self.preference != 0 {
             self.key_input.clear();
             self.show_key = false;
         }
+    }
+}
+
+fn folder_error(message: &str) -> Option<(&str, &'static str)> {
+    for (suffix, description) in [
+        (" does not exist.", "原工作目录已不存在"),
+        (" is not a folder.", "原工作路径不是文件夹"),
+    ] {
+        if let Some(path) = message.strip_suffix(suffix)
+            && std::path::Path::new(path).is_absolute()
+        {
+            return Some((path, description));
+        }
+    }
+    None
+}
+
+fn show_error(ui: &mut Ui, message: &str) {
+    if let Some((path, reason)) = folder_error(message) {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(ripple::icon(ui, "folder", ripple::palette(ui).muted, 16.));
+            ui.label(reason);
+            ui.weak("可新建对话并重新选择目录。");
+            ui.small("查看路径").on_hover_text(path);
+        });
+    } else {
+        ui.colored_label(ui.visuals().error_fg_color, message);
     }
 }
 
@@ -1035,23 +1075,30 @@ fn session_row(ui: &mut Ui, row: &Value, state: &Value) -> bool {
 }
 
 impl eframe::App for App {
+    #[cfg(feature = "window-test")]
+    fn raw_input_hook(&mut self, _ctx: &Context, input: &mut egui::RawInput) {
+        self.probe.tour.input(input);
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.leave())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
-            self.new_chat(self.group.clone());
-        }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
-            self.sidebar = !self.sidebar;
-        }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
-            self.search_open = true;
-            self.sidebar = true;
-            self.show_settings = false;
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new("search")));
+        if ctx.memory(|m| m.top_modal_layer().is_none()) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
+                self.new_chat(self.group.clone());
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
+                self.sidebar = !self.sidebar;
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
+                self.search_open = true;
+                self.sidebar = true;
+                self.show_settings = false;
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("search")));
+            }
         }
         self.activity(ctx);
         if self.show_settings {
@@ -1166,6 +1213,22 @@ mod tests {
         ] {
             assert!(login_url(&json!({"url":url})).is_none());
         }
+    }
+
+    #[test]
+    fn missing_project_path_is_only_shown_on_demand() {
+        let dir = std::env::temp_dir().join("missing workspace");
+        let path = dir.to_str().unwrap();
+        assert_eq!(
+            folder_error(&format!("{path} does not exist.")),
+            Some((path, "原工作目录已不存在"))
+        );
+        assert_eq!(
+            folder_error(&format!("{path} is not a folder.")),
+            Some((path, "原工作路径不是文件夹"))
+        );
+        assert_eq!(folder_error("The model does not exist."), None);
+        assert_eq!(folder_error(&format!("{path} permission denied.")), None);
     }
 
     #[test]

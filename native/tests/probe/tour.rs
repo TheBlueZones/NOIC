@@ -1,0 +1,521 @@
+//! Send real egui press/release events to visible controls in an isolated, scripted window.
+use super::*;
+use egui::{Event, Modifiers, PointerButton, Pos2};
+use std::path::Path;
+
+#[derive(Default)]
+pub(in crate::app) struct Tour {
+    next: usize,
+    events: Vec<Event>,
+    press: Option<Pos2>,
+    release: Option<Pos2>,
+    delay: u8,
+    retries: u8,
+    capturing: bool,
+    settle_until: Option<f64>,
+}
+
+impl Tour {
+    pub(in crate::app) fn input(&mut self, input: &mut egui::RawInput) {
+        if std::env::var_os("NOIC_UI_TOUR").is_some() {
+            // Only the isolated tour owns this window's pointer between a press and its release.
+            input.events.retain(|event| {
+                !matches!(
+                    event,
+                    Event::PointerMoved(_)
+                        | Event::PointerGone
+                        | Event::PointerButton { .. }
+                        | Event::MouseWheel { .. }
+                )
+            });
+        }
+        input.events.append(&mut self.events);
+    }
+}
+
+enum Step {
+    Click(&'static str),
+    ClickFirst(&'static str),
+    Hover(&'static str),
+    Workspace,
+    Resize,
+    Scroll(f32),
+    Floating(bool),
+    Type(&'static str),
+    Press(Key),
+    See(&'static str),
+    Shot(&'static str, &'static str),
+}
+
+use Step::*;
+const STEPS: &[Step] = &[
+    Shot("start", "新建对话"),
+    Click("@plus"),
+    Shot("project", "新建项目"),
+    Click("创建"),
+    See("取消"),
+    Click("例如：客户端设计"),
+    Type("界面验收"),
+    Shot("project-ready", "4 / 64"),
+    Click("创建"),
+    See("界面验收"),
+    Click("@plus"),
+    Type("界面验收"),
+    Shot("duplicate", "已有同名项目"),
+    Press(Key::Escape),
+    Click("@plus"),
+    Type("未分类"),
+    See("「未分类」是默认分组，请换一个名称"),
+    Press(Key::Escape),
+    Click("@plus"),
+    Type("临时分类"),
+    Press(Key::Enter),
+    See("临时分类"),
+    ClickFirst("···"),
+    Click("删除项目，保留会话"),
+    See("删除项目"),
+    Click("删除项目"),
+    Click("···"),
+    Click("重命名"),
+    Shot("rename", "重命名项目"),
+    Click("取消"),
+    Click("···"),
+    Click("重命名"),
+    Press(Key::End),
+    Type("组"),
+    Click("保存"),
+    Click("界面验收组  ·  0"),
+    See("界面验收组"),
+    Click("···"),
+    Click("删除项目，保留会话"),
+    Shot("remove-project", "删除项目"),
+    Click("取消"),
+    Click("搜索对话"),
+    Type("图表"),
+    Press(Key::Enter),
+    Shot("search", "没有匹配的会话"),
+    Click("搜索对话"),
+    Click("已归档"),
+    Shot("archive", "暂无归档会话"),
+    Press(Key::Escape),
+    Click("@side"),
+    Click("@side"),
+    Click("•••"),
+    Shot("main-menu", "模型与思考"),
+    Hover("模型与思考"),
+    Shot("models", "$model"),
+    Press(Key::Escape),
+    Press(Key::Escape),
+    Click("@gear"),
+    Shot("login", "连接你的模型"),
+    Click("使用 API 密钥"),
+    Shot("key", "保存并使用"),
+    Click("OpenAI API key"),
+    Shot("providers", "Anthropic API key"),
+    Press(Key::Escape),
+    Click("使用 API 密钥"),
+    Click("外观"),
+    Shot("appearance", "跟随系统"),
+    Click("图表与画布"),
+    Shot("diagram-preferences", "打开离线画布"),
+    Click("快捷键"),
+    Shot("shortcuts", "展开或收起侧栏"),
+    Click("关于 NOIC"),
+    Shot("about", "会话目录"),
+    Click("返回对话"),
+    Click("图表"),
+    Shot("studio-split", "分屏"),
+    ClickFirst("源码"),
+    Shot("studio-source", "查看原文"),
+    Click("查看原文"),
+    Shot("original", "复制原文"),
+    Press(Key::Escape),
+    Click("画布"),
+    Shot("studio-canvas", "完成"),
+    Click("圆角矩形"),
+    Shot("shape-menu", "矩形"),
+    Press(Key::Escape),
+    Click("离线画布  /  退款流程"),
+    Shot("studio-menu", "切换示例 · 各自保存，不发送给模型"),
+    Press(Key::Escape),
+    Click("导出"),
+    Shot("export-menu", "保存 PNG"),
+    Press(Key::Escape),
+    Click("完成"),
+    Click("新建对话"),
+    Click("描述一个任务，或直接粘贴代码…"),
+    Type("测试对话"),
+    Click("@send"),
+    Shot("conversation", "引用"),
+    Workspace,
+    Click("引用"),
+    Shot("quote", "引用全文"),
+    Click("引用全文"),
+    See("回复这段引用…"),
+    Click("×"),
+    Click("@wrap"),
+    Click("编辑"),
+    Shot("code-window", "代码工作台"),
+    Click("完成"),
+    Click("@activity"),
+    Floating(true),
+    Click("@activity"),
+    Floating(false),
+    Click("•••"),
+    Shot("conversation-menu", "保存名称"),
+    Hover("模型与思考"),
+    Hover("$model"),
+    Shot("model-choice", "获取模型列表"),
+    Press(Key::Escape),
+    Press(Key::Escape),
+    Press(Key::Escape),
+    Click("代码"),
+    Shot("workbench", "项目文件"),
+    Click("项目文件"),
+    Shot("files", "draft.txt"),
+    Click("外部编辑器"),
+    Shot("external", "VS Code"),
+    Press(Key::Escape),
+    Click("新文件名"),
+    Type("sample.md"),
+    Click("新建文本"),
+    Shot("new-file", "未保存"),
+    Click("放弃修改…"),
+    Shot("discard-check", "确认放弃修改"),
+    Click("取消"),
+    See("未保存"),
+    Click("放弃修改…"),
+    Click("放弃修改"),
+    Click("draft.txt"),
+    Shot("preview", "编辑文本"),
+    Click("编辑文本"),
+    Shot("file-editor", "已与保存版本一致"),
+    Click("返回目录"),
+    Click("Git"),
+    Shot("git-changes", "工作区"),
+    Click("origin"),
+    Shot("publish-remote", "local-only"),
+    Press(Key::Escape),
+    Click("推送"),
+    Shot("push-check", "确认推送"),
+    Click("取消"),
+    Click("全部改动"),
+    Shot("commit-menu", "提交全部…"),
+    Press(Key::Escape),
+    Click("工作区"),
+    Shot("git-patch", "返回 Git"),
+    Click("返回 Git"),
+    Click("分支"),
+    Shot("branches", "创建并切换分支"),
+    Click("工作树"),
+    Shot("worktrees", "新建独立工作树"),
+    Click("远端"),
+    Shot("remote", "添加远端…"),
+    Click("历史"),
+    Shot("history", "最近提交"),
+    See("推送"),
+    Click("更多…"),
+    Shot("git-menu", "贮藏改动"),
+    Click("贮藏改动"),
+    Shot("stash-check", "确认贮藏改动"),
+    Click("取消"),
+    Click("@close"),
+    Click("工作台"),
+    See("项目文件"),
+    Click("@close"),
+    Click("···"),
+    Shot("move", "移至项目"),
+    Press(Key::Escape),
+    Click("•••"),
+    Click("归档"),
+    See("界面验收组  ·  0"),
+    Click("已归档"),
+    Shot("restore", "打开后可从右上角「•••」菜单移出归档。"),
+    Click("@close"),
+    Click("•••"),
+    Click("移出归档"),
+    See("界面验收组  ·  1"),
+    See("引用"),
+    Resize,
+    Click("@plus"),
+    Shot("compact-project", "新建项目"),
+    Press(Key::Escape),
+    Click("引用"),
+    Shot("compact-quote", "引用全文"),
+    Press(Key::Escape),
+    Click("工作台"),
+    Click("Git"),
+    Click("改动"),
+    Shot("compact-git", "工作区"),
+    Click("@close"),
+    Click("@gear"),
+    Click("使用 API 密钥"),
+    Scroll(-620.),
+    Shot("compact-key", "保存并使用"),
+    Click("图表与画布"),
+    Click("打开离线画布"),
+    Shot("compact-studio", "分屏"),
+    Click("查看原文"),
+    Shot("compact-original", "复制原文"),
+    Press(Key::Escape),
+    Click("完成"),
+];
+
+fn visible(ctx: &Context, screenshot: bool) -> Vec<(String, Pos2)> {
+    // A backdrop still paints the editor, but "未保存" cannot indicate a cancelled dialog until it is reachable.
+    let layers = ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|&id| screenshot || m.allows_interaction(id))
+            .collect::<Vec<_>>()
+    });
+    let textures = ctx.tex_manager();
+    let textures = textures.read();
+    let mut targets = vec![];
+    ctx.graphics(|g| {
+        for layer in layers {
+            if layer.order > egui::Order::Foreground {
+                continue;
+            }
+            let Some(list) = g.get(layer) else { continue };
+            for e in list.all_entries() {
+                let (label, rect) = match &e.shape {
+                    egui::Shape::Text(t) => (t.galley.text().to_owned(), t.visual_bounding_rect()),
+                    egui::Shape::Mesh(_) | egui::Shape::Rect(_) => {
+                        if e.shape.texture_id() == egui::TextureId::default() {
+                            continue;
+                        }
+                        let Some(tex) = textures.meta(e.shape.texture_id()) else {
+                            continue;
+                        };
+                        (format!("@{}", tex.name), e.shape.visual_bounding_rect())
+                    }
+                    _ => continue,
+                };
+                if e.clip_rect.contains(rect.center()) {
+                    targets.push((label, rect.center()));
+                }
+            }
+        }
+    });
+    targets
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+impl App {
+    pub(super) fn tour(&mut self, ctx: &Context, dir: &str) {
+        ctx.request_repaint();
+        let tour = &mut self.probe.tour;
+        if let Some(pos) = tour.press.take() {
+            tour.events.push(button(pos, true));
+            tour.release = Some(pos);
+            return;
+        }
+        if let Some(pos) = tour.release.take() {
+            tour.events.push(button(pos, false));
+            return;
+        }
+        if tour.delay > 0 {
+            tour.delay -= 1;
+            return;
+        }
+        let Some(step) = STEPS.get(tour.next) else {
+            if tour.next == STEPS.len() {
+                std::fs::write(Path::new(dir).join("tour.ok"), "OK").unwrap();
+                tour.next += 1;
+                let clicks = STEPS.iter().filter(|s| matches!(s, Click(_) | ClickFirst(_))).count();
+                let views = STEPS.iter().filter(|s| matches!(s, Shot(_, _))).count();
+                eprintln!(
+                    "UI walk: {} steps including {clicks} clicks and {views} views OK",
+                    STEPS.len()
+                );
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        };
+        match *step {
+            Floating(expected) => assert_eq!(self.floating, expected),
+            Resize => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(800., 530.))),
+            Scroll(dy) => {
+                tour.events.push(Event::PointerMoved(egui::pos2(505., 340.)));
+                tour.events.push(Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., dy),
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            Workspace => {
+                let root = Path::new(text(&self.chat.state["cwd"])).canonicalize().unwrap();
+                assert_eq!(
+                    root.parent().unwrap(),
+                    Path::new(dir).canonicalize().unwrap().join("workspaces")
+                );
+                assert!(!root.join(".git").exists());
+                assert!(
+                    std::process::Command::new("git")
+                        .current_dir(&root)
+                        .args(["init", "-q", "-b", "main"])
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                for remote in ["origin", "local-only"] {
+                    assert!(
+                        std::process::Command::new("git")
+                            .current_dir(&root)
+                            .args(["remote", "add", remote, "../not-a-repository"])
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                }
+                std::fs::write(root.join("draft.txt"), "仅在临时目录中创建").unwrap();
+            }
+            Press(key) => {
+                for pressed in [true, false] {
+                    tour.events.push(Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            Type(text) => tour.events.push(Event::Text(text.to_owned())),
+            Hover(target) | ClickFirst(target) | Click(target) | See(target) | Shot(_, target) => {
+                if matches!(step, Shot("studio-split" | "compact-studio", _))
+                    && !self.cards.preview_ready(&self.drawings, self.dark)
+                {
+                    return;
+                }
+                let mut controls = visible(ctx, matches!(step, Shot(_, _)));
+                if matches!(step, ClickFirst(_)) {
+                    controls.reverse();
+                }
+                let target = if target == "$model" {
+                    let scope = if self.chat.state.is_null() {
+                        &self.home
+                    } else {
+                        &self.chat.state
+                    };
+                    scope["model"].as_str().expect("model in test profile")
+                } else {
+                    target
+                };
+                let Some((_, pos)) = controls.iter().rev().find(|(s, _)| s.trim() == target) else {
+                    tour.retries += 1;
+                    assert!(
+                        tour.retries < 120,
+                        "step {} missing {target}; visible {:?}",
+                        tour.next,
+                        controls
+                            .iter()
+                            .map(|(s, _)| s.chars().take(15).collect::<String>())
+                            .collect::<Vec<_>>()
+                    );
+                    return;
+                };
+                if let Shot(name, _) = step {
+                    if *name == "studio-source" {
+                        assert!(
+                            !controls.iter().any(|(s, _)| s == "节点属性"),
+                            "source tab not selected"
+                        );
+                    }
+                    if name.starts_with("compact-") {
+                        assert!(ctx.content_rect().width() <= 802., "app did not resize");
+                    }
+                    let view = name.strip_prefix("compact-").unwrap_or(name);
+                    if *name == "project" {
+                        assert!(
+                            !controls.iter().any(|(s, _)| s.starts_with("今天想做些什么")),
+                            "greeting peeks out behind project dialog"
+                        );
+                    }
+                    if *name == "compact-git" {
+                        let bounds = ctx.memory(|m| m.area_rect(egui::Id::new("项目工作台"))).unwrap();
+                        assert!(
+                            ctx.content_rect().shrink(12.).contains_rect(bounds),
+                            "workbench inset: {bounds:?}"
+                        );
+                    }
+                    if view == "original" {
+                        let top =
+                            |name: &str| controls.iter().rev().find(|(s, _)| s.starts_with(name)).unwrap().1.y;
+                        assert!(top("flowchart") > top("原始内容") + 70., "source covers the heading");
+                    }
+                    if matches!(
+                        view,
+                        "discard-check"
+                            | "project-ready"
+                            | "project"
+                            | "archive"
+                            | "duplicate"
+                            | "rename"
+                            | "remove-project"
+                            | "original"
+                            | "quote"
+                            | "stash-check"
+                            | "push-check"
+                    ) {
+                        let layer = ctx
+                            .memory(|m| m.top_modal_layer())
+                            .expect("modal must block background clicks");
+                        let bounds = ctx.memory(|m| m.area_rect(layer.id)).unwrap();
+                        assert!(bounds.center().distance(ctx.content_rect().center()) < 2., "{bounds:?}");
+                        assert!(
+                            ctx.content_rect().contains_rect(bounds),
+                            "modal {name} outside viewport: {bounds:?}"
+                        );
+                    }
+                    if std::env::var_os("NOIC_TOUR_QUICK").is_some() {
+                        tour.next += 1;
+                        return;
+                    }
+                    // Menus fade in over wall-clock time, not a fixed number of frames.
+                    let now = ctx.input(|i| i.time);
+                    let wait = ctx.style().animation_time as f64 + 0.08;
+                    if now < *tour.settle_until.get_or_insert(now + wait) {
+                        return;
+                    }
+                    if !tour.capturing {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+                        tour.capturing = true;
+                        return;
+                    }
+                    let Some(image) = ctx.input(|i| {
+                        i.events.iter().find_map(|e| match e {
+                            Event::Screenshot { image, .. } => Some(image.clone()),
+                            _ => None,
+                        })
+                    }) else {
+                        return;
+                    };
+                    crate::drawings::save_png(&image, &Path::new(dir).join(format!("{name}.png"))).unwrap();
+                    tour.capturing = false;
+                    tour.settle_until = None;
+                } else if matches!(step, Hover(_)) {
+                    tour.events.push(Event::PointerMoved(*pos));
+                } else if matches!(step, Click(_) | ClickFirst(_)) {
+                    tour.events.push(Event::PointerMoved(*pos));
+                    tour.press = Some(*pos);
+                }
+            }
+        }
+        tour.retries = 0;
+        tour.next += 1;
+        tour.delay = if matches!(step, Resize | Scroll(_) | Hover(_)) {
+            20
+        } else {
+            3
+        };
+    }
+}

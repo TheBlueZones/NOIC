@@ -3,11 +3,13 @@
 mod baseline;
 #[path = "ripple.rs"]
 mod ripple;
+mod tour;
 use super::*;
 use std::time::Duration;
 
 #[derive(Default)]
 pub struct Probe {
+    pub(super) tour: tour::Tour,
     step: u8,
     waiting: bool,
     answered_peer: bool,
@@ -30,8 +32,10 @@ impl App {
             return self.ripple_probe(ctx, &dir);
         }
         if self.probe.step == 0 {
-            self.projects.rename("", "绘图项目").unwrap();
-            self.new_chat("绘图项目".into());
+            if std::env::var_os("NOIC_UI_TOUR").is_none() {
+                self.projects.rename("", "绘图项目").unwrap();
+                self.new_chat("绘图项目".into());
+            }
             self.bridge.go(Action::Settings);
             self.probe.step = 1;
             return;
@@ -47,6 +51,9 @@ impl App {
                 .is_some()
         );
         assert_eq!(self.settings["api_base"], fake);
+        if std::env::var_os("NOIC_UI_TOUR").is_some() {
+            return self.tour(ctx, &dir);
+        }
         let drawing = self.chat.messages.iter().find_map(|m| match m {
             Message::Assistant(_, parts) => parts.iter().find_map(|p| match p {
                 Part::Drawing(d) => Some(d),
