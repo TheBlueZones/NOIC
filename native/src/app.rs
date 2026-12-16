@@ -10,14 +10,13 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::time::Instant;
-#[path = "preferences.rs"]
-mod preferences;
 #[path = "sidebar.rs"]
 mod sidebar;
 use sidebar::Projects;
 #[cfg(test)]
 use sidebar::phase;
 
+const LOGIN_HINT: &str = "尚未连接模型。请在终端运行 noic login，完成后刷新。";
 const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始执行，包括调用工具。";
 
 use crate::ripple::{self, Palette, caption, centered, style, tool};
@@ -110,9 +109,6 @@ pub struct App {
     bridge: Bridge,
     home: Value,
     chat: Conversation,
-    settings: Value,
-    key_service: String,
-    key_input: String,
     archive: Value,
     show_archive: bool,
     workbench: Workbench,
@@ -135,13 +131,9 @@ pub struct App {
     sending: bool,
     disconnected: bool,
     error: String,
-    auto: bool,
     queue: bool,
     sidebar: bool,
-    show_settings: bool,
-    preference: usize,
     search_open: bool,
-    show_key: bool,
     markdown: CommonMarkCache,
     drawings: Drawings,
     cards: Cards,
@@ -177,9 +169,6 @@ impl App {
             probe: window::Probe::default(),
             home: Value::Null,
             chat: Conversation::default(),
-            settings: Value::Null,
-            key_service: "openai".into(),
-            key_input: String::new(),
             archive: Value::Null,
             show_archive: false,
             workbench: Workbench::default(),
@@ -202,13 +191,9 @@ impl App {
             sending: false,
             disconnected: false,
             error,
-            auto: true,
             queue: false,
             sidebar: true,
-            show_settings: false,
-            preference: 0,
             search_open: false,
-            show_key: false,
             markdown: CommonMarkCache::default(),
             drawings: Drawings::new(ctx),
             cards: Cards::new(home.join("native-cards")),
@@ -264,7 +249,10 @@ impl App {
     }
 
     fn send(&mut self) {
-        match self.draft.payload(self.auto, self.queue) {
+        match self
+            .draft
+            .payload(self.home["native_diagram_guide"] != false, self.queue)
+        {
             Ok(body) => {
                 self.error.clear();
                 self.sending = true;
@@ -287,6 +275,9 @@ impl App {
                     if dark != self.dark {
                         self.dark = dark;
                         self.palette = style(ctx, dark);
+                    }
+                    if data["ready"] == true && self.error == LOGIN_HINT {
+                        self.error.clear();
                     }
                     self.home = data;
                     self.next_poll = Instant::now();
@@ -339,7 +330,8 @@ impl App {
                     }
                 }
                 Update::State(state) => self.chat.state = state,
-                Update::Settings(data) => self.settings = data,
+                #[cfg(feature = "window-test")]
+                Update::Settings(data) => self.probe.settings = data,
                 Update::Archived(data) => self.archive = data,
                 Update::Models(data) => self.models = data,
                 Update::Inspection(page, result) => self.workbench.loaded(page, result),
@@ -424,10 +416,6 @@ impl App {
                                 self.bridge.go(Action::Refresh);
                                 ui.close();
                             }
-                            if ui.button("设置").clicked() {
-                                self.open_preferences();
-                                ui.close();
-                            }
                             ui.separator();
                             if ui
                                 .add_enabled(
@@ -444,7 +432,6 @@ impl App {
                             }
                             self.directory(ui);
                             if ui.add(caption(ui, "flow", "离线画布")).clicked() {
-                                self.show_settings = false;
                                 self.cards.open_studio(0);
                                 ui.close();
                             }
@@ -537,7 +524,14 @@ impl App {
     fn composer(&mut self, ui: &mut Ui) {
         if !self.error.is_empty() && !self.error.starts_with("Not signed in") {
             ui.horizontal_wrapped(|ui| {
-                show_error(ui, &self.error);
+                if self.error == LOGIN_HINT {
+                    ui.weak(LOGIN_HINT);
+                    if ui.small_button("刷新").clicked() {
+                        self.bridge.go(Action::Refresh);
+                    }
+                } else {
+                    show_error(ui, &self.error);
+                }
                 if self.disconnected && ui.button("重新连接").clicked() {
                     self.bridge = Bridge::connect(ui.ctx());
                     self.disconnected = false;
@@ -647,7 +641,7 @@ impl App {
                         });
                     });
                 }
-                let shortcut = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter));
+                let shortcut = composer_enter(ui.ctx(), input_id, focused);
                 let login = self.home["ready"] == false && self.chat.state.is_null();
                 let editable = !self.sending && !self.loading;
                 let hint = if self.chat.messages.is_empty() {
@@ -679,10 +673,14 @@ impl App {
                             || !self.draft.images.is_empty()
                             || !self.draft.replies.is_empty());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
-                        let label = if login { "登录后发送" } else { "发送  ⌘ Enter" };
+                        let label = if login {
+                            "登录后发送"
+                        } else {
+                            "Enter 发送 · Shift + Enter 换行"
+                        };
                         if send_button(ui, can_send).on_hover_text(label).clicked() || (can_send && shortcut) {
                             if login {
-                                self.open_preferences();
+                                self.error = LOGIN_HINT.into();
                             } else {
                                 self.send();
                             }
@@ -930,10 +928,6 @@ impl App {
             }
         }
         self.workbench.show(ctx, &mut self.bridge);
-        if !self.show_settings || !self.show_key || self.preference != 0 {
-            self.key_input.clear();
-            self.show_key = false;
-        }
     }
 }
 
@@ -964,12 +958,6 @@ fn show_error(ui: &mut Ui, message: &str) {
     }
 }
 
-fn login_url(signin: &Value) -> Option<&str> {
-    let url = signin["url"].as_str()?;
-    let base = url.split('?').next()?;
-    (signin["done"] != true && base == "https://auth.openai.com/api/accounts/authorize").then_some(url)
-}
-
 fn clean_prompt(text: &str) -> &str {
     let prompt = text
         .strip_suffix(diagram::GUIDE)
@@ -982,6 +970,43 @@ fn clean_prompt(text: &str) -> &str {
 }
 
 const SEND_SIDE: f32 = 34.;
+
+fn composer_enter(ctx: &Context, input: egui::Id, focused: bool) -> bool {
+    use egui::{Event, ImeEvent, Modifiers};
+    let ime = input.with("preedit");
+    if !focused {
+        ctx.data_mut(|d| d.remove::<bool>(ime));
+        return false;
+    }
+    // The Enter that commits a candidate can arrive with the commit or one frame earlier.
+    let mut composing = ctx.data(|d| d.get_temp::<bool>(ime)).unwrap_or(false);
+    let mut blocked = composing || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
+    let mut submit = false;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| {
+            match event {
+                Event::Ime(event) => {
+                    composing = matches!(event, ImeEvent::Preedit(mark) if !mark.is_empty());
+                    blocked |= composing || matches!(event, ImeEvent::Commit(_));
+                }
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } if modifiers.matches_exact(Modifiers::NONE) || modifiers.matches_exact(Modifiers::COMMAND) => {
+                    submit |= !repeat;
+                    return false;
+                }
+                _ => {}
+            }
+            true
+        });
+    });
+    ctx.data_mut(|d| d.insert_temp(ime, composing));
+    submit && !blocked
+}
 
 fn send_button(ui: &mut Ui, enabled: bool) -> egui::Response {
     let p = ripple::palette(ui);
@@ -1096,26 +1121,20 @@ impl eframe::App for App {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
                 self.search_open = true;
                 self.sidebar = true;
-                self.show_settings = false;
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("search")));
             }
         }
         self.activity(ctx);
-        if self.show_settings {
-            self.preferences(ctx);
-        } else {
-            if self.sidebar
-                && (!self.cards.editing() || (self.cards.is_graph() && ctx.content_rect().width() > 1300.))
-            {
-                self.sidebar(ctx);
+        if self.sidebar && (!self.cards.editing() || (self.cards.is_graph() && ctx.content_rect().width() > 1300.))
+        {
+            self.sidebar(ctx);
+        }
+        if !self.cards.show(ctx, &mut self.drawings) {
+            self.header(ctx);
+            if !self.chat.messages.is_empty() {
+                self.footer(ctx);
             }
-            if !self.cards.show(ctx, &mut self.drawings) {
-                self.header(ctx);
-                if !self.chat.messages.is_empty() {
-                    self.footer(ctx);
-                }
-                self.content(ctx);
-            }
+            self.content(ctx);
         }
         self.panels(ctx);
         #[cfg(feature = "window-test")]
@@ -1135,6 +1154,67 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composer_only_sends_focused_nonrepeated_enter_outside_ime() {
+        use egui::{Event, Id, ImeEvent, Modifiers, RawInput};
+        let ctx = Context::default();
+        let input = Id::new("input-message");
+        let enter = |modifiers, pressed| Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
+        let mut draft = String::new();
+        let mut frame = |focused, events| {
+            let mut sent = false;
+            let _ = ctx.run(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if focused {
+                            ui.memory_mut(|m| m.request_focus(input));
+                        }
+                        sent = composer_enter(ctx, input, focused);
+                        if focused {
+                            ui.add(TextEdit::multiline(&mut draft).id(input));
+                        }
+                    });
+                },
+            );
+            (sent, draft.clone())
+        };
+        let plain = || enter(Modifiers::NONE, true);
+        let up = || enter(Modifiers::NONE, false);
+        assert!(!frame(false, vec![plain(), up()]).0);
+        assert_eq!(
+            frame(true, vec![Event::Text("A".into()), enter(Modifiers::SHIFT, true), up()]),
+            (false, "A\n".into())
+        );
+        assert_eq!(
+            frame(true, vec![Event::Text("B".into()), plain(), up()]),
+            (true, "A\nB".into())
+        );
+        assert!(frame(true, vec![enter(Modifiers::COMMAND, true)]).0);
+        assert!(!frame(true, vec![plain(), up()]).0);
+        frame(
+            true,
+            vec![
+                Event::Ime(ImeEvent::Enabled),
+                Event::Ime(ImeEvent::Preedit("ni".into())),
+            ],
+        );
+        assert!(!frame(true, vec![plain(), up()]).0);
+        let (sent, text) = frame(true, vec![Event::Ime(ImeEvent::Commit("你".into())), plain(), up()]);
+        assert!(!sent);
+        assert!(text.ends_with('你'));
+        assert!(frame(true, vec![plain(), up()]).0);
+    }
 
     #[test]
     fn chat_rows_stay_in_their_column_and_do_not_move_the_following_reply() {
@@ -1198,21 +1278,6 @@ mod tests {
         assert_eq!(labels.len(), 2);
         assert!(labels[1].galley.size().x <= 206. && labels[1].galley.elided);
         assert!((labels[0].pos.x - labels[1].pos.x).abs() < 1.);
-    }
-
-    #[test]
-    fn login_only_offers_the_core_authorization_page() {
-        let expected = "https://auth.openai.com/api/accounts/authorize";
-        assert!(login_url(&json!({"url":expected,"done":false})).is_some());
-        assert!(login_url(&json!({"url":expected,"done":true})).is_none());
-        for url in [
-            "http://auth.openai.com/api/accounts/authorize",
-            "https://auth.openai.com.example.org/",
-            "file:///noic",
-            "https://auth.openai.com/other",
-        ] {
-            assert!(login_url(&json!({"url":url})).is_none());
-        }
     }
 
     #[test]

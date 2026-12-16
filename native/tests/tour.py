@@ -10,12 +10,15 @@ from window import ROOT, FakeResponses, say
 
 
 def tour(theme, exe, build):
-    server = FakeResponses([[say("这是一条离线测试回复。\n\n```java\nint count = 6;\n```")]])
+    questions = ["测试对话"] + [f"第 {i} 轮问题" for i in range(2, 16)]
+    answers = ["这是一条离线测试回复。\n\n```java\nint count = 6;\n```"] + [f"第 {i} 轮回复" for i in range(2, 16)]
+    server = FakeResponses([[say(text)] for text in answers])
     try:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / theme
             home.mkdir()
-            config = {"api_base": server.url, "web_theme": theme, "session_titles": "off", "next_question": False}
+            config = {"api_base": server.url, "web_theme": theme, "session_titles": "off", "next_question": False,
+                      "native_diagram_guide": False}
             (home / "config.json").write_text(json.dumps(config))
             keep = {"HOME", "PATH", "LANG", "TMPDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
                     "NOIC_TOUR_QUICK"}
@@ -25,7 +28,15 @@ def tour(theme, exe, build):
             env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
             try:
                 subprocess.run([exe], cwd=tmp, env=env, check=True, timeout=240)
-                assert (home / "tour.ok").exists() and len(server.requests) == 1
+                assert (home / "tour.ok").exists()
+                assert len(server.requests) == len(questions), f"expected 15 requests, got {len(server.requests)}"
+                for i, body in enumerate(server.requests, 1):
+                    turns = [item for item in body["input"] if item.get("role") in ("user", "assistant")]
+                    sent = [item["content"][0]["text"].rsplit("</context>\n\n", 1)[-1] for item in turns]
+                    assert [text.partition("\n\n")[0] for text in sent[::2]] == questions[:i]
+                    assert sent[1::2] == answers[:i - 1]
+                    assert all("plantuml" not in text for text in sent[::2])
+                print(f"{theme}: 15 Enter submissions, ordered history and session reopen OK", flush=True)
             finally:
                 for image in home.glob("*.png"):
                     (build / f"native-{theme}-{image.name}").write_bytes(image.read_bytes())

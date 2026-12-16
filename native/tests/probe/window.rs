@@ -10,6 +10,7 @@ use std::time::Duration;
 #[derive(Default)]
 pub struct Probe {
     pub(super) tour: tour::Tour,
+    pub(super) settings: Value,
     step: u8,
     waiting: bool,
     answered_peer: bool,
@@ -40,7 +41,7 @@ impl App {
             self.probe.step = 1;
             return;
         }
-        if self.settings.is_null() {
+        if self.probe.settings.is_null() {
             return;
         }
         // Fail before any model request unless the fresh profile points at the scripted loopback service.
@@ -50,7 +51,7 @@ impl App {
                 .and_then(|p| p.parse::<u16>().ok())
                 .is_some()
         );
-        assert_eq!(self.settings["api_base"], fake);
+        assert_eq!(self.probe.settings["api_base"], fake);
         if std::env::var_os("NOIC_UI_TOUR").is_some() {
             return self.tour(ctx, &dir);
         }

@@ -1280,6 +1280,12 @@ def test_queue_waits_for_the_turn_but_steer_reaches_its_next_step(project, monke
         srv.close()
 
 
+def test_native_diagram_preference_comes_from_global_config(client):
+    assert client.request("/api/state")[1]["native_diagram_guide"] is True
+    session.save_setting("native_diagram_guide", False)
+    assert client.request("/api/state?no_project=1")[1]["native_diagram_guide"] is False
+
+
 def test_overview_advertises_supported_message_modes(client):
     status, state = client.request("/api/state")
     assert status == 200

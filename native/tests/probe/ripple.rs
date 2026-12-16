@@ -25,7 +25,7 @@ impl App {
             );
             return;
         }
-        if self.settings.is_null() {
+        if self.probe.settings.is_null() {
             return;
         }
         if step == 1 || step == 6 {
@@ -60,16 +60,11 @@ impl App {
             "renamed",
             "code",
             "replay",
-            "account",
             "annotations",
             "compose",
         ][step as usize];
         crate::drawings::save_png(&image, &std::path::Path::new(folder).join(format!("{name}.png"))).unwrap();
         if step == 6 {
-            self.open_preferences();
-        }
-        if step == 7 {
-            self.show_settings = false;
             self.title = "阅读与批注".into();
             let notes = json!([
                 {"id":"one","text":"每个章节都完成了初稿，最后仍然需要统一核实所有引用。",
@@ -94,7 +89,7 @@ impl App {
                 ]
             }));
         }
-        if step == 8 {
+        if step == 7 {
             assert!(self.cards.leave());
             self.chat = Conversation::default();
             self.home = json!({"ready":false, "model":"test-model"});
@@ -102,7 +97,7 @@ impl App {
             self.group.clear();
             self.draft.text = "你好".into();
         }
-        if step == 9 {
+        if step == 8 {
             let labels = ctx.graphics(|layers| {
                 layers
                     .get(egui::LayerId::background())
@@ -186,13 +181,13 @@ impl App {
             }
         };
         click(self);
-        assert!(!self.show_settings && !self.sending);
+        assert!(self.error.is_empty() && !self.sending);
         self.draft.text = "你好".into();
         frame(self, vec![]);
         click(self);
-        assert!(self.show_settings && !self.sending);
+        assert!(self.error == LOGIN_HINT && !self.sending);
         assert_eq!(self.draft.text, "你好");
-        self.show_settings = false;
+        self.error.clear();
         self.draft.text = "a long prompt\n".repeat(30);
         let tall = frame(self, vec![]);
         assert!(tall.height() > compact.height() && tall.height() <= 180., "{tall:?}");
@@ -207,7 +202,8 @@ impl App {
                 modifiers: Modifiers::COMMAND,
             }],
         );
-        assert!(self.show_settings && !self.sending);
+        assert!(self.error == LOGIN_HINT && !self.sending);
         assert_eq!(self.draft.text, "a long prompt\n".repeat(30));
+        self.error.clear();
     }
 }

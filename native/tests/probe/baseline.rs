@@ -21,15 +21,15 @@ impl App {
                 println!("NOIC_READY");
                 io::stdout().flush().unwrap();
             }
-            1 if !self.settings.is_null() && ctx.data(|d| d.get_temp::<bool>(send)) == Some(true) => {
+            1 if !self.probe.settings.is_null() && ctx.data(|d| d.get_temp::<bool>(send)) == Some(true) => {
                 let fake = std::env::var("NOIC_WINDOW_FAKE").expect("missing offline provider");
                 assert!(
                     fake.strip_prefix("http://127.0.0.1:")
                         .and_then(|p| p.parse::<u16>().ok())
                         .is_some()
                 );
-                assert!(self.settings["api_base"] == fake && self.chat.state.is_null());
-                self.auto = false;
+                assert!(self.probe.settings["api_base"] == fake && self.chat.state.is_null());
+                self.home["native_diagram_guide"] = false.into();
                 self.draft.text = "NOIC check".into();
                 self.probe.step = 2;
                 self.send();

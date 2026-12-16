@@ -243,7 +243,6 @@ impl App {
                     }
                 }
                 if ripple::nav(ui, "flow", "图表", "", false) {
-                    self.show_settings = false;
                     self.cards.open_studio(0);
                 }
                 if ripple::nav(ui, "code", "代码", "", false) {
@@ -414,15 +413,12 @@ impl App {
                         self.palette.base,
                     );
                     ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - 83.).max(70.));
+                        ui.set_width((ui.available_width() - 45.).max(70.));
                         ui.label(RichText::new("NOIC").size(13.).strong());
                         ui.small("本地工作区");
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().button_padding = vec2(5., 4.);
-                        if tool(ui, "gear", "设置") {
-                            self.open_preferences();
-                        }
                         if tool(ui, "activity", "进度悬浮窗") {
                             self.floating = !self.floating;
                             self.next_poll = Instant::now();

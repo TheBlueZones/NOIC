@@ -6,6 +6,7 @@ use std::path::Path;
 #[derive(Default)]
 pub(in crate::app) struct Tour {
     next: usize,
+    submitted: usize,
     events: Vec<Event>,
     press: Option<Pos2>,
     release: Option<Pos2>,
@@ -16,6 +17,18 @@ pub(in crate::app) struct Tour {
 }
 
 impl Tour {
+    fn press_key(&mut self, key: Key) {
+        for pressed in [true, false] {
+            self.events.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+
     pub(in crate::app) fn input(&mut self, input: &mut egui::RawInput) {
         if std::env::var_os("NOIC_UI_TOUR").is_some() {
             // Only the isolated tour owns this window's pointer between a press and its release.
@@ -38,8 +51,10 @@ enum Step {
     ClickFirst(&'static str),
     Hover(&'static str),
     Workspace,
+    ContinueChat,
+    ReopenChat,
+    VerifyChat,
     Resize,
-    Scroll(f32),
     Floating(bool),
     Type(&'static str),
     Press(Key),
@@ -106,23 +121,6 @@ const STEPS: &[Step] = &[
     Shot("models", "$model"),
     Press(Key::Escape),
     Press(Key::Escape),
-    Click("@gear"),
-    Shot("login", "连接你的模型"),
-    Click("使用 API 密钥"),
-    Shot("key", "保存并使用"),
-    Click("OpenAI API key"),
-    Shot("providers", "Anthropic API key"),
-    Press(Key::Escape),
-    Click("使用 API 密钥"),
-    Click("外观"),
-    Shot("appearance", "跟随系统"),
-    Click("图表与画布"),
-    Shot("diagram-preferences", "打开离线画布"),
-    Click("快捷键"),
-    Shot("shortcuts", "展开或收起侧栏"),
-    Click("关于 NOIC"),
-    Shot("about", "会话目录"),
-    Click("返回对话"),
     Click("图表"),
     Shot("studio-split", "分屏"),
     ClickFirst("源码"),
@@ -145,7 +143,7 @@ const STEPS: &[Step] = &[
     Click("新建对话"),
     Click("描述一个任务，或直接粘贴代码…"),
     Type("测试对话"),
-    Click("@send"),
+    Press(Key::Enter),
     Shot("conversation", "引用"),
     Workspace,
     Click("引用"),
@@ -248,17 +246,17 @@ const STEPS: &[Step] = &[
     Click("改动"),
     Shot("compact-git", "工作区"),
     Click("@close"),
-    Click("@gear"),
-    Click("使用 API 密钥"),
-    Scroll(-620.),
-    Shot("compact-key", "保存并使用"),
-    Click("图表与画布"),
-    Click("打开离线画布"),
+    Click("•••"),
+    Click("离线画布"),
     Shot("compact-studio", "分屏"),
     Click("查看原文"),
     Shot("compact-original", "复制原文"),
     Press(Key::Escape),
     Click("完成"),
+    ContinueChat,
+    ReopenChat,
+    VerifyChat,
+    Shot("chat-reopened", "第 15 轮回复"),
 ];
 
 fn visible(ctx: &Context, screenshot: bool) -> Vec<(String, Pos2)> {
@@ -343,14 +341,6 @@ impl App {
         match *step {
             Floating(expected) => assert_eq!(self.floating, expected),
             Resize => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(800., 530.))),
-            Scroll(dy) => {
-                tour.events.push(Event::PointerMoved(egui::pos2(505., 340.)));
-                tour.events.push(Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0., dy),
-                    modifiers: Modifiers::NONE,
-                });
-            }
             Workspace => {
                 let root = Path::new(text(&self.chat.state["cwd"])).canonicalize().unwrap();
                 assert_eq!(
@@ -378,17 +368,48 @@ impl App {
                 }
                 std::fs::write(root.join("draft.txt"), "仅在临时目录中创建").unwrap();
             }
-            Press(key) => {
-                for pressed in [true, false] {
-                    tour.events.push(Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed,
-                        repeat: false,
-                        modifiers: Modifiers::NONE,
-                    });
+            ContinueChat => {
+                // The first exchange opened the workbench. Keep using its conversation, not a fresh session.
+                let round = tour.submitted + 1;
+                if self.chat.messages.len() < round * 2 {
+                    tour.retries += 1;
+                    assert!(tour.retries < 240, "no reply for round {round}");
+                    return;
+                }
+                assert_eq!(self.chat.messages.len(), round * 2);
+                assert!(self.draft.text.is_empty());
+                if round < 15 {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
+                    tour.submitted += 1;
+                    tour.events.push(Event::Text(format!("第 {} 轮问题", round + 1)));
+                    tour.press_key(Key::Enter);
+                    tour.retries = 0;
+                    tour.delay = 3;
+                    return;
                 }
             }
+            ReopenChat => {
+                let id = self.chat.state["id"].as_str().unwrap().to_owned();
+                tour.next += 1;
+                assert!(self.navigate(Action::Open(id)));
+                return;
+            }
+            VerifyChat => {
+                assert_eq!(self.chat.messages.len(), 30);
+                for (i, pair) in self.chat.messages.chunks_exact(2).enumerate() {
+                    let [Message::User(user), Message::Assistant(reply, _)] = pair else {
+                        panic!("unexpected message order in round {}", i + 1);
+                    };
+                    if i == 0 {
+                        assert_eq!(clean_prompt(&user.text), "测试对话");
+                        assert!(reply.contains("离线测试回复"));
+                    } else {
+                        assert_eq!(clean_prompt(&user.text), format!("第 {} 轮问题", i + 1));
+                        assert_eq!(reply, &format!("第 {} 轮回复", i + 1));
+                    }
+                }
+            }
+            Press(key) => tour.press_key(key),
             Type(text) => tour.events.push(Event::Text(text.to_owned())),
             Hover(target) | ClickFirst(target) | Click(target) | See(target) | Shot(_, target) => {
                 if matches!(step, Shot("studio-split" | "compact-studio", _))
@@ -424,6 +445,9 @@ impl App {
                     return;
                 };
                 if let Shot(name, _) = step {
+                    if matches!(*name, "start" | "main-menu") {
+                        assert!(!controls.iter().any(|(s, _)| s == "设置" || s == "@gear"));
+                    }
                     if *name == "studio-source" {
                         assert!(
                             !controls.iter().any(|(s, _)| s == "节点属性"),
@@ -512,10 +536,6 @@ impl App {
         }
         tour.retries = 0;
         tour.next += 1;
-        tour.delay = if matches!(step, Resize | Scroll(_) | Hover(_)) {
-            20
-        } else {
-            3
-        };
+        tour.delay = if matches!(step, Resize | Hover(_)) { 20 } else { 3 };
     }
 }

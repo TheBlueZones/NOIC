@@ -5,6 +5,7 @@ import io
 import json
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -334,3 +335,18 @@ def test_signing_in_over_ssh_says_how_the_browser_gets_back_and_opens_none(monke
     monkeypatch.delenv("SSH_CONNECTION")
     monkeypatch.delenv("SSH_TTY", raising=False)
     assert cli.remote_sign_in() is None or "container" in cli.remote_sign_in()
+
+
+def test_distributed_config_skill_example_works_without_secrets(isolated_home, tmp_path):
+    skill = Path(__file__).resolve().parents[1] / "skills" / "noic-config"
+    example = json.loads((skill / "config.example.json").read_text(encoding="utf-8"))
+    assert set(example) == {"provider", "api_base", "auth", "model", "reasoning_effort",
+                            "web_theme", "native_diagram_guide"}
+    assert example["api_base"] == providers.Responses.api_base
+    assert example["auth"] == "chatgpt"
+    session.write_settings(example)
+    cfg = session.new_config(tmp_path, interactive=True)
+    assert cfg["provider"] == providers.RESPONSES
+    assert cfg["model"] == example["model"]
+    assert cfg["reasoning_effort"] == example["reasoning_effort"]
+    assert (skill / "SKILL.md").read_text(encoding="utf-8").startswith("---\nname: noic-config\n")

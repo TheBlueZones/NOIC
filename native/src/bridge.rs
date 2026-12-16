@@ -18,6 +18,7 @@ pub enum Action {
     Search(String),
     Archived,
     Tasks,
+    #[cfg(feature = "window-test")]
     Settings,
     Models,
     Inspect(Page),
@@ -30,6 +31,7 @@ pub enum Update {
     Snapshot(Value),
     Event(Value),
     State(Value),
+    #[cfg(feature = "window-test")]
     Settings(Value),
     Models(Value),
     Inspection(Page, Reply),
@@ -200,12 +202,7 @@ impl Worker {
                 self.sink.send(Update::Sent);
             }
             Action::Global(endpoint, body) => {
-                let data = self.api.post(endpoint, &body)?;
-                if endpoint == "login" {
-                    self.sink.send(Update::Settings(self.api.get("settings?no_project=1")?));
-                } else if endpoint == "settings" || endpoint == "provider" {
-                    self.sink.send(Update::Settings(data));
-                }
+                self.api.post(endpoint, &body)?;
                 self.sink.send(Update::Overview(self.overview()?));
             }
             Action::Session(cmd, body) => {
@@ -233,6 +230,7 @@ impl Worker {
                 let results = self.api.query("search", &[("q", &q)])?;
                 self.sink.send(Update::Search(q, results));
             }
+            #[cfg(feature = "window-test")]
             Action::Settings => self.sink.send(Update::Settings(self.api.get("settings?no_project=1")?)),
             Action::Inspect(page) => {
                 let reply = self

@@ -1,0 +1,9 @@
+{
+  "provider": "openai-responses",
+  "api_base": "https://api.openai.com/v1",
+  "auth": "chatgpt",
+  "model": "gpt-6.3-astra",
+  "reasoning_effort": "max",
+  "web_theme": "system",
+  "native_diagram_guide": true
+}
