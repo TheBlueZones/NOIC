@@ -81,7 +81,7 @@ function harness(first) {
         BrowserWindow: FakeWindow, ipcMain: { on() {}, handle() {} },
       };
       if (name === "node:fs") return { readFileSync(file) {
-        assert.equal(file, "/unused/state.json");
+        assert.equal(file, path.join("/home", ".noic", "desktop-state.json"));
         return JSON.stringify({ session: "#session/s1" });
       } };
       if (name === "node:os") return { homedir: () => "/home" };
@@ -89,8 +89,9 @@ function harness(first) {
       if (name === "./package.json") return { freehandDevelopment: true };
       if (name === "./notice") return { createNotices: () => ({ close() {} }) };
       if (name === "./recovery") return {
-        read: () => h.recovery, ack: () => { h.recovery = {}; },
-        quarantine: () => { h.quarantined++; h.recovery = {}; },
+        read: (file) => { h.recoveryFile = file; return h.recovery; },
+        ack: (file) => { h.recoveryFile = file; h.recovery = {}; },
+        quarantine: (file) => { h.recoveryFile = file; h.quarantined++; h.recovery = {}; },
       };
       if (name === "node:child_process") return { spawn(bin, args, options) {
         assert.equal(bin, "/fake/freehand");
@@ -262,6 +263,7 @@ async function check() {
     h.recovery = { "noic.drafts": { s1: "bad" } };
     h.stateStatus = 400;
     await h.launch();
+    assert.equal(h.recoveryFile, path.join("/home", ".noic", "draft-recovery.json"));
     assert.equal(h.quarantined, 1);
     assert.equal(h.loads.length, 1);
   }

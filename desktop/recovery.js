@@ -38,7 +38,7 @@ function read(file) {
 function write(file, data) {
   const encoded = JSON.stringify(data);
   if (Buffer.byteLength(encoded) > LIMIT) throw new Error("Draft recovery storage exceeds 96 MB");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.writeFileSync(file + ".tmp", encoded, { mode: 0o600 });
   fs.renameSync(file + ".tmp", file);
 }

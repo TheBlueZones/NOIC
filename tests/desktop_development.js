@@ -116,6 +116,68 @@ async function check() {
   setShortcuts({}, { new: "Mod+N", panel: "Mod+Alt+B" });
   assert.equal(remembered.shortcuts.panel, "Mod+Alt+B");
   assert.throws(() => setShortcuts({}, { panel: "Mod+Q" }), /conflicting/);
+
+  // Verify profileDir, statePath, recoveryPath, remember() permissions, NOIC_HOME override, and SMOKE isolation.
+  const runMainPaths = (env, homeDir) => {
+    let userDataPath = null;
+    const ctx = vm.createContext({
+      __dirname: path.join(__dirname, "..", "desktop"), URL, AbortSignal,
+      process: { env, platform: "darwin", pid: process.pid },
+      setTimeout() { return 1; }, clearTimeout() {}, setInterval() {},
+      require(name) {
+        if (name === "electron") return {
+          app: {
+            isPackaged: true, getPath: () => "/unused-userdata",
+            setPath(key, val) { if (key === "userData") userDataPath = val; },
+            requestSingleInstanceLock: () => false, quit() {},
+          },
+          BrowserWindow: class {}, ipcMain: { on() {}, handle() {} },
+        };
+        if (name === "node:os") return { ...os, homedir: () => homeDir };
+        if (name === "node:fs" || name === "node:path") return require(name);
+        if (name === "node:child_process") return { spawn() { throw new Error("unexpected spawn"); } };
+        if (name === "./recovery") return require(path.join(__dirname, "..", "desktop", "recovery.js"));
+        if (name === "./notice") return { createNotices: () => ({ close() {} }) };
+        throw new Error(`Unexpected dependency: ${name}`);
+      },
+    });
+    vm.runInContext(main, ctx, { timeout: 1000 });
+    return {
+      userDataPath,
+      profileDir: () => vm.runInContext("profileDir()", ctx),
+      statePath: () => vm.runInContext("statePath()", ctx),
+      recoveryPath: () => vm.runInContext("recoveryPath()", ctx),
+      remember: (changes) => vm.runInContext(`remember(${JSON.stringify(changes)})`, ctx),
+      readState: () => vm.runInContext("readState()", ctx),
+    };
+  };
+  const fakeHome = path.join(root, "fake-home");
+  fs.mkdirSync(fakeHome);
+  const def = runMainPaths({}, fakeHome);
+  assert.equal(def.profileDir(), path.join(fakeHome, ".noic"));
+  assert.equal(def.statePath(), path.join(fakeHome, ".noic", "desktop-state.json"));
+  assert.equal(def.recoveryPath(), path.join(fakeHome, ".noic", "draft-recovery.json"));
+  def.remember({ folder: fakeHome });
+  assert.equal(fs.statSync(path.join(fakeHome, ".noic")).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(def.statePath()).mode & 0o777, 0o600);
+  assert.equal(def.readState().folder, fakeHome);
+
+  const custom = runMainPaths({ NOIC_HOME: `  ~/custom-profile  ` }, fakeHome);
+  assert.equal(custom.profileDir(), path.join(fakeHome, "custom-profile"));
+  assert.equal(custom.statePath(), path.join(fakeHome, "custom-profile", "desktop-state.json"));
+  assert.equal(custom.recoveryPath(), path.join(fakeHome, "custom-profile", "draft-recovery.json"));
+
+  const smoke = runMainPaths({ NOIC_DESKTOP_SMOKE: "1", NOIC_HOME: path.join(fakeHome, "real-noic") }, fakeHome);
+  try {
+    assert.ok(smoke.userDataPath && smoke.userDataPath.startsWith(path.join(os.tmpdir(), "noic-smoke-")));
+    assert.equal(smoke.profileDir(), smoke.userDataPath);
+    assert.equal(smoke.statePath(), path.join(smoke.userDataPath, "desktop-state.json"));
+    assert.equal(smoke.recoveryPath(), path.join(smoke.userDataPath, "draft-recovery.json"));
+    smoke.remember({ session: "#smoke" });
+    assert.equal(fs.existsSync(path.join(fakeHome, "real-noic")), false);
+  } finally {
+    if (smoke.userDataPath) fs.rmSync(smoke.userDataPath, { recursive: true, force: true });
+  }
 }
 
 check().then(() => console.log("ok")).catch((error) => { console.error(error); process.exitCode = 1; })

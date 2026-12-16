@@ -115,4 +115,6 @@ release installers keep hardened runtime and notarization enabled. Do not distri
 ### Local NOIC builds
 
 NOIC does not use the upstream Freehand update feed. Rebuild from this checkout to update the desktop client.
-The Electron profile is named `NOIC Desktop`. Its local service uses `NOIC_HOME` (default `~/.noic/`).
+Its local service, shell state (`desktop-state.json`) and draft recovery (`draft-recovery.json`) all live under
+`NOIC_HOME` (default `~/.noic/`). Electron keeps only browser cache and single-instance locks in its `NOIC Desktop`
+`userData` profile; `NOIC_DESKTOP_SMOKE=1` isolates both in a temporary directory.

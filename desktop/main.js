@@ -23,6 +23,7 @@ let unseenTurns = 0;
 let serviceBin = null, restarting = null, serviceStale = false;
 let address = null;                                   // the page's address, token included
 let allowedOrigin = null;                             // updated whenever keepServer starts a server on a new port
+let smokeDir = null;                                  // isolated profile and userData directory for SMOKE runs
 
 // An app started from the Finder or a launcher does not get the shell's PATH, so the usual install locations are
 // looked at too. NOIC_BIN names the command outright.
@@ -52,7 +53,16 @@ function findNoic() {
   return null;
 }
 
-const statePath = () => path.join(app.getPath("userData"), "state.json");
+const statePath = () => path.join(profileDir(), "desktop-state.json");
+
+function profileDir() {
+  if (smokeDir) return smokeDir;
+  const custom = (process.env.NOIC_HOME || "").trim();
+  if (!custom) return path.join(os.homedir(), ".noic");
+  if (custom === "~") return os.homedir();
+  if (custom.startsWith("~/")) return path.join(os.homedir(), custom.slice(2));
+  return custom;
+}
 
 // What the app keeps between starts: the folder last worked in, and where the window was.
 function readState() {
@@ -66,8 +76,11 @@ function readState() {
 
 function remember(changes) {
   try {
-    fs.mkdirSync(path.dirname(statePath()), { recursive: true });
-    fs.writeFileSync(statePath(), JSON.stringify({ ...readState(), ...changes }) + "\n");
+    const file = statePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ ...readState(), ...changes }) + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
   } catch {
     // not worth stopping for
   }
@@ -322,7 +335,10 @@ ipcMain.on("attention", (event) => {                 // a turn ended while the p
 
 // A check of a build is an app of its own: with the app's folder it would find the open app's lock and quit at once,
 // reporting nothing, as if it had passed (and bring the open app's window forward).
-if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "noic-smoke-")));
+if (SMOKE) {
+  smokeDir = fs.mkdtempSync(path.join(os.tmpdir(), "noic-smoke-"));
+  app.setPath("userData", smokeDir);
+}
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -336,7 +352,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 }
 
-const recoveryPath = () => path.join(app.getPath("userData"), "draft-recovery.json");
+const recoveryPath = () => path.join(profileDir(), "draft-recovery.json");
 function trusted(event) {
   const source = event?.senderFrame?.url || "";
   try { return event.sender === win?.webContents && new URL(source).origin === allowedOrigin; } catch { return false; }
@@ -445,7 +461,7 @@ async function launchWithRecovery() {
       const chosen = await dialog.showOpenDialog({ title: "Choose the noic executable", properties: ["openFile"] });
       if (!chosen.canceled && chosen.filePaths[0]) remember({ cli: chosen.filePaths[0] });
     }
-    if (answer.response === 2) await shell.openPath(process.env.NOIC_HOME || path.join(os.homedir(), ".noic"));
+    if (answer.response === 2) await shell.openPath(profileDir());
     if (answer.response === 3) await dialog.showMessageBox({ type: "info", message: "Development installation",
       detail: "Released builds include the CLI. For a source checkout, install it with:\n\n" + INSTALL });
   }

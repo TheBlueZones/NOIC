@@ -3,9 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
 const recovery = require("../desktop/recovery");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "freehand-recovery-test-"));
-const file = path.join(root, "recovery.json");
+const dir = path.join(root, "profile");
+const file = path.join(dir, "draft-recovery.json");
 try {
   recovery.save(file, { "noic.drafts": { a: "first", b: "other" }, "noic.sideWidth": "300" });
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
   recovery.save(file, { "noic.drafts": { a: "latest" } });
   recovery.ack(file, { "noic.drafts": { a: "first", b: "other" }, "noic.sideWidth": "300" });
   assert.deepEqual(recovery.read(file), { "noic.drafts": { a: "latest" } });
@@ -17,7 +19,7 @@ try {
   fs.writeFileSync(file, "{broken json");
   assert.deepEqual(recovery.read(file), {});
   assert.equal(fs.existsSync(file), false);
-  assert.ok(fs.readdirSync(root).some((name) => name.startsWith("recovery.json.rejected-")));
+  assert.ok(fs.readdirSync(dir).some((name) => name.startsWith("draft-recovery.json.rejected-")));
 
   fs.writeFileSync(file, JSON.stringify({ "freehand.drafts": { a: "old" }, "noic.drafts": { b: "keep" } }));
   assert.deepEqual(recovery.read(file), { "noic.drafts": { b: "keep" } });
