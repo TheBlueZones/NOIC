@@ -24,6 +24,31 @@ def turn(commands, changed=True):
     return events
 
 
+def test_outgoing_bubbles_fit_the_text_and_align_with_the_right_edge_of_replies(page):
+    events = timeline.history(3)
+    events[0]["text"] = "好"
+    events[3]["text"] = "中文和 English 混排，换行后仍从左侧读起。" * 12
+    events[6]["text"] = "x" * 1200
+    timeline.draw(page, events)
+    for width in (1440, 820, 390, 320):
+        page.set_viewport(width, 800)
+        sizes = page.eval("""(() => {
+          const reply = log.querySelector('.say').getBoundingClientRect();
+          return [...log.querySelectorAll(':scope > .you')].map(node => {
+            const box = node.getBoundingClientRect();
+            return [box.width, box.width / reply.width, box.right - reply.right, node.scrollWidth - node.clientWidth];
+          });
+        })()""")
+        assert len(sizes) == 3 and sizes[0][0] < 90
+        for _, fraction, offset, overflow in sizes:
+            assert abs(offset) < 1 and overflow <= 1
+            assert fraction <= 0.94
+        lower, upper = (0.80, 0.82) if width >= 820 else (0.86, 0.94)
+        for _, fraction, _, _ in sizes[1:]:
+            assert lower < fraction < upper
+        assert page.eval("log.scrollWidth <= log.clientWidth")
+
+
 def test_one_click_on_a_turns_line_shows_its_commands(page):
     page.eval(f"drawHistory({json.dumps(turn(['ls', 'cat src/rates.py', 'pytest -q']))})")
     page.wait_for("Boolean(document.querySelector('#log .turn > summary'))")

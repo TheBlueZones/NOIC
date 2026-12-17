@@ -282,8 +282,8 @@ main { position: relative; display: flex; flex-direction: column; min-width: 0; 
                            color: var(--faint); border: 1px solid var(--hair); border-radius: 5px; padding: 0 5px; }
 .head-tools { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: none; }
 #menu { display: none; }
-#log { flex: 1; overflow-y: auto; padding: 20px 32px 32px; min-height: 0; }
-#log > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+#log { --column: 760px; flex: 1; overflow-y: auto; padding: 20px 32px 32px; min-height: 0; }
+#log > * { max-width: var(--column); margin-left: auto; margin-right: auto; }
 #latest { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + 10px);
           box-shadow: var(--shadow); z-index: 2; }
 
@@ -332,9 +332,12 @@ main:has(#log > .welcome) #dock { margin-bottom: auto; }
 @media (max-width: 560px) { .setup-tiles { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- the conversation ---- */
-.you { position: relative; margin-top: 28px; margin-bottom: 30px; padding: 10px 14px; background: var(--side);
-       border: 1px solid var(--hair); border-radius: 12px; font-size: 14.5px; white-space: pre-wrap;
-       overflow-wrap: anywhere; }
+/* Right-align against the reading column, even when the log is wider than the conversation. */
+#log > .you { max-width: clamp(min(320px, 93%), 81%, calc(var(--column) * .81));
+              margin-right: max(0px, (100% - var(--column)) / 2); }
+.you { position: relative; width: fit-content; margin-top: 28px; margin-bottom: 30px; padding: 10px 14px;
+       background: var(--side); border: 1px solid var(--hair); border-radius: 20px; font-size: 14.5px;
+       white-space: pre-wrap; overflow-wrap: anywhere; }
 .you:first-child { margin-top: 10px; }
 .you.queued { border-style: dashed; }
 .you .tag { display: block; font-size: 12px; color: var(--faint); }

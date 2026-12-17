@@ -127,6 +127,13 @@ impl Preview {
     }
 }
 
+const PICTURE_SIDE: f32 = 128.;
+
+pub(super) fn picture_width(ui: &Ui, message: &UserMessage) -> f32 {
+    let count = message.image_count.max(message.pictures.len());
+    PICTURE_SIDE * count as f32 + ui.spacing().item_spacing.x * count.saturating_sub(1) as f32
+}
+
 fn thumbnail(ui: &mut Ui, photo: &Photo, side: f32) -> egui::Response {
     let size = photo.thumb.size_vec2();
     let image = egui::Image::new((photo.thumb.id(), size * (side / size.max_elem()))).corner_radius(8);
@@ -339,7 +346,7 @@ impl Album {
         if message.pictures.is_empty() && message.image_count == 0 {
             return;
         }
-        let side = 128.0_f32.min(ui.available_width());
+        let side = PICTURE_SIDE.min(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             if let Some(photos) = self.live.get_mut(&index) {
                 for file in photos {

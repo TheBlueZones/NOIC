@@ -1006,9 +1006,14 @@ impl App {
                             for (i, item) in self.chat.messages.iter().enumerate() {
                                 ui.push_id(i, |ui| match item {
                                     Message::User(body) => {
+                                        let gap = if ui.available_width() >= 480. { 14. } else { 6. };
+                                        if i > 0 {
+                                            ui.add_space(gap);
+                                        }
                                         user_bubble(ui, body, &mut self.preview, |ui, preview| {
                                             self.album.pictures(ui, body, i, &mut self.bridge, preview);
                                         });
+                                        ui.add_space(gap);
                                     }
                                     Message::Assistant(raw, parts) => {
                                         let mut regions = Vec::new();
@@ -1295,32 +1300,52 @@ fn user_bubble(
     pictures: impl FnOnce(&mut Ui, &mut Option<Preview>),
 ) -> egui::Response {
     let palette = ripple::palette(ui);
-    Frame::new()
-        .fill(palette.side)
+    let frame = Frame::new()
+        .fill(if ui.visuals().dark_mode {
+            palette.surface
+        } else {
+            palette.side
+        })
         .stroke(Stroke::new(1_f32, palette.border))
         .inner_margin(egui::Margin::symmetric(14, 10))
-        .corner_radius(12)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 7.;
-            pictures(ui, preview);
-            let (body, documents) = attachments::split_text(clean_prompt(&message.text));
-            for (name, text) in documents {
-                if attachment_ui::document_button(ui, name, text) {
-                    *preview = Some(Preview::Text(name.into(), text.into()));
+        .corner_radius(20);
+    let (body, documents) = attachments::split_text(clean_prompt(&message.text));
+    let mut bounds = ui.available_rect_before_wrap();
+    let width = bounds.width();
+    // Match the web bubble. Keep a readable measure when a sidebar or small window narrows the column.
+    let limit = (0.81 * width).max(320_f32.min(0.93 * width));
+    let padding = frame.total_margin().sum().x;
+    let paragraph = (!body.is_empty()).then(|| {
+        egui::WidgetText::from(RichText::new(body).line_height(Some(20.))).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Wrap),
+            (limit - padding).max(1.),
+            egui::TextStyle::Body,
+        )
+    });
+    // Lay text out once. Anchor the frame on the right without reversing attachments or text selection.
+    let bubble_width = if documents.is_empty() && message.annotations.is_empty() {
+        let text_width = paragraph.as_ref().map_or(0., |p| p.size().x);
+        (text_width.max(attachment_ui::picture_width(ui, message)) + padding).min(limit)
+    } else {
+        limit
+    };
+    bounds.min.x = bounds.right() - bubble_width;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+        frame
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 7.;
+                pictures(ui, preview);
+                for (name, text) in documents {
+                    if attachment_ui::document_button(ui, name, text) {
+                        *preview = Some(Preview::Text(name.into(), text.into()));
+                    }
                 }
-            }
-            if message.annotations.is_empty() {
-                if !body.is_empty() {
-                    ui.add(egui::Label::new(body).halign(egui::Align::Min).wrap());
-                }
-                return;
-            }
-            ui.vertical(|ui| {
                 for (i, part) in message.annotations.iter().enumerate() {
                     Frame::new()
                         .inner_margin(10)
-                        .fill(palette.surface)
+                        .fill(palette.base)
                         .corner_radius(8)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
@@ -1331,12 +1356,13 @@ fn user_bubble(
                         ui.add(egui::Label::new(comment).wrap());
                     }
                 }
-                if !body.is_empty() {
-                    ui.add(egui::Label::new(body).wrap());
+                if let Some(paragraph) = paragraph {
+                    ui.label(paragraph);
                 }
-            });
-        })
-        .response
+            })
+            .response
+    })
+    .inner
 }
 
 fn session_title(row: &Value) -> String {
@@ -1498,8 +1524,8 @@ mod tests {
     }
 
     #[test]
-    fn chat_rows_stay_in_their_column_and_do_not_move_the_following_reply() {
-        for width in [290., 480., 820.] {
+    fn outgoing_messages_hug_the_right_edge_without_indenting_replies() {
+        for width in [290., 360., 480., COLUMN] {
             let ctx = Context::default();
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
@@ -1515,11 +1541,24 @@ mod tests {
                                 "# Response annotations:\n<response-annotations>{selections}</response-annotations>\n\
                                  ## My request:\n"
                             );
-                            for body in ["OK".into(), "长中文消息".repeat(64), "x".repeat(1200), annotated] {
+                            let file = "核对附件\n\n【附件 · 会议纪要.txt · 5 字节】\nnotes";
+                            for body in [
+                                "OK".into(),
+                                "长中文消息".repeat(64),
+                                "x".repeat(1200),
+                                annotated,
+                                file.into(),
+                            ] {
                                 let row = user_bubble(ui, &body.as_str().into(), &mut None, |_, _| {}).rect;
-                                assert!((row.left() - left).abs() < 1., "prompt and reply must align: {row:?}");
-                                assert!((row.right() - right).abs() < 1.);
-                                assert!(body != "OK" || row.height() < 65.);
+                                assert!((row.right() - right).abs() < 1., "misaligned bubble: {row:?}");
+                                assert!(row.left() - left >= width * 0.06);
+                                if body == "OK" {
+                                    assert!(row.width() < 90. && row.height() < 65.);
+                                } else if width >= 480. {
+                                    assert!(row.width() <= width * 0.82);
+                                } else if body.starts_with('x') {
+                                    assert!(row.width() > width * 0.86, "too narrow: {row:?}");
+                                }
                                 let next = ui.label("next reply").rect;
                                 assert!((next.left() - left).abs() < 1.);
                                 assert!((0.0..=18.0).contains(&(next.top() - row.bottom())));
@@ -1530,6 +1569,38 @@ mod tests {
                 });
             });
         }
+    }
+
+    #[test]
+    fn photo_only_bubbles_reserve_the_thumbnail_width_before_loading() {
+        let ctx = Context::default();
+        let (mut bridge, _rx, _tx) = Bridge::fake();
+        let mut album = Album::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                centered(ui, COLUMN, |ui| {
+                    let right = ui.max_rect().right();
+                    for count in [1, 2, 6] {
+                        let message = UserMessage {
+                            pictures: (0..count).map(|i| format!("{i}.png")).collect(),
+                            image_count: count,
+                            ..Default::default()
+                        };
+                        let row = user_bubble(ui, &message, &mut None, |ui, preview| {
+                            album.pictures(ui, &message, count, &mut bridge, preview);
+                        })
+                        .rect;
+                        assert!((row.right() - right).abs() < 1.);
+                        if count <= 2 {
+                            assert!(row.width() < count as f32 * 130. + 40., "wasted space: {row:?}");
+                            assert!(row.height() < 165.);
+                        } else {
+                            assert!(row.height() > 250. && row.width() <= COLUMN * 0.82);
+                        }
+                    }
+                });
+            });
+        });
     }
 
     #[test]
