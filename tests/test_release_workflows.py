@@ -225,6 +225,10 @@ def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_
     build = job(workflow, "package")
     assert "contains(github.ref_name, '+build.') && 'macos-26' || 'macos-15'" in build
     assert 'test "$(uname -m)" = arm64' in build and "persist-credentials: false" in build
+    assert "uv sync --locked --extra dev --reinstall-package noic-ai" in build
+    assert "test_a_reply_branches_into_a_new_chat_that_holds_the_conversation_up_to_it" in build
+    assert "test_queue_state_ids_attachment_recovery_and_exact_withdrawal" in build
+    assert "cargo test --locked --all-features" in build
     assert 'test "${GITHUB_REF_NAME%%+*}" = "noic-v$version"' in build
     assert "contents: write" not in build and "secrets." not in build
     assert build.index("cargo test --locked") < build.index("python native/bundle.py") < build.index("ditto -c")
