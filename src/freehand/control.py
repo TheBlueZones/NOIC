@@ -1054,9 +1054,16 @@ class Controller:
                                    "cannot be cut after this reply.")
             items = items[:cut]
         d = session.create(self.cwd, interactive=True, project=session.project_path(session.info(self.dir)) is not None)
-        for name in ("config.json", "prompt.md", "snapshots.json"):
+        for name in ("config.json", "prompt.md"):
             if (self.dir / name).exists():
                 shutil.copy2(self.dir / name, d / name)
+        if self.snaps.index.exists():
+            entries = self.snaps.entries()
+            if n + 1 < len(shown):
+                # Undo in a historical branch must never target a later turn from the source conversation.
+                commits = {r["commit"] for r in kept if r.get("commit")}
+                entries = [entry for entry in entries if entry.get("commit") in commits]
+            session._atomic_write_json(d / "snapshots.json", entries)
         for name in ("images", "snapshots.git"):
             if (self.dir / name).is_dir():
                 shutil.copytree(self.dir / name, d / name)

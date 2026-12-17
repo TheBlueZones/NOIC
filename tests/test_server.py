@@ -776,6 +776,9 @@ def test_a_reply_branches_into_a_new_chat_that_holds_the_conversation_up_to_it(p
         assert shown == [("user", "first"), ("assistant", "One.")]
         assert opened["state"]["title"] == "Plans (branch)" and opened["state"]["cwd"] == str(project.hub.cwd)
         assert (session.sessions_dir() / sid / "transcript.json").read_text() == before   # the source is untouched
+        original_index = project.hub.controller(sid).snaps.entries()
+        assert [item["label"] for item in original_index] == ["first", "second", "third"]
+        assert project.hub.controller(made["id"]).snaps.entries() == original_index[:1]
 
         branch = f"/api/sessions/{made['id']}"
         project.request(branch + "/message", {"text": "another way"})
@@ -789,6 +792,8 @@ def test_a_reply_branches_into_a_new_chat_that_holds_the_conversation_up_to_it(p
         shown = [e["text"] for e in project.request(f"/api/sessions/{whole['id']}")[1]["history"]
                  if e["type"] == "assistant"]
         assert shown == ["One.", "Two.", "Three."]
+        assert project.hub.controller(whole["id"]).snaps.entries() == original_index
+        assert project.hub.controller(sid).snaps.entries() == original_index
     finally:
         srv.close()
 
