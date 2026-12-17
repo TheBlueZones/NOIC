@@ -5,6 +5,7 @@ mod attachments;
 mod bridge;
 mod cards;
 mod chat;
+mod checks;
 mod diagram;
 mod documents;
 mod drawings;

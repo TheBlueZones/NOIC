@@ -63,6 +63,9 @@ enum Step {
     VerifyChat,
     Thinking,
     QueuePreview,
+    AwaitFollowUp,
+    SendLater,
+    CheckWithdrawal,
     Resize,
     Select(&'static str, usize, usize),
     Progress,
@@ -107,6 +110,37 @@ const ATTACHMENTS: &[Step] = &[
     Press(Key::Escape),
 ];
 
+const EVIDENCE: &[Step] = &[
+    AwaitFollowUp,
+    Click("描述一个任务，或直接粘贴代码…"),
+    Type("写两个单元测试，跑完后把结果告诉我。"),
+    Press(Key::Enter),
+    Click("补充当前任务…"),
+    Type("核对这两个附件"),
+    Paste("bundle"),
+    AttachmentCount(2),
+    SendLater,
+    See("1 条排队"),
+    Click("补充当前任务…"),
+    Type("原有草稿"),
+    Click("1 条排队"),
+    Shot("awaiting", "撤回编辑"),
+    Click("撤回编辑"),
+    AttachmentCount(2),
+    CheckWithdrawal,
+    Shot("evidence", "测试　1 通过  ·  1 跳过"),
+    Click("测试　1 通过  ·  1 跳过"),
+    Shot("command-output", "测试　1 通过  ·  1 跳过"),
+    Click("测试　1 通过  ·  1 跳过"),
+    Click("本轮修改 1 个文件   +5  −0"),
+    Shot("turn-patch", "test_check.py"),
+    Click("@close"),
+    ReopenChat,
+    See("测试　1 通过  ·  1 跳过"),
+    See("本轮修改 1 个文件   +5  −0"),
+    CheckWithdrawal,
+];
+
 const STEPS: &[Step] = &[
     Shot("start", "新建对话"),
     Click("@plus"),
@@ -137,7 +171,7 @@ const STEPS: &[Step] = &[
     Click("删除项目，保留会话"),
     See("删除项目"),
     Click("删除项目"),
-    ClickFirst("界"),
+    See("界面验收"),
     RightClick("界面验收"),
     Click("重命名"),
     Shot("rename", "重命名项目"),
@@ -271,9 +305,12 @@ const STEPS: &[Step] = &[
     Click("工作台"),
     See("项目文件"),
     Click("@close"),
-    ClickFirst("@down"),
+    Click("@tune"),
+    Shot("recent-settings", "显示项目名"),
+    Press(Key::Escape),
+    Click("最近会话"),
     Shot("sidebar-collapsed", "@right"),
-    ClickFirst("@right"),
+    Click("最近会话"),
     Hover("$session"),
     Click("@more"),
     Shot("move", "移至项目"),
@@ -321,10 +358,27 @@ const STEPS: &[Step] = &[
     ReopenChat,
     VerifyChat,
     Shot("chat-reopened", "第 15 轮回复"),
+    Click("15 轮"),
+    Shot("jump-to-question", "按提问跳转"),
+    Click("3　第 3 轮问题"),
+    See("第 3 轮回复"),
+    Click("回到最新 ↓"),
+    See("第 15 轮回复"),
+    Click("@search"),
+    Type("第 5 轮问题"),
+    Shot("find-in-chat", "1 / 1"),
+    Press(Key::Escape),
+    ClickFirst("@git"),
+    Shot("branch-confirm", "创建分支"),
+    Click("创建分支"),
+    Shot("new-branch", "5 轮"),
     Thinking,
     Shot("thinking", "正在思考"),
     QueuePreview,
     Shot("queued", "1 条排队"),
+    Click("1 条排队"),
+    Shot("queue-open", "下一轮"),
+    Click("@close"),
     Progress,
     Shot("harness", "查看详情"),
     Click("查看详情"),
@@ -406,7 +460,11 @@ impl App {
             return;
         }
         let attachments = std::env::var("NOIC_UI_TOUR").as_deref() == Ok("attachments");
-        let steps = if attachments { ATTACHMENTS } else { STEPS };
+        let steps = match std::env::var("NOIC_UI_TOUR").as_deref() {
+            Ok("attachments") => ATTACHMENTS,
+            Ok("evidence") => EVIDENCE,
+            _ => STEPS,
+        };
         let Some(step) = steps.get(tour.next) else {
             if tour.next == steps.len() {
                 std::fs::write(Path::new(dir).join("tour.ok"), "OK").unwrap();
@@ -428,8 +486,9 @@ impl App {
             Paste(kind) => {
                 assert!(ctx.memory(|m| m.has_focus(egui::Id::new("input-message"))));
                 match kind {
-                    "drop" => {
-                        for name in ["screenshot.png", "other.png"] {
+                    "drop" | "bundle" => {
+                        let second = if kind == "bundle" { "说明.txt" } else { "other.png" };
+                        for name in ["screenshot.png", second] {
                             tour.drops.push(egui::DroppedFile {
                                 path: Some(Path::new(dir).join(name)),
                                 ..Default::default()
@@ -460,6 +519,36 @@ impl App {
                     return;
                 }
                 self.draft.check().unwrap();
+            }
+            AwaitFollowUp => tour.preview_busy = true,
+            SendLater => {
+                tour.events.push(Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                });
+            }
+            CheckWithdrawal => {
+                assert_eq!(self.draft.text, "核对这两个附件\n\n原有草稿");
+                assert_eq!(self.draft.attachments.len(), 2);
+                assert_eq!(self.draft.images().count(), 1);
+                assert_eq!(self.draft.images().next().unwrap().size, [320, 180]);
+                assert!(
+                    self.draft.payload(false, true).unwrap()["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("文档内容")
+                );
+                assert!(rows(&self.chat.state["queued_messages"]).is_empty());
+                let cwd = Path::new(text(&self.chat.state["cwd"])).canonicalize().unwrap();
+                assert_eq!(
+                    cwd.parent().unwrap(),
+                    Path::new(dir).canonicalize().unwrap().join("workspaces")
+                );
+                std::fs::write(Path::new(dir).join("withdrawn"), "OK").unwrap();
+                tour.preview_busy = false;
             }
             Resize => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(800., 530.))),
             Workspace => {
@@ -548,10 +637,12 @@ impl App {
                 self.chat
                     .apply(&json!({"type":"user", "text":"请帮我检查侧栏的布局。"}));
                 self.chat.apply(&json!({"type":"model_call"}));
-                self.chat.state["queued_messages"] = json!([{"mode":"steer"}]);
             }
             QueuePreview => {
-                self.chat.state["queued_messages"] = json!([{"mode":"steer"}, {"mode":"queue"}]);
+                self.chat.state["queued_messages"] = json!([
+                    {"mode":"steer","id":"a","text":"也检查一下窄窗口。"},
+                    {"mode":"queue","id":"b","text":"再跑一遍启动测试。"}
+                ]);
                 self.draft.text = "同时检查浅色模式".into();
             }
             Progress => {
@@ -656,6 +747,11 @@ impl App {
                             "activity belongs in chat"
                         );
                     }
+                    if *name == "new-branch" {
+                        assert_eq!(self.chat.turns.len(), 5);
+                        assert_eq!(self.chat.messages.len(), 10);
+                        assert_eq!(self.projects.group(text(&self.chat.state["id"])), "界面验收组");
+                    }
                     if *name == "sidebar-rest" {
                         assert!(!controls.iter().any(|(s, _)| matches!(s.as_str(), "···" | "@more")));
                     }
@@ -665,7 +761,9 @@ impl App {
                     }
                     if *name == "sidebar-collapsed" {
                         let title = text(&self.tasks["items"][0]["title"]);
-                        assert!(!controls.iter().any(|(s, p)| p.x < 252. && s == title));
+                        assert!(controls.iter().any(|(s, _)| s == "最近会话"));
+                        let in_projects = controls.iter().filter(|(s, p)| p.x < 270. && s == title).count();
+                        assert_eq!(in_projects, 1, "one session remains in its project");
                     }
                     if *name == "harness" {
                         assert_eq!(controls.iter().filter(|(s, _)| s == "Harness").count(), 1);

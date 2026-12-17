@@ -14,11 +14,19 @@ use std::time::Instant;
 #[path = "attachment_ui.rs"]
 mod attachment_ui;
 use attachment_ui::{Album, Preview};
+#[path = "branch.rs"]
+mod branch;
+#[path = "navigation.rs"]
+mod navigation;
+#[path = "queue.rs"]
+mod queue;
 #[path = "quote.rs"]
 mod quote;
 #[path = "sidebar.rs"]
 mod sidebar;
-use sidebar::Projects;
+#[path = "turn_result.rs"]
+mod turn_result;
+use sidebar::{History, Projects};
 
 const COLUMN: f32 = 760.;
 const LOGIN_HINT: &str = "尚未连接模型。请在终端运行 noic login，完成后刷新。";
@@ -120,6 +128,7 @@ pub struct App {
     bridge: Bridge,
     home: Value,
     chat: Conversation,
+    navigation: navigation::Navigation,
     archive: Value,
     show_archive: bool,
     workbench: Workbench,
@@ -127,7 +136,7 @@ pub struct App {
     cwd: Option<String>,
     group: String,
     linked: Option<String>,
-    session_limit: usize,
+    history: History,
     projects: Projects,
     edit_group: Option<sidebar::ProjectDialog>,
     tasks: Value,
@@ -146,6 +155,8 @@ pub struct App {
     title: String,
     loading: bool,
     sending: bool,
+    queue_open: bool,
+    branch: Option<usize>,
     disconnected: bool,
     error: String,
     sidebar: bool,
@@ -179,12 +190,17 @@ impl App {
             Ok(projects) => (projects, String::new()),
             Err(e) => (Projects::default(), e),
         };
+        let (history, error) = match History::load(home.join("native-recent.json")) {
+            Ok(history) => (history, error),
+            Err(e) => (History::default(), e),
+        };
         Self {
             bridge,
             #[cfg(feature = "window-test")]
             probe: window::Probe::default(),
             home: Value::Null,
             chat: Conversation::default(),
+            navigation: Default::default(),
             archive: Value::Null,
             show_archive: false,
             workbench: Workbench::default(),
@@ -192,7 +208,7 @@ impl App {
             cwd: None,
             group: String::new(),
             linked: None,
-            session_limit: sidebar::PAGE,
+            history,
             projects,
             edit_group: None,
             tasks: Value::Null,
@@ -211,6 +227,8 @@ impl App {
             title: String::new(),
             loading: true,
             sending: false,
+            queue_open: false,
+            branch: None,
             disconnected: false,
             error,
             sidebar: true,
@@ -238,9 +256,6 @@ impl App {
 
     fn new_chat(&mut self, group: String) {
         if self.navigate(Action::Home(None)) {
-            if self.group != group || self.linked.is_some() {
-                self.session_limit = sidebar::PAGE;
-            }
             self.linked = None;
             self.group = group;
         }
@@ -333,6 +348,9 @@ impl App {
         }
         self.selection = Default::default();
         self.chat = Conversation::default();
+        self.navigation = Default::default();
+        self.queue_open = false;
+        self.branch = None;
         self.album = Album::default();
         self.preview = None;
         self.refocus_chat = false;
@@ -414,7 +432,14 @@ impl App {
                             .any(|t| t["id"].as_str() == self.linked.as_deref())
                     {
                         self.linked = None;
-                        self.session_limit = sidebar::PAGE;
+                    }
+                    let visible = if ctx.input(|i| i.focused) {
+                        &self.chat.state["id"]
+                    } else {
+                        &Value::Null
+                    };
+                    if let Err(err) = self.history.observe(rows(&data["items"]), visible) {
+                        self.error = err.into();
                     }
                     self.tasks = data;
                     self.task_error.clear();
@@ -430,9 +455,6 @@ impl App {
                         self.error = e;
                     }
                     let group = self.projects.group(id);
-                    if self.group != group {
-                        self.session_limit = sidebar::PAGE;
-                    }
                     self.group = group.into();
                     if self.linked.is_some()
                         && !self.sending
@@ -442,18 +464,22 @@ impl App {
                         })
                     {
                         self.linked = None;
-                        self.session_limit = sidebar::PAGE;
                     }
                     self.album.reset_live();
                     self.chat.restore(&data);
                     self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
                     self.title = text(&self.chat.state["title"]).into();
+                    self.next_poll = Instant::now();
                 }
                 Update::Picture(name, result) => self.album.loaded(&self.loader, name, result),
                 Update::Event(data) => {
                     match text(&data["type"]) {
                         "user" => self.album.incoming(&self.chat, &data, &self.loader),
-                        "external" => self.album.reset_live(),
+                        "external" => {
+                            self.branch = None;
+                            self.navigation = Default::default();
+                            self.album.reset_live();
+                        }
                         _ => {}
                     }
                     self.chat.apply(&data);
@@ -475,6 +501,9 @@ impl App {
                         }
                         "deleted" => {
                             self.chat = Conversation::default();
+                            self.navigation = Default::default();
+                            self.queue_open = false;
+                            self.branch = None;
                             self.album = Album::default();
                             self.preview = None;
                             self.models = Value::Null;
@@ -505,6 +534,8 @@ impl App {
                         self.results = data;
                     }
                 }
+                Update::Branched(id) => self.open_branch(id),
+                Update::Withdrawn(entry, photos) => self.withdrawn(entry, photos),
                 Update::Sent => {
                     self.sending = false;
                     self.next_poll = Instant::now();
@@ -513,7 +544,11 @@ impl App {
                 Update::Offline(err) => self.mark_offline(err),
                 Update::Error(err) => {
                     self.album.outgoing = None;
-                    self.error = err;
+                    self.error = match err.as_str() {
+                        "The model has read it already." => "模型已读取这条消息，无法撤回".into(),
+                        "Take back the newest matching message first." => "请先撤回内容相同的最新一条补充".into(),
+                        _ => err,
+                    };
                     self.sending = false;
                     self.loading = false;
                 }
@@ -546,7 +581,8 @@ impl App {
                         &self.title
                     };
                     ui.set_height(42.);
-                    let width = (ui.available_width() - 162.).max(32.);
+                    let actions = if self.chat.turns.len() > 1 { 270. } else { 196. };
+                    let width = (ui.available_width() - actions).max(24.);
                     ui.allocate_ui_with_layout(vec2(width, 40.), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(width);
                         ui.spacing_mut().item_spacing.y = 2.;
@@ -630,9 +666,11 @@ impl App {
                         if tool(ui, if self.dark { "sun" } else { "moon" }, "切换深浅主题") {
                             self.toggle_theme();
                         }
+                        self.navigation.controls(ui, &self.chat);
                     });
                 });
             });
+        self.navigation.bar(ctx, &self.chat);
     }
 
     fn can_attach(&self) -> bool {
@@ -682,7 +720,13 @@ impl App {
                     .fill(self.palette.base)
                     .inner_margin(egui::Margin::symmetric(22, 12)),
             )
-            .show(ctx, |ui| centered(ui, COLUMN, |ui| self.composer(ui)));
+            .show(ctx, |ui| {
+                centered(ui, COLUMN, |ui| {
+                    self.navigation.recovery(ui);
+                    self.pending_messages(ui);
+                    self.composer(ui);
+                })
+            });
     }
 
     fn composer(&mut self, ui: &mut Ui) {
@@ -836,7 +880,7 @@ impl App {
                     let can_send =
                         has_content && editable && !self.disconnected && !needs_trust && self.draft.check().is_ok();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if busy && !has_content {
+                        if busy {
                             let enabled = editable && !self.disconnected && self.chat.state["stopping"] != true;
                             if composer_button(ui, enabled, true)
                                 .on_hover_text("停止当前任务")
@@ -844,7 +888,8 @@ impl App {
                             {
                                 self.dispatch(Action::Session("interrupt", json!({})));
                             }
-                        } else {
+                        }
+                        if !busy || has_content {
                             let label = if login { "登录后发送" } else { keys };
                             if composer_button(ui, can_send, false).on_hover_text(label).clicked() {
                                 shortcut = Some(Submit::Steer);
@@ -994,110 +1039,136 @@ impl App {
                     self.welcome(ui);
                     return;
                 }
-                let log = ScrollArea::vertical()
+                let target = self.navigation.jump.take();
+                let mut scroll = ScrollArea::vertical()
                     .id_salt(self.chat.state["id"].as_str())
-                    .stick_to_bottom(true)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        centered(ui, COLUMN, |ui| {
-                            ui.spacing_mut().item_spacing.y = 8.;
-                            let session = text(&self.chat.state["id"]);
-                            let mut ordinal = 0;
-                            for (i, item) in self.chat.messages.iter().enumerate() {
-                                ui.push_id(i, |ui| match item {
-                                    Message::User(body) => {
-                                        let gap = if ui.available_width() >= 480. { 14. } else { 6. };
-                                        if i > 0 {
-                                            ui.add_space(gap);
-                                        }
-                                        user_bubble(ui, body, &mut self.preview, |ui, preview| {
-                                            self.album.pictures(ui, body, i, &mut self.bridge, preview);
-                                        });
+                    .animated(false)
+                    .stick_to_bottom(target.is_none());
+                if self.navigation.latest {
+                    scroll = scroll.vertical_scroll_offset(1e8);
+                    self.navigation.latest = false;
+                }
+                let log = scroll.auto_shrink([false, false]).show(ui, |ui| {
+                    centered(ui, COLUMN, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.;
+                        let session = text(&self.chat.state["id"]);
+                        let mut ordinal = 0;
+                        let mut turn = 0;
+                        let mut last_answer = branch::last_answer(&self.chat, turn);
+                        for (i, item) in self.chat.messages.iter().enumerate() {
+                            let row = ui.push_id(i, |ui| match item {
+                                Message::User(body) => {
+                                    let gap = if ui.available_width() >= 480. { 14. } else { 6. };
+                                    if i > 0 {
                                         ui.add_space(gap);
                                     }
-                                    Message::Assistant(raw, parts) => {
-                                        let mut regions = Vec::new();
-                                        let body = ui
-                                            .scope(|ui| {
-                                                if parts.is_empty() {
-                                                    regions.push(ui.label(raw).rect);
-                                                }
-                                                for (n, part) in parts.iter().enumerate() {
-                                                    ui.push_id(n, |ui| match part {
-                                                        Part::Markdown(body) => {
-                                                            let rect = ui
-                                                                .scope(|ui| {
-                                                                    crate::cards::markdown(
-                                                                        ui,
-                                                                        &mut self.markdown,
-                                                                        body,
-                                                                    );
-                                                                })
-                                                                .response
-                                                                .rect;
-                                                            regions.push(rect);
-                                                        }
-                                                        block => {
-                                                            let (language, source) = match block {
-                                                                Part::Code { source, language } => {
-                                                                    (language.as_str(), source.as_str())
-                                                                }
-                                                                Part::Drawing(d) => {
-                                                                    (d.engine.label(), d.source.as_str())
-                                                                }
-                                                                _ => unreachable!(),
-                                                            };
-                                                            let key = BlockKey::new(
-                                                                session, ordinal, n, language, source,
-                                                            );
-                                                            self.cards.register(key, language, source);
-                                                            self.cards.inline(ui, &mut self.drawings, key);
-                                                        }
-                                                    });
-                                                }
-                                            })
-                                            .response
-                                            .rect;
-                                        self.selection.observe(ui, i, body, &regions, body.left());
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 2.;
-                                            if tool(ui, "copy", "复制回复") {
-                                                ctx.copy_text(raw.clone());
+                                    user_bubble(ui, body, &mut self.preview, |ui, preview| {
+                                        self.album.pictures(ui, body, i, &mut self.bridge, preview);
+                                    });
+                                    ui.add_space(gap);
+                                }
+                                Message::Assistant(raw, parts) => {
+                                    let mut regions = Vec::new();
+                                    let body = ui
+                                        .scope(|ui| {
+                                            if parts.is_empty() {
+                                                regions.push(ui.label(raw).rect);
                                             }
-                                            if !self.sending && tool(ui, "chat", "引用全文") {
-                                                quote = Some(raw.clone());
+                                            for (n, part) in parts.iter().enumerate() {
+                                                ui.push_id(n, |ui| match part {
+                                                    Part::Markdown(body) => {
+                                                        let rect = ui
+                                                            .scope(|ui| {
+                                                                crate::cards::markdown(
+                                                                    ui,
+                                                                    &mut self.markdown,
+                                                                    body,
+                                                                );
+                                                            })
+                                                            .response
+                                                            .rect;
+                                                        regions.push(rect);
+                                                    }
+                                                    block => {
+                                                        let (language, source) = match block {
+                                                            Part::Code { source, language } => {
+                                                                (language.as_str(), source.as_str())
+                                                            }
+                                                            Part::Drawing(d) => {
+                                                                (d.engine.label(), d.source.as_str())
+                                                            }
+                                                            _ => unreachable!(),
+                                                        };
+                                                        let key =
+                                                            BlockKey::new(session, ordinal, n, language, source);
+                                                        self.cards.register(key, language, source);
+                                                        self.cards.inline(ui, &mut self.drawings, key);
+                                                    }
+                                                });
                                             }
-                                        });
-                                        ordinal += 1;
-                                    }
-                                    Message::Tools(group) => {
-                                        let (paragraph, header_end) = group.show(ui);
-                                        self.selection.observe(ui, i, paragraph, &[paragraph], header_end);
-                                    }
-                                    Message::Note(message) => {
-                                        ui.weak(message);
-                                    }
+                                        })
+                                        .response
+                                        .rect;
+                                    self.selection.observe(ui, i, body, &regions, body.left());
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.;
+                                        if tool(ui, "copy", "复制回复") {
+                                            ctx.copy_text(raw.clone());
+                                        }
+                                        if !self.sending && tool(ui, "chat", "引用全文") {
+                                            quote = Some(raw.clone());
+                                        }
+                                        if last_answer == Some(i) && branch::button(ui, &self.chat, self.sending) {
+                                            self.branch = Some(turn);
+                                        }
+                                    });
+                                    ordinal += 1;
+                                }
+                                Message::Tools(group) => {
+                                    let (paragraph, header_end) = group.show(ui);
+                                    self.selection.observe(ui, i, paragraph, &[paragraph], header_end);
+                                }
+                                Message::Note(message) => {
+                                    ui.weak(message);
+                                }
+                            });
+                            let rect = row.response.rect;
+                            if turn < self.chat.turns.len()
+                                && self.chat.turns[turn].start == i
+                                && rect.top() < ui.clip_rect().top() + 40.
+                            {
+                                self.navigation.current = turn;
+                            }
+                            self.navigation.mark(ui, i, rect);
+                            if target == Some(i) {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Min));
+                                ctx.request_repaint();
+                            }
+                            if turn < self.chat.turns.len() && i + 1 == self.chat.end(turn) {
+                                ui.push_id(("result", self.chat.turns[turn].number, turn), |ui| {
+                                    turn_result::show(ui, &self.chat, turn, &mut self.bridge, &mut self.workbench);
                                 });
-                                ui.add_space(6.);
+                                if last_answer.is_none()
+                                    && self.chat.turns[turn].number.is_some()
+                                    && !self.chat.busy()
+                                    && branch::button(ui, &self.chat, self.sending)
+                                {
+                                    self.branch = Some(turn);
+                                }
+                                turn += 1;
+                                last_answer = branch::last_answer(&self.chat, turn);
                             }
-                            if self.chat.busy() && !self.disconnected {
-                                turn_status(ui, &self.chat);
-                            }
-                        });
+                            ui.add_space(6.);
+                        }
+                        if self.chat.busy() && !self.disconnected {
+                            turn_status(ui, &self.chat, &mut self.queue_open);
+                        }
                     });
-                if log.content_size.y - log.inner_rect.height() - log.state.offset.y > 48. {
-                    let pos = log.inner_rect.center_bottom() - vec2(0., 16.);
-                    let button = Button::new(RichText::new("回到最新 ↓").size(12.5).color(self.palette.soft))
-                        .fill(self.palette.surface)
-                        .stroke(Stroke::new(1_f32, self.palette.border));
-                    if ui
-                        .put(egui::Rect::from_center_size(pos, vec2(94., 30.)), button)
-                        .clicked()
-                    {
-                        // Reset momentum and resume following new output.
-                        egui::scroll_area::State::default().store(ctx, log.id);
-                        ctx.request_repaint();
-                    }
+                });
+                let away = log.content_size.y - log.inner_rect.height() - log.state.offset.y > 48.;
+                if self.navigation.away != away {
+                    self.navigation.away = away;
+                    ctx.request_repaint();
                 }
             });
         if !self.sending
@@ -1112,6 +1183,7 @@ impl App {
 
     fn panels(&mut self, ctx: &Context) {
         self.project_dialog(ctx);
+        self.branch_dialog(ctx);
         if self.show_archive {
             let mut open = None;
             let close = ripple::dialog(ctx, "inbox", "已归档会话", 470., |ui| {
@@ -1187,13 +1259,8 @@ fn clean_prompt(text: &str) -> &str {
         .unwrap_or(prompt)
 }
 
-fn turn_status(ui: &mut Ui, chat: &Conversation) {
+fn turn_status(ui: &mut Ui, chat: &Conversation, queue_open: &mut bool) {
     let p = ripple::palette(ui);
-    // Pending steering messages share the delivery list, but do not represent separate turns.
-    let queued = rows(&chat.state["queued_messages"])
-        .iter()
-        .filter(|m| m["mode"] == "queue")
-        .count();
     let status = if chat.activity.is_empty() {
         "处理中"
     } else {
@@ -1201,9 +1268,7 @@ fn turn_status(ui: &mut Ui, chat: &Conversation) {
     };
     ui.horizontal(|ui| {
         ui.add(egui::Spinner::new().size(14.).color(p.accent));
-        if queued > 0 {
-            ui.label(RichText::new(format!("{queued} 条排队")).size(13.).color(p.accent));
-        }
+        queue::controls(ui, chat, queue_open);
         ui.add(egui::Label::new(RichText::new(status).size(13.).color(p.muted)).truncate());
     });
 }
@@ -1711,7 +1776,7 @@ mod tests {
         assert_eq!(body["mode"], "queue");
     }
 
-    fn test_app(
+    pub(super) fn test_app(
         ctx: &Context,
     ) -> (
         App,
@@ -1735,6 +1800,7 @@ mod tests {
             probe: window::Probe::default(),
             home: Value::Null,
             chat: Conversation::default(),
+            navigation: Default::default(),
             archive: Value::Null,
             show_archive: false,
             workbench: Workbench::default(),
@@ -1742,7 +1808,7 @@ mod tests {
             cwd: None,
             group: String::new(),
             linked: None,
-            session_limit: sidebar::PAGE,
+            history: History::default(),
             projects: Projects::load(dir.path().join("native-projects.json")).unwrap(),
             edit_group: None,
             tasks: Value::Null,
@@ -1761,6 +1827,8 @@ mod tests {
             title: String::new(),
             loading: false,
             sending: false,
+            queue_open: false,
+            branch: None,
             disconnected: false,
             error: String::new(),
             sidebar: true,
@@ -1882,3 +1950,7 @@ mod tests {
 #[cfg(test)]
 #[path = "../tests/probe/paste_test.rs"]
 mod paste_test;
+
+#[cfg(test)]
+#[path = "../tests/probe/interactions.rs"]
+mod interactions;

@@ -1,5 +1,6 @@
 //! A display-only digest of adjacent tool events. Never summarize arbitrary command output as instructions.
 use crate::chat::text;
+use crate::checks::Check;
 use crate::ripple;
 use eframe::egui::{self, RichText, Ui};
 use serde_json::Value;
@@ -17,6 +18,7 @@ struct Step {
     output: String,
     status: String,
     outcome: Outcome,
+    check: Option<Check>,
 }
 
 #[derive(Default)]
@@ -54,6 +56,11 @@ impl Activity {
             output: String::new(),
             status: String::new(),
             outcome: Outcome::Running,
+            check: if event["name"] == "bash" {
+                Check::start(text(&event["args"]["command"]))
+            } else {
+                None
+            },
         });
         if event["type"] == "tool" {
             self.finish(event);
@@ -83,7 +90,23 @@ impl Activity {
         } else {
             Outcome::Unconfirmed
         };
+        if let Some(run) = &mut step.check {
+            run.finish(
+                &step.output,
+                match step.outcome {
+                    Outcome::Done => Some(true),
+                    Outcome::Failed => Some(false),
+                    _ => None,
+                },
+            );
+        }
         self.summary.take();
+    }
+
+    pub fn checks(&self) -> impl Iterator<Item = (&Check, &str)> {
+        self.steps
+            .iter()
+            .filter_map(|s| Some((s.check.as_ref()?, s.output.as_str())))
     }
 
     // Keep a bounded paragraph even when replaying a long investigation. Highlight an intermediate

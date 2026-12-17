@@ -107,6 +107,15 @@ impl Api {
     }
 
     pub fn picture(&self, id: &str, name: &str) -> Result<Vec<u8>, &'static str> {
+        self.read_picture(id, "images", name)
+    }
+
+    pub fn queued_picture(&self, id: &str, name: &str) -> Result<Vec<u8>, &'static str> {
+        self.read_picture(id, "queued-images", name)
+            .map_err(|_| "无法读取排队图片，已取消撤回")
+    }
+
+    fn read_picture(&self, id: &str, source: &str, name: &str) -> Result<Vec<u8>, &'static str> {
         const ERROR: &str = "历史图片不可用";
         let (index, ext) = name.split_once('.').ok_or(ERROR)?;
         if index.len() != 4
@@ -117,7 +126,7 @@ impl Api {
         }
         let mut bytes = Vec::new();
         self.client
-            .get(format!("{}/api/sessions/{id}/images/{name}", self.origin))
+            .get(format!("{}/api/sessions/{id}/{source}/{name}", self.origin))
             .bearer_auth(&self.bearer)
             .timeout(Duration::from_secs(8))
             .send()

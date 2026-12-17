@@ -6,8 +6,16 @@ use serde_json::{Value, json};
 pub struct Conversation {
     pub state: Value,
     pub messages: Vec<Message>,
+    pub turns: Vec<Turn>,
     pub activity: String,
     streaming: bool,
+}
+
+pub struct Turn {
+    pub start: usize,
+    pub number: Option<u64>,
+    pub finished: bool,
+    pub changes: Value,
 }
 
 pub enum Message {
@@ -114,6 +122,10 @@ impl Conversation {
         self.state["busy"] == true || self.state["elsewhere"] == true
     }
 
+    pub fn end(&self, index: usize) -> usize {
+        self.turns.get(index + 1).map_or(self.messages.len(), |next| next.start)
+    }
+
     pub fn restore(&mut self, snapshot: &Value) {
         *self = Self::default();
         for item in rows(&snapshot["history"]) {
@@ -149,6 +161,14 @@ impl Conversation {
         {
             group.finish(event);
         }
+        if let Some(turn) = self.turns.last_mut() {
+            if kind == "changes" {
+                turn.changes = event.clone();
+            }
+            if matches!(kind, "turn_end" | "idle" | "interrupt") {
+                turn.finished = true;
+            }
+        }
         let body = text(&event["text"]);
         match kind {
             "external" => self.restore(event),
@@ -158,6 +178,16 @@ impl Conversation {
                     && let Some(list) = self.state["queued_messages"].as_array_mut()
                 {
                     list.retain(|item| item["id"].as_str() != Some(qid));
+                }
+                // A steering correction belongs to the turn already running. Only top-level prompts
+                // have a server-issued number suitable for branching and a new set of checkpoints.
+                if event["queued"] != true {
+                    self.turns.push(Turn {
+                        start: self.messages.len(),
+                        number: event["n"].as_u64(),
+                        finished: false,
+                        changes: Value::Null,
+                    });
                 }
                 let mut message = UserMessage::from(body);
                 message.pictures = rows(&event["pictures"])

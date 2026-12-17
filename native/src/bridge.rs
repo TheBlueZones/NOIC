@@ -1,5 +1,6 @@
 use crate::api::{self, Api, EventAbort, Reply};
-use crate::chat::text;
+use crate::attachments::{self, Photo};
+use crate::chat::{rows, text};
 use crate::workbench::{Page, Write};
 use eframe::egui;
 use serde_json::{Value, json};
@@ -17,8 +18,11 @@ pub enum Action {
     Home(Option<String>),
     Open(String),
     Send(Value),
+    Unqueue(Value),
+    Branch(u64),
     Picture(String),
     Session(&'static str, Value),
+    Flag(String, &'static str, bool),
     Global(&'static str, Value),
     Search(String),
     Archived,
@@ -46,6 +50,8 @@ pub enum Update {
     Archived(Value),
     Tasks(Reply),
     Sent,
+    Withdrawn(Value, Vec<(String, Photo)>),
+    Branched(String),
     Offline(String),
     Error(String),
 }
@@ -365,9 +371,41 @@ impl Worker {
                 self.api.post(&format!("sessions/{id}/message"), &body)?;
                 self.sink.send(Update::Sent);
             }
+            Action::Branch(n) => {
+                let path = session.ok_or("未选择会话")?;
+                let reply = self.api.post(&format!("{path}/branch"), &json!({"n":n}))?;
+                let id = text(&reply["id"]);
+                if id.is_empty() || self.id.as_deref() == Some(id) {
+                    return Err("未收到新会话标识".into());
+                }
+                self.sink.send(Update::Branched(id.to_owned()));
+            }
+            Action::Unqueue(entry) => {
+                let id = self.id.as_deref().ok_or("未选择会话")?;
+                let queue_id = entry["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("缺少排队消息标识")?;
+                // The server may discard queue images on delivery. Finish decoding before removing anything.
+                let mut photos = Vec::new();
+                for file in rows(&entry["images"]) {
+                    let data = self.api.queued_picture(id, text(&file["picture"]))?;
+                    let format = image::guess_format(&data).map_err(|_| "图片格式未知，已取消撤回")?;
+                    let photo = attachments::picture(&self.sink.ctx, data, format, attachments::MAX_OUTPUT)?;
+                    photos.push((text(&file["name"]).to_owned(), photo));
+                }
+                self.api
+                    .post(&format!("sessions/{id}/unqueue"), &json!({"queue_id":queue_id}))?;
+                self.sink.send(Update::Withdrawn(entry, photos));
+            }
             Action::Global(endpoint, body) => {
                 self.api.post(endpoint, &body)?;
                 self.sink.send(Update::Overview(self.overview()?));
+            }
+            Action::Flag(id, name, on) => {
+                self.api
+                    .post(&format!("sessions/{id}/flag"), &json!({"name": name, "on": on}))?;
+                self.handle(Action::Tasks)?;
             }
             Action::Session(cmd, body) => {
                 let path = session.ok_or("请先创建会话")?;

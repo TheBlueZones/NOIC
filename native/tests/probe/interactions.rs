@@ -1,0 +1,448 @@
+//! Exercise rendered controls and the messages the client sends to the local service.
+use super::{tests::test_app, *};
+use egui::{Event, Modifiers, Pos2, RawInput, Rect};
+
+struct View(Vec<(String, Rect)>);
+
+impl View {
+    fn get(&self, label: &str) -> Rect {
+        self.0
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap_or_else(|| panic!("missing {label}: {:?}", self.0))
+            .1
+    }
+
+    fn has(&self, label: &str) -> bool {
+        self.0.iter().any(|(s, _)| s.contains(label))
+    }
+}
+
+fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) -> View {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180., 1040.))),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| {
+        app.updates(ctx);
+        if app.sidebar {
+            app.sidebar(ctx);
+        }
+        app.header(ctx);
+        if !app.chat.messages.is_empty() || app.chat.busy() {
+            app.footer(ctx);
+        }
+        app.content(ctx);
+        app.panels(ctx);
+    });
+    let textures = ctx.tex_manager();
+    let textures = textures.read();
+    View(
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                egui::Shape::Rect(ref r) if r.fill == app.palette.tint && (r.rect.height() - 32.).abs() < 1. => {
+                    Some(("@selected-session".into(), r.rect))
+                }
+                egui::Shape::Rect(ref r) if r.rect.size() == vec2(8., 8.) && r.fill == app.palette.base => {
+                    Some(("@stop".into(), r.rect))
+                }
+                egui::Shape::Mesh(_) | egui::Shape::Rect(_)
+                    if s.shape.texture_id() != egui::TextureId::default() =>
+                {
+                    let tex = textures.meta(s.shape.texture_id())?;
+                    Some((format!("@{}", tex.name), s.shape.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect(),
+    )
+}
+
+fn click(ctx: &Context, app: &mut App, pos: Pos2) -> View {
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(ctx, app, vec![Event::PointerMoved(pos), button(true)]);
+    frame(ctx, app, vec![button(false)]);
+    frame(ctx, app, vec![])
+}
+
+#[test]
+fn sidebar_surfaces_all_active_sessions_across_projects_without_a_second_rail() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    for name in ["Alpha", "Beta"] {
+        app.projects.rename("", name).unwrap();
+    }
+    app.projects.assign("a", "Alpha").unwrap();
+    app.projects.assign("b", "Beta").unwrap();
+    tx.send((
+        0,
+        Update::Tasks(Ok(json!({"items":[
+            {"id":"pin","title":"Bookmarked","pinned":true,"updated":10},
+            {"id":"idle","title":"Idle","updated":400},
+            {"id":"a","title":"Running","busy":true,"updated":40},
+            {"id":"b","title":"Check this","status":"waiting","updated":15},
+            {"id":"skip","title":"Archived","archived":true,"busy":true,"updated":700},
+            {"id":"f","title":"Broken","status":"error","seen":1,"updated":200},
+            {"id":"n","title":"Completed","seen":1,"updated":300},
+            {"id":"c","title":"Task 3","busy":true,"updated":19},
+            {"id":"d","title":"Task 4","busy":true,"updated":14}
+        ]}))),
+    ))
+    .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(
+        view.get("新建对话").left() < 70.,
+        "a project tile rail still occupies the left edge"
+    );
+    let ordered = [
+        "置顶",
+        "Bookmarked",
+        "最近会话",
+        "Check this",
+        "Running",
+        "Task 3",
+        "Task 4",
+        "Completed",
+        "Broken",
+        "项目",
+    ];
+    for names in ordered.windows(2) {
+        assert!(view.get(names[0]).top() < view.get(names[1]).top(), "{names:?}");
+    }
+    assert!(!view.has("Archived"));
+    assert!(view.get("Idle").top() > view.get("项目").top());
+    let closed = click(&ctx, &mut app, view.get("最近会话").center());
+    assert!(closed.get("项目").top() < view.get("项目").top());
+    let header = closed.get("最近会话");
+    let counts: Vec<_> = closed
+        .0
+        .iter()
+        .filter(|(s, r)| {
+            r.left() > header.right()
+                && (r.center().y - header.center().y).abs() < 4.
+                && s.chars().all(|c| c.is_ascii_digit())
+                && !s.is_empty()
+        })
+        .map(|(s, _)| s.as_str())
+        .collect();
+    assert_eq!(counts, ["1", "3", "1", "1"]);
+    assert!(closed.has("Alpha") && closed.has("Beta"));
+}
+
+fn demo(history: Value) -> Value {
+    json!({"state":{"id":"s1","busy":false},"history":history})
+}
+
+#[test]
+fn results_belong_to_the_right_turn_and_show_skips_even_if_the_command_succeeded() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([
+        {"type":"user","n":0,"text":"Run checks"},
+        {"type":"tool","name":"bash","args":{"command":"uv run pytest -q -rs"},"done":true,"ok":true,
+          "output":"SKIPPED [2] no service\n11 passed, 2 skipped in 1.0s"},
+        {"type":"user","text":"Also check the editor","queued":true},
+        {"type":"assistant","text":"First response"},
+        {"type":"turn_end","status":"replied"},
+        {"type":"changes","files":[{"path":"hello.txt","added":5,"deleted":2}],"commit":"0123456","to":"fedcba9"},
+        {"type":"user","text":"Now another thing","n":1},
+        {"type":"tool","name":"bash","args":{"command":"echo 999 passed"},"done":true,"ok":true,"output":"999 passed"},
+        {"type":"changes","files":[{"path":"next.txt"}],"commit":"3456789"},
+        {"type":"assistant","text":"Second response"},
+        {"type":"turn_end","status":"replied"}
+    ])));
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("11 通过") && view.has("2 跳过"));
+    assert!(view.has("未检测到测试") && !view.has("999 通过"));
+    let status = view.0.iter().find(|(s, _)| s.contains("11 通过")).unwrap().1;
+    assert!(
+        status.top() > view.get("First response").bottom() && status.bottom() < view.get("Now another thing").top()
+    );
+    let details = click(&ctx, &mut app, status.center());
+    assert!(details.has("no service"));
+    assert!(details.has("快照不完整"));
+}
+
+#[test]
+fn live_results_reveal_failure_and_request_only_the_two_captured_checkpoints() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.state = json!({"id":"s1","busy":true});
+    for e in [
+        json!({"type":"user","n":3,"text":"Run checks"}),
+        json!({"type":"tool_start","name":"bash","args":{"command":"cargo test --locked"}}),
+        json!({"type":"tool_end","name":"bash","ok":false,
+            "output":"test result: FAILED. 3 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out"}),
+        json!({"type":"text","delta":"Needs attention"}),
+        json!({"type":"block_end"}),
+        json!({"type":"changes","files":[{"path":"src/a.rs","added":4,"deleted":1}],"commit":"a000001","to":"b000002"}),
+        json!({"type":"turn_end","status":"replied"}),
+        json!({"type":"idle","state":{"id":"s1","busy":false}}),
+    ] {
+        app.chat.apply(&e);
+    }
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("1 失败") && view.has("2 跳过") && view.has("+4"));
+    let files = view.0.iter().find(|(s, _)| s.contains("1 个文件")).unwrap().1;
+    click(&ctx, &mut app, files.center());
+    assert!(
+        matches!(rx.try_recv(),Ok((0,Action::Inspect(crate::workbench::Page::Turn(1,a,b))))
+        if a=="a000001" && b=="b000002")
+    );
+    assert!(app.workbench.is_open());
+}
+
+fn key(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    }
+}
+
+#[test]
+fn find_jumps_inside_this_conversation_and_live_output_does_not_steal_the_scroll() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    let mut history = vec![];
+    for n in 0..30 {
+        history.push(json!({"type":"user","text":format!("Question {n}"),"n":n}));
+        history.push(
+            json!({"type":"assistant","text":format!("Chapter {n} {}",if n==3 || n==22 {"Needle"} else {"---"})}),
+        );
+    }
+    app.chat.restore(&demo(json!(history)));
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("30 轮"));
+    let search = frame(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)]);
+    assert!(search.has("查找当前对话"));
+    frame(&ctx, &mut app, vec![Event::Text("needle".into())]);
+    let first = frame(&ctx, &mut app, vec![]);
+    assert!(first.has("1 / 2"));
+    let y = first.get("Chapter 3 Needle").top();
+    assert!(y > 40. && y < 450., "first match outside visible area at {y}");
+    assert!(first.get("回到最新 ↓").bottom() < first.get("继续提问，或描述下一个任务…").top());
+    app.chat
+        .apply(&json!({"type":"text","delta":"Streaming new response ".repeat(100)}));
+    let stable = frame(&ctx, &mut app, vec![]);
+    assert!((stable.get("Chapter 3 Needle").top() - y).abs() < 2.);
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    let second = frame(&ctx, &mut app, vec![]);
+    assert!(second.has("2 / 2"));
+    assert!(second.get("Chapter 22 Needle").top() < 400.);
+    let bottom = click(&ctx, &mut app, second.get("回到最新 ↓").center());
+    assert!(!bottom.has("回到最新 ↓"));
+    assert!(bottom.has("Streaming new response"));
+    assert!(app.draft.is_empty());
+}
+
+#[test]
+fn queue_exposes_both_delivery_modes_and_never_restores_a_consumed_message() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.apply(&json!({"type":"user","text":"First","n":0}));
+    let payload = format!("Check again\n\n{RESTATE}");
+    app.draft.text = "Draft in progress".into();
+    app.chat.state = json!({"id":"run","busy":true,"queued_messages":[
+        {"id":"earlier","mode":"steer","text":payload},
+        {"id":"later","mode":"queue","text":payload}
+    ]});
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("1 条排队"));
+    let view = click(&ctx, &mut app, view.get("1 条排队").center());
+    assert!(view.has("补充本轮") && view.has("下一轮") && view.has("Check again"));
+    assert!(!view.has(RESTATE));
+    let actions: Vec<_> = view.0.iter().filter(|(s, _)| s == "撤回编辑").collect();
+    assert_eq!(actions.len(), 2);
+    click(&ctx, &mut app, actions[1].1.center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Unqueue(e))) if e["id"]=="later"));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.draft.text, "Draft in progress");
+    tx.send((0, Update::Error("The model has read it already.".into())))
+        .unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("已读取"));
+    assert_eq!(app.draft.text, "Draft in progress");
+    assert!(!app.sending);
+}
+
+#[test]
+fn withdrawing_restores_files_once_and_keeps_the_new_draft_and_quotes() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    let mut prompt = String::from("Check this");
+    attachments::append_text(&mut prompt, "report.txt", "5 changes");
+    let entry = json!({"id":"q1","text":format!("{prompt}\n\n{RESTATE}"),"mode":"queue"});
+    app.chat.state = json!({"id":"s1","busy":true,"queued_messages":[entry]});
+    app.draft.text = "Second draft".into();
+    app.draft.replies.push(("Quote".into(), "Keep this".into()));
+    app.sending = true;
+    tx.send((
+        0,
+        Update::Event(json!({"type":"unqueued","text":prompt,"queue_id":"q1",
+        "state":{"id":"s1","busy":true,"queued_messages":[]}})),
+    ))
+    .unwrap();
+    app.updates(&ctx);
+    assert_eq!(app.draft.text, "Second draft");
+    assert!(app.sending);
+    tx.send((0, Update::Withdrawn(entry, vec![]))).unwrap();
+    app.updates(&ctx);
+    assert!(!app.sending);
+    assert_eq!(app.draft.text, "Check this\n\nSecond draft");
+    assert_eq!(app.draft.replies.len(), 1);
+    assert_eq!(app.draft.attachments.len(), 1);
+    assert_eq!(app.draft.attachments[0].name, "report.txt");
+    let body = app.draft.payload(false, true).unwrap();
+    assert_eq!(text(&body["text"]).matches("5 changes").count(), 1);
+    assert_eq!(text(&body["text"]).matches(RESTATE).count(), 1);
+}
+
+#[test]
+fn branch_uses_the_servers_turn_number_and_a_distinct_session() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([
+        {"type":"user","n":0,"text":"First question"},
+        {"type":"assistant","text":"Intermediate reply"},
+        {"type":"user","queued":true,"text":"Correction"},
+        {"type":"assistant","text":"First reply"},
+        {"type":"turn_end","status":"replied"},
+        {"type":"user","n":1,"text":"Second question"},
+        {"type":"assistant","text":"Last reply"},
+        {"type":"turn_end","status":"replied"}
+    ])));
+    app.draft.text = "Unsent text".into();
+    app.projects.rename("", "Alpha").unwrap();
+    app.projects.assign("s1", "Alpha").unwrap();
+    app.group = "Alpha".into();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let actions: Vec<_> = view.0.iter().filter(|(s, _)| s == "@git").collect();
+    assert_eq!(actions.len(), 2);
+    assert!(actions[0].1.top() > view.get("First reply").bottom());
+    click(&ctx, &mut app, actions[0].1.center());
+    let prompt = frame(&ctx, &mut app, vec![]);
+    assert!(prompt.has("共用") && prompt.has("工作目录"));
+    assert!(rx.try_recv().is_err());
+    click(&ctx, &mut app, prompt.get("取消").center());
+    assert!(rx.try_recv().is_err());
+    click(&ctx, &mut app, actions[0].1.center());
+    let prompt = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, prompt.get("创建分支").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Branch(0)))));
+    assert_eq!(app.draft.text, "Unsent text");
+    tx.send((0, Update::Branched("copy".into()))).unwrap();
+    app.updates(&ctx);
+    assert!(matches!(rx.try_recv(),Ok((1,Action::Open(id))) if id=="copy"));
+    assert!(app.draft.is_empty());
+    assert_eq!(app.drafts["s1"].text, "Unsent text");
+    assert_eq!(app.projects.group("s1"), "Alpha");
+    assert_eq!(app.projects.group("copy"), "Alpha");
+}
+
+#[test]
+fn clicking_find_focuses_the_field_immediately() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([
+        {"type":"user","n":0,"text":"A question"},
+        {"type":"assistant","text":"The answer"}
+    ])));
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let view = click(&ctx, &mut app, view.get("@search").center());
+    assert!(view.has("查找当前对话"));
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new("find-message"))));
+    frame(&ctx, &mut app, vec![Event::Text("answer".into())]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("1 / 1"));
+}
+
+#[test]
+fn only_one_visible_copy_is_highlighted_across_pinned_recent_and_project_rows() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"first"});
+    tx.send((
+        0,
+        Update::Tasks(Ok(json!({"items":[
+            {"id":"first","title":"Chosen","pinned":true,"updated":400.},
+            {"id":"second","title":"Other","updated":20.}
+        ]}))),
+    ))
+    .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let check = |view: &View, copies| {
+        let visible: Vec<_> = view.0.iter().filter(|(s, _)| s == "Chosen").collect();
+        assert_eq!(visible.len(), copies);
+        assert_eq!(view.0.iter().filter(|(s, _)| s == "@selected-session").count(), 1);
+        assert!(view.get("@selected-session").contains(visible[0].1.center()));
+    };
+    check(&view, 3);
+    let recent = click(&ctx, &mut app, view.get("置顶").center());
+    check(&recent, 2);
+    let project = click(&ctx, &mut app, recent.get("最近会话").center());
+    check(&project, 1);
+    assert!(project.get("Chosen").left() - project.get("未分类").left() > 10.);
+}
+
+#[test]
+fn stop_remains_clickable_while_composing_a_followup() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.state = json!({"id":"run","busy":true});
+    app.draft.text = "Keep this".into();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("@send"));
+    click(&ctx, &mut app, view.get("@stop").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Session("interrupt", _)))));
+    assert_eq!(app.draft.text, "Keep this");
+}
+
+#[test]
+fn a_replaced_queue_row_does_not_steal_a_click_in_progress() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.queue_open = true;
+    let pending = |id: &str| json!({"id":id,"text":"Identical requests","mode":"queue"});
+    app.chat.state = json!({"id":"run","busy":true,"queued_messages":[pending("one"),pending("two")]});
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let pos = view.get("撤回编辑").center();
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&ctx, &mut app, vec![Event::PointerMoved(pos), button(true)]);
+    app.chat.state["queued_messages"] = json!([pending("two"), pending("three")]);
+    frame(&ctx, &mut app, vec![button(false)]);
+    assert!(!app.sending);
+    assert!(rx.try_recv().is_err());
+}

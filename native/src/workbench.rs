@@ -20,6 +20,7 @@ use std::path::Path;
 #[derive(Clone)]
 pub enum Page {
     Changes,
+    Turn(usize, String, String),
     Folder(String),
     Preview(String),
     Document(String),
@@ -36,6 +37,9 @@ impl Page {
     pub fn load(&self, api: &Api, id: &str) -> Reply {
         let session = ("session", id);
         match self {
+            Self::Turn(_, start, end) => {
+                api.query(&format!("sessions/{id}/changes"), &[("commit", start), ("to", end)])
+            }
             Self::Changes => api.get(&format!("sessions/{id}/changes")),
             Self::Folder(path) => api.query("workbench/files", &[session, ("path", path)]),
             Self::Preview(path) => api.query(
@@ -217,7 +221,26 @@ fn preview(ui: &mut Ui, path: &str, data: &Value) -> Option<ActionUi> {
 
 fn patch(ui: &mut Ui, page: &Page, data: &Value) -> Option<ActionUi> {
     let mut next = None;
-    if !matches!(page, Page::Changes) && ui.button("返回 Git").clicked() {
+    if let Page::Turn(n, ..) = page {
+        ui.strong(format!("第 {n} 轮 · 文件变更"));
+        ScrollArea::vertical()
+            .max_height(110.)
+            .id_salt("changed-files")
+            .show(ui, |ui| {
+                for row in rows(&data["files"]) {
+                    ui.horizontal(|ui| {
+                        if row["binary"] == true {
+                            ui.weak("二进制");
+                        } else {
+                            ui.weak(format!("+{}  −{}", row["added"], row["deleted"]));
+                        }
+                        ui.add(egui::Label::new(text(&row["path"])).truncate())
+                            .on_hover_text(text(&row["path"]));
+                    });
+                }
+            });
+        ui.separator();
+    } else if !matches!(page, Page::Changes) && ui.button("返回 Git").clicked() {
         next = Some(ActionUi::Visit(Page::Git));
     }
     if let Page::Diff { path, staged, .. } = page {
@@ -230,9 +253,7 @@ fn patch(ui: &mut Ui, page: &Page, data: &Value) -> Option<ActionUi> {
     if data["cut"] == true {
         ui.weak("仅显示部分内容");
     }
-    ScrollArea::both().id_salt("diff").show(ui, |ui| {
-        ui.monospace(patch);
-    });
+    ui.push_id("diff", |ui| crate::snippet::read(ui, patch, "diff", false));
     next
 }
 
@@ -279,12 +300,19 @@ impl Workbench {
     pub fn open(&mut self, bridge: &mut Bridge) {
         if !self.open {
             self.open = true;
-            if let Some((page, _)) = &self.result {
+            if let Some((page, _)) = &self.result
+                && !matches!(page, Page::Turn(..))
+            {
                 self.visit(page.clone(), bridge);
             } else {
                 self.visit(Page::Changes, bridge);
             }
         }
+    }
+
+    pub fn show_turn(&mut self, n: usize, start: &str, end: &str, bridge: &mut Bridge) {
+        self.open = true;
+        self.visit(Page::Turn(n, start.to_owned(), end.to_owned()), bridge);
     }
 
     fn visit(&mut self, page: Page, bridge: &mut Bridge) {
@@ -391,7 +419,7 @@ impl Workbench {
         };
         let mut nav = None;
         ui.horizontal_wrapped(|ui| {
-            let changes = matches!(page, Page::Changes);
+            let changes = matches!(page, Page::Changes | Page::Turn(..));
             let git = matches!(page, Page::Git | Page::Diff { .. } | Page::Commit(_));
             for (active, name, dest) in [
                 (changes, "会话变更", Page::Changes),
