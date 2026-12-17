@@ -40,7 +40,10 @@ jobs:
           echo "PACKAGE=NOIC-$version-macos-arm64.zip" >> "$GITHUB_ENV"
       - name: Test the checked-out version
         run: |
-          uv run --no-sync pytest -q tests/test_noic_isolation.py tests/test_release_workflows.py
+          # Exercise the two snapshot checks skipped on case-sensitive Linux workspaces.
+          uv run --no-sync pytest -q -rs tests/test_noic_isolation.py tests/test_release_workflows.py \
+            tests/test_snapshot_repositories.py::test_repository_marker_uses_the_filesystems_case_rules \
+            tests/test_snapshots.py::test_undo_keeps_a_file_renamed_only_in_case_where_the_work_tree_ignores_case
           cargo test --locked --manifest-path native/Cargo.toml
       - name: Build and validate the bundled core and offline renderers
         run: |
