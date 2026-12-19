@@ -76,6 +76,12 @@ class ControlError(Exception):
         self.detail = detail
 
 
+def returned_image(name: str, data: bytes) -> dict[str, Any]:
+    encoded = base64.b64encode(data).decode("ascii")
+    mime = attachments.image_mime(data)
+    return {"name": name, "data": encoded, "url": f"data:{mime};base64,{encoded}" if mime else None}
+
+
 def clip(text: str, limit: int = OUTPUT_MAX) -> str:
     if len(text) <= limit:
         return text
@@ -684,22 +690,25 @@ class Controller:
                     break
                 with self.lock:
                     leftovers = self.agent.take_pending(limit=1)
-                    message, parts = leftovers[0] if leftovers else (None, [])
-                    mode = "steer"
-                    images = [("image", base64.b64decode(p["image_url"].split(",", 1)[1])) for p in parts]
-                    if message is None and self.deferred:
+                    if leftovers:
+                        message, parts = leftovers[0]
+                        # Shell output can have identical text but does not own a queue card.
+                        entry = next((e for e in self.waiting if self._steering.get(e["id"]) is leftovers[0]), None)
+                        if entry is not None:
+                            images = [(i["name"], self._waiting_images[i["picture"]]) for i in entry["images"]]
+                            self._remove_waiting(entry)
+                        else:
+                            images = [("image", base64.b64decode(p["image_url"].split(",", 1)[1])) for p in parts]
+                    elif self.deferred:
                         message, images = self.deferred.pop(0)
-                        mode = "queue"
-                        parts = [image_part(data) for _, data in images]
-                        parts = [p for p in parts if p]
-                    if message:
-                        entry = self.forget_waiting(message, mode)
-                        self.emit({"type": "user", "text": message, "images": len(images),
-                                   "queue_id": entry.get("id") if entry else None,
-                                   "pics": [p["image_url"] for p in parts], "n": len(self.asked()),
-                                   "state": self.state()})
+                        entry = self.forget_waiting(message, "queue")
+                        parts = [part for _, data in images if (part := image_part(data))]
                     else:
                         break
+                    self.emit({"type": "user", "text": message, "images": len(images),
+                               "queue_id": entry.get("id") if entry else None,
+                               "pics": [p["image_url"] for p in parts], "n": len(self.asked()),
+                               "state": self.state()})
         finally:
             if self.tail:
                 self.tail.set()
@@ -707,28 +716,21 @@ class Controller:
                 self.mine()
                 self.busy = False
                 self.stopping = False
+                # Capture the whole visible queue once, including anything typed during stop cleanup.
                 pending = self.agent.take_pending()
-                steer_names = iter(img.get("name") or "image" for e in self.waiting
-                                   if e.get("mode") == "steer" for img in e.get("images") or [])
-                queued_left = self.queued
-                returned_texts: list[str] = []
-                returned_images: list[dict[str, Any]] = []
-                for queued_text, parts in pending:
-                    if queued_text in queued_left:
-                        queued_left.remove(queued_text)
-                        returned_texts.append(queued_text)
-                        for p in parts:
-                            url = p.get("image_url") or ""
-                            returned_images.append({"name": next(steer_names, "image"),
-                                                    "data": url.split(",", 1)[1] if "," in url else "", "url": url})
-                for queued_text, deferred_images in self.deferred:
-                    returned_texts.append(queued_text)
-                    for name, data in deferred_images:
-                        returned_images.append({"name": name, "data": base64.b64encode(data).decode("ascii"),
-                                                "url": (image_part(data) or {}).get("image_url")})
-                if returned_texts or returned_images:
-                    # A failed turn returns undelivered follow-ups so none stay stranded in the inbox or vanish.
-                    self.emit({"type": "returned", "texts": returned_texts, "images": returned_images})
+                stopped, self._interrupted_event = self._interrupted_event, None
+                texts = self.queued
+                photos = [returned_image(image["name"], self._waiting_images[image["picture"]])
+                          for entry in self.waiting for image in entry["images"]]
+                if stopped is not None:
+                    # Shared shell output belongs in the receipt, never in the person's draft.
+                    user_messages = {id(message) for message in self._steering.values()}
+                    shared = [message[0] for message in pending if id(message) not in user_messages]
+                    stopped.setdefault("not_sent", []).extend(texts + shared)
+                    stopped.setdefault("give_back", []).extend(texts)
+                    stopped.setdefault("returned_images", []).extend(photos)
+                elif texts or photos:
+                    self.emit({"type": "returned", "texts": texts, "images": photos})
                 self.waiting.clear()
                 self._waiting_images.clear()
                 self._steering.clear()
@@ -736,7 +738,6 @@ class Controller:
                 problem = self.apply_pending()
                 state = self.state()
                 # A visible "Stopped" receipt must mean rewind is safe, not that cleanup is still busy.
-                stopped, self._interrupted_event = self._interrupted_event, None
                 if stopped is not None:
                     self.emit({**stopped, "state": state})
                 self.emit({"type": "idle", "state": state, **({"problem": problem} if problem else {})})
@@ -772,8 +773,7 @@ class Controller:
         def unsent() -> dict[str, Any]:
             if accepted:
                 return {}
-            returned = [{"name": name, "data": part["image_url"].split(",", 1)[1], "url": part["image_url"]}
-                        for name, data in images if (part := image_part(data))]
+            returned = [returned_image(name, data) for name, data in images]
             return {"not_sent": [asked], "give_back": [asked], "returned_images": returned}
 
         def submitted() -> None:
@@ -814,22 +814,11 @@ class Controller:
             status, summary = self.agent.submit(text, parts, clear_cancel=False, on_cancel=stopped, on_submit=submitted)
         except (Cancelled, KeyboardInterrupt):
             self._said.clear()
-            pending = self.agent.take_pending()
-            with self.lock:
-                deferred, self.deferred = self.deferred, []
-            pending += [(text, [p for _, data in images if (p := image_part(data))]) for text, images in deferred]
-            original = unsent()
-            dropped = original.get("not_sent", []) + [text for text, _ in pending]
-            returned_images = [{"name": "image", "data": p["image_url"].split(",", 1)[1], "url": p["image_url"]}
-                               for _, parts in pending for p in parts]
             # Never block stop on an unfinished initial snapshot, and skip diffing when no tool ran in this turn.
             if ready.is_set() and self._turn_tools > 0:
                 self.report_changes(snap.get("commit"))
-            # the person's own messages as typed go back to the input (not_sent also holds shared `!` output)
             self._interrupted_event = {"type": "turn_end", "status": "interrupted", "summary": "",
-                                       "not_sent": dropped, "give_back": original.get("give_back", []) + self.queued,
-                                       "returned_images": original.get("returned_images", []) + returned_images,
-                                       "kept": bool(kept)}
+                                       "kept": bool(kept), **unsent()}
             return False
         except SessionBusy:
             ready.wait()
