@@ -1340,6 +1340,7 @@ class Interactive:
         self.agent.log_to_stderr = False
         self.agent.login_hint = "/login"           # a failed sign-in is fixed from here, without leaving
         self.agent.observer = self.observe
+        self.agent.store_pictures = export.store_parts
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, self.cwd)
         self.resumed = bool(self.agent.start())
@@ -1927,13 +1928,13 @@ class Interactive:
         self.worker = threading.Thread(target=work, name="freehand-turn", daemon=True)
         self.worker.start()
 
-    def return_pending(self) -> None:
+    def return_pending(self, first: str | None = None) -> None:
         """A failed or stopped turn must leave no invisible messages for the next request."""
         with self.queue_lock:
             pending = self.agent.take_inbox()
             queued = list(self.queued)
             self.queued.clear()
-            restored = []
+            restored = [first] if first else []
             for message in pending:
                 index = next((i for i, text in enumerate(queued) if self.sent_as.get(text, text) == message), None)
                 restored.append(queued.pop(index) if index is not None else message)
@@ -1998,18 +1999,22 @@ class Interactive:
             with self.snap_lock:
                 self.save_messages(self.messages()
                                    + [{"items": at, "commit": commit, "text": asked[:4000], "time": sent}])
-        # the snapshot of the files is taken while the model is first called: commands wait for it, the model does not
-        ready = self.snaps.checkpoint_async(tui.fit((asked.strip().splitlines() or [""])[0], 80), record,
-                                            lock=self.snap_lock)
-        self._last_snap = ready
-        self.agent.tools_gate = ready
-        parts = []
-        for _, data in images or []:
-            export.store_image(self.dir, data)
-            parts.append(image_part(data))
+        ready = threading.Event()
+        ready.set()
+        accepted = False
+
+        def submitted() -> None:
+            # Let the first call overlap the checkpoint, but do not record a rejected turn.
+            nonlocal ready, accepted
+            accepted = True
+            self.fresh = False
+            label = tui.fit((asked.strip().splitlines() or [""])[0], 80)
+            ready = self.snaps.checkpoint_async(label, record, lock=self.snap_lock)
+            self._last_snap = self.agent.tools_gate = ready
+
+        parts = [part for _, data in images or [] if (part := image_part(data))]
         if self.fresh:
             text = session.context_block(self.cwd, project=self.trusted()) + text
-            self.fresh = False
         t0 = time.time()
 
         def stopped() -> None:
@@ -2027,27 +2032,23 @@ class Interactive:
                 self.agent.save_meta()
 
         try:
-            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False, on_cancel=stopped)
+            status, summary = self.agent.submit(text, parts, clear_cancel=False, on_cancel=stopped, on_submit=submitted)
         except (Cancelled, KeyboardInterrupt):
             self.agent.tools_gate = None
             self._said = ""
             self.wait_stage(cut=True)
             self.renderer.interrupted()
-            self.return_pending()
-            return False
-        except SessionBusy as exc:
-            ready.wait()
-            self.agent.tools_gate = None
-            self.wait_stage(cut=True)
-            self.renderer.settle(finished=False)
-            self.renderer.close_turn(Text(str(exc), style="err"))
+            self.return_pending(None if accepted else asked)
             return False
         except Exception as exc:  # noqa: BLE001
             ready.wait()
             self.agent.tools_gate = None
             self.wait_stage(cut=True)
             self.renderer.settle(finished=False)
-            self.renderer.close_turn(Text(f"error: {exc!r}", style="err"))
+            detail = str(exc) if isinstance(exc, SessionBusy) else f"error: {exc!r}"
+            self.renderer.close_turn(Text(detail, style="err"))
+            if not accepted:
+                self.return_pending(asked)
             return False
         ready.wait()
         self.agent.tools_gate = None

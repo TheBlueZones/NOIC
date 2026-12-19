@@ -1,8 +1,7 @@
 """A session's history from its journal, for the resume replay and the HTML export.
 
 The journal records everything that happened, including what the model later cut from its own context. Attached
-images are stored in the session's images/ directory in the order they were sent; each user entry says how many it
-carried.
+images live in the session's images/ directory. New entries identify their files; older ones record only a count.
 """
 from __future__ import annotations
 
@@ -115,6 +114,25 @@ def _count(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
+def _picture_span(slot: int, event: dict[str, Any]) -> tuple[int, set[str] | None]:
+    """An explicit list can skip an orphaned file from an interrupted save. Only legacy rows infer by position."""
+    count = _count(event.get("images")) or 0
+    end = slot + count
+    if "pictures" not in event:
+        return end, None
+    names = event["pictures"]
+    if not isinstance(names, list) or len(names) != count:
+        return end, set()
+    selected = set()
+    for name in names:
+        if isinstance(name, str) and PICTURE.fullmatch(name):
+            number = int(name.split(".")[0])
+            if number > slot:
+                selected.add(name)
+                end = max(end, number)
+    return end, selected
+
+
 def timeline(d: Path, *, messages_only: bool = False, with_pictures: bool = False) -> Iterator[dict[str, Any]]:
     """Entries: user, shared, assistant, reasoning, bash, apply_patch, view_image, finish, edit, interrupt, refusal,
     changes, checks, step, turn_end. A rewind (Esc Esc) takes back everything from the message it went back before."""
@@ -136,11 +154,14 @@ def timeline(d: Path, *, messages_only: bool = False, with_pictures: bool = Fals
             if with_pictures:
                 # Rewinding removes messages but keeps their files. Assign slots before applying any rewind.
                 # Timestamps can coincide, and missing files must leave gaps instead of shifting later photos.
-                slot += e["images"]
+                slot, names = _picture_span(slot, e)
                 e["pictures"] = []
                 while photo is not None and int(photo.stem) <= slot:
-                    e["pictures"].append(photo.name)
+                    if names is None or photo.name in names:
+                        e["pictures"].append(photo.name)
                     photo = next(pictures, None)
+            else:
+                e.pop("pictures", None)
         out.append(e)
     yield from out
 
@@ -161,8 +182,11 @@ def _timeline(d: Path, messages_only: bool = False) -> Iterator[dict[str, Any]]:
             if ev.get("context_only"):
                 yield {"kind": "shared", "text": text}
             else:
-                yield {"kind": "user", "text": user_text(text), "queued": bool(ev.get("queued")),
-                       "images": _count(ev.get("images")) or 0, "ts": ev.get("ts")}
+                user = {"kind": "user", "text": user_text(text), "queued": bool(ev.get("queued")),
+                        "images": _count(ev.get("images")) or 0, "ts": ev.get("ts")}
+                if "pictures" in ev:
+                    user["pictures"] = ev["pictures"]
+                yield user
         elif kind == "assistant":
             text = str(ev.get("text", ""))
             if len(text) == OLD_TEXT_CUT and known is None:
@@ -315,11 +339,36 @@ def stored_images(d: Path) -> list[Path]:
     return [p for _, p in sorted(slots.items()) if p is not None]
 
 
-def store_image(d: Path, data: bytes) -> Path:
+def _last_picture(d: Path) -> int:
+    # The last file might have been deleted. Slots used in the journal are still reserved after a rewind.
+    slot = 0
+    for event in journal(d, messages_only=True):
+        if event.get("kind") == "user" and event.get("images"):
+            slot, _ = _picture_span(slot, event)
     folder = d / "images"
+    if folder.is_symlink():
+        raise OSError("Cannot save attachments through a linked directory.")
     folder.mkdir(parents=True, exist_ok=True)
-    ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}.get(image_mime(data), ".bin")
-    number = max((int(p.stem) for p in folder.iterdir() if p.stem.isdecimal()), default=0) + 1
+    return max(slot, max((int(p.stem) for p in folder.iterdir() if PICTURE.fullmatch(p.name)), default=0))
+
+
+def store_parts(d: Path, parts: list[dict[str, Any]]) -> list[str]:
+    """Called under the session lock, before writing the user entry, once for the whole batch."""
+    slot = _last_picture(d)
+    names = []
+    for part in parts:
+        data = base64.b64decode(part["image_url"].split(",", 1)[1], validate=True)
+        path = store_image(d, data, after=slot)
+        names.append(path.name)
+        slot = int(path.stem)
+    return names
+
+
+def store_image(d: Path, data: bytes, *, after: int | None = None) -> Path:
+    folder = d / "images"
+    suffixes = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+    ext = suffixes.get(image_mime(data), ".bin")
+    number = (_last_picture(d) if after is None else after) + 1
     while True:
         path = folder / f"{number:04d}{ext}"
         try:

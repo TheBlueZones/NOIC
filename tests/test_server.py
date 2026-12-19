@@ -549,6 +549,8 @@ def test_a_message_carries_images_and_thinking_comes_back_with_the_history(proje
         history = project.request(at)[1]["history"]
         assert history[0]["images"] == 1 and history[0]["n"] == 0
         assert history[0]["pictures"] == ["0001.png"]                     # shown again when the session is opened
+        record = next(e for e in server.export.journal(c.dir) if e.get("kind") == "user")
+        assert record["pictures"] == history[0]["pictures"]
         headers, body = project.raw(f"{at}/images/0001.png")
         assert body == png and headers["Content-Type"] == "image/png"
         assert project.request(f"{at}/images/..%2Fconfig.json")[0] == 404
@@ -1181,10 +1183,11 @@ def test_stopped_receipt_is_already_idle_and_can_rewind(project, monkeypatch):
     observed = []
     monkeypatch.setattr(session, "credentials_problem", lambda _cfg: None)
 
-    def submit(text, images, clear_cancel, on_cancel):
+    def submit(text, images, clear_cancel, on_cancel, on_submit):
         c.agent.items.append(c.agent.provider.user([{"type": "input_text", "text": text}]))
         c.agent.journal("user", text=text)
         c.agent.save_transcript()
+        on_submit()
         assert c._last_snap.wait(5)
         started.set()
         assert c.agent._cancel.wait(5)
@@ -1274,6 +1277,10 @@ def test_images_sent_while_working_reach_the_next_call_and_history(project, monk
         followup = [e for e in history if e["type"] == "user"][-1]
         assert followup["images"] == 1 and len(followup["pictures"]) == 1
         assert project.raw(at + "/images/" + followup["pictures"][0])[1] == png
+        entry = [e for e in server.export.journal(c.dir) if e.get("kind") == "user"][-1]
+        assert entry["pictures"] == followup["pictures"]
+        if delivered.get("pictures"):
+            assert entry["pictures"] == delivered["pictures"]
     finally:
         release.set()
         srv.close()
@@ -1828,3 +1835,49 @@ def test_saved_image_routes_accept_large_numbers_but_never_follow_links(client, 
     if route == "images":
         res = client.request(f"/api/sessions/{sid}/message", {"text": "look", "pictures": ["0001.png"]})
         assert res[0] == 404
+
+
+def test_a_session_taken_by_another_window_before_submission_saves_no_unclaimed_picture(client, monkeypatch):
+    from freehand.runtime.agent import SessionBusy
+
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    c = client.hub.controller(sid)
+
+    def busy():
+        raise SessionBusy("second window got the lock first")
+
+    events = []
+    c.listeners.append(events.append)
+    monkeypatch.setattr(c.agent, "_session_lock", busy)
+    assert not c.turn("look", [("dot.png", b"\x89PNG\r\n\x1a\n" + bytes(55))])
+    assert not c.asked() and not server.export.stored_images(c.dir)
+    assert not c.messages() and c.fresh
+    failed = next(e for e in events if e["type"] == "turn_end")
+    assert failed["give_back"] == ["look"]
+    assert failed["returned_images"][0]["name"] == "dot.png"
+
+
+@pytest.mark.parametrize("cause", ["cancel", "write-error"])
+def test_a_turn_that_never_reaches_the_journal_returns_text_and_images_once(client, monkeypatch, cause):
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    c = client.hub.controller(sid)
+    png = b"\x89PNG\r\n\x1a\n" + bytes(55)
+    seen = []
+    c.listeners.append(seen.append)
+
+    def broken(*args):
+        raise OSError("image storage unavailable")
+
+    if cause == "cancel":
+        c.agent.cancel()
+    else:
+        monkeypatch.setattr(c.agent, "store_pictures", broken)
+    c.work("Which chart?", [("chart.png", png)])
+    assert not c.asked() and not c.messages() and c.fresh
+    assert len([e for e in seen if e.get("give_back")]) == 1
+    event = next(e for e in seen if e.get("give_back"))
+    assert event["not_sent"] == event["give_back"] == ["Which chart?"]
+    assert len(event["returned_images"]) == 1
+    photo = event["returned_images"][0]
+    assert photo["name"] == "chart.png" and base64.b64decode(photo["data"]) == png
+    assert not any(e["type"] == "returned" for e in seen)

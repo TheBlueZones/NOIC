@@ -92,3 +92,71 @@ def test_a_link_to_an_unrelated_image_is_not_embedded(tmp_path):
         pytest.skip("Creating a symbolic link is unavailable here")
     _write_journal(tmp_path, [{"kind": "user", "text": "photo", "images": 1}])
     assert 'class="att"' not in export.export_html(tmp_path)
+
+
+def test_a_deleted_last_slot_cannot_be_reused_by_a_later_message(tmp_path):
+    from freehand import control
+
+    old = export.store_image(tmp_path, PNG + b"expired")
+    first = {"kind": "user", "text": "old", "images": 1}
+    _write_journal(tmp_path, [first])
+    old.unlink()
+    saved = export.store_image(tmp_path, PNG + b"replacement")
+    _write_journal(tmp_path, [first, {"kind": "user", "text": "new", "images": 1}])
+    assert saved.name == "0002.png"
+    assert [e["pictures"] for e in control.history(tmp_path)] == [[], ["0002.png"]]
+
+
+def test_an_orphan_before_a_message_with_explicit_images_is_not_replayed(tmp_path):
+    from freehand import control
+
+    for label in (b"old", b"not submitted", b"active", b"queued"):
+        export.store_image(tmp_path, PNG + label)
+    _write_journal(tmp_path, [
+        {"kind": "user", "text": "old journal", "images": 1},
+        {"kind": "user", "text": "modern", "images": 1, "pictures": ["0003.png"]},
+        {"kind": "user", "text": "queued", "images": 1, "queued": True},
+        {"kind": "user", "text": "damaged", "images": 1, "pictures": ["../0002.png"]},
+    ])
+    assert [e["pictures"] for e in control.history(tmp_path)] == [["0001.png"], ["0003.png"], ["0004.png"], []]
+    assert "0002.png" not in export.export_html(tmp_path)
+    assert export.store_image(tmp_path, PNG + b"after").name == "0006.png"
+
+
+def test_saving_into_a_link_does_not_write_outside_the_session(tmp_path):
+    import pytest
+
+    outside = tmp_path / "other"
+    outside.mkdir()
+    try:
+        (tmp_path / "images").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(OSError):
+        export.store_image(tmp_path, PNG)
+    assert not list(outside.iterdir())
+
+
+def test_an_unsaved_queued_image_and_every_later_message_can_be_returned(tmp_path, monkeypatch):
+    import pytest
+    from freehand import session
+    from freehand.runtime.agent import Agent, image_part
+
+    a = Agent(session.create(tmp_path, interactive=True))
+    a.start()
+
+    def broken(*_):
+        raise OSError("full disk")
+
+    def no_call():
+        pytest.fail("a failed attachment write should not reach the model")
+
+    monkeypatch.setattr(a, "store_pictures", broken)
+    monkeypatch.setattr(a, "call_model", no_call)
+    a.queue_message("first")
+    a.queue_message("with picture", [image_part(PNG)])
+    a.queue_message("after")
+    with pytest.raises(OSError, match="full disk"):
+        a.submit("start")
+    assert a.take_pending() == [("with picture", [image_part(PNG)]), ("after", [])]
+    assert [e["text"] for e in export.timeline(a.h) if e["kind"] == "user"] == ["start", "first"]

@@ -752,6 +752,7 @@ class Agent:
         self._summary_request: Any = None
         self.request_ends: list[int] = []               # message counts of the last requests (Claude cache points)
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
+        self.store_pictures: Callable[[Path, list[dict[str, Any]]], list[str]] | None = None
         self.pre_bash_hook: Callable[[str], str | None] | None = None
         self.post_bash_hook: Callable[[str, int, float], Any] | None = None
         self.log_to_stderr = True
@@ -1679,8 +1680,23 @@ class Agent:
             self.journal("user", text=text, context_only=True)
             self.save_transcript()
 
+    def _record_user(self, text: str, images: list[dict[str, Any]], *, queued: bool = False) -> None:
+        item = self.provider.user([{"type": "input_text", "text": text}, *images])
+        # Keep display-only attachment names in the journal, never in the provider's message.
+        extra: dict[str, Any] = {}
+        if images and self.store_pictures:
+            extra["pictures"] = self.store_pictures(self.h, images)
+        if queued:
+            self.journal("user", text=text, queued=True, images=len(images), **extra)
+        else:
+            self.journal("user", text=text, images=len(images), **extra)
+        self.items.append(item)
+        if queued:
+            self.observe("delivered", text=text, images=images, **extra)
+
     def submit(self, text: str, images: list[dict[str, Any]] | None = None, clear_cancel: bool = True,
-               on_cancel: Callable[[], None] | None = None) -> tuple[str, str]:
+               on_cancel: Callable[[], None] | None = None,
+               on_submit: Callable[[], None] | None = None) -> tuple[str, str]:
         """Interactive: add the person's message (and any images) and run one turn. Returns (status, summary or reply
         text). A turn the person stops is tidied here (*on_cancel*, by default interrupted()) before Cancelled or
         KeyboardInterrupt goes on to the caller."""
@@ -1692,8 +1708,9 @@ class Agent:
                 self._check_cancel()
                 self.load_transcript_if_edited(when="between turns")    # e.g. edited by the person with /context
                 self.flush_notes()
-                self.items.append(self.provider.user([{"type": "input_text", "text": text}, *(images or [])]))
-                self.journal("user", text=text, images=len(images or []))
+                self._record_user(text, images or [])
+                if on_submit is not None:
+                    on_submit()
                 self.meta["status"] = "running"
                 self.save_transcript()
                 status, summary = self.run_turn(interactive=True)
@@ -1739,10 +1756,15 @@ class Agent:
             self._check_cancel()
             self.load_transcript_if_edited()
             self.flush_notes()
-            for text, images in self.take_pending():
-                self.items.append(self.provider.user([{"type": "input_text", "text": text}, *images]))
-                self.journal("user", text=text, queued=True, images=len(images))
-                self.observe("delivered", text=text, images=images)
+            pending = self.take_pending()
+            for index, (text, images) in enumerate(pending):
+                try:
+                    self._record_user(text, images, queued=True)
+                except Exception:
+                    # A failed disk write must not consume this message or anything queued after it.
+                    with self._inbox_lock:
+                        self._inbox[0:0] = pending[index:]
+                    raise
             m["turn"] += 1
             if not overflow_compacted:
                 self.compact_context()

@@ -196,6 +196,7 @@ class Controller:
         self.agent = Agent(session_dir)
         self.agent.log_to_stderr = False
         self.agent.observer = self.observe
+        self.agent.store_pictures = export.store_parts
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, cwd, before_run=self.before_run)
         resumed = bool(self.agent.start())
@@ -521,8 +522,7 @@ class Controller:
             text = str(data.get("text", ""))
             with self.lock:
                 entry = self.forget_waiting(text, "steer")
-                pictures = [export.store_image(self.dir, base64.b64decode(p["image_url"].split(",", 1)[1])).name
-                            for p in data.get("images", [])]
+                pictures = data.get("pictures", [])
                 state = self.state()
             self.emit({"type": "user", "text": text, "queued": True,
                        "queue_id": entry.get("id") if entry else None, "images": len(pictures),
@@ -754,21 +754,32 @@ class Controller:
             with self.lock:
                 self.save_messages(self.messages()
                                    + [{"items": at, "commit": commit, "text": asked[:4000], "time": sent}])
-        # the snapshot of the files is taken while the model is first called: commands wait for it, the model does not
-        ready = self.snaps.checkpoint_async(asked.splitlines()[0][:80], record)
-        self._last_snap = ready
-        self.agent.tools_gate = ready
-        parts = []
-        for _, data in images:
-            export.store_image(self.dir, data)
-            parts.append(image_part(data))
+        ready = threading.Event()
+        ready.set()
+        accepted = False
+
+        def unsent() -> dict[str, Any]:
+            if accepted:
+                return {}
+            returned = [{"name": name, "data": part["image_url"].split(",", 1)[1], "url": part["image_url"]}
+                        for name, data in images if (part := image_part(data))]
+            return {"not_sent": [asked], "give_back": [asked], "returned_images": returned}
+
+        def submitted() -> None:
+            # Another process may have taken the lock. Only accepted turns get rewind records.
+            nonlocal ready, accepted
+            accepted = True
+            self.fresh = False
+            self.mcp_refresh = None
+            ready = self.snaps.checkpoint_async((asked.splitlines() or [""])[0][:80], record)
+            self._last_snap = self.agent.tools_gate = ready
+
+        parts = [part for _, data in images if (part := image_part(data))]
         if self.fresh:
             trusted = self.agent.cfg.get("project_instructions", True) is not False
             text = session.context_block(self.cwd, project=trusted, mcp_names=self.mcp_names) + text
-            self.fresh = False
         elif self.mcp_refresh is not None:
             text = self.mcp_refresh + "\n\n" + text
-        self.mcp_refresh = None
         t0 = time.time()
         kept: dict[str, Any] | None = None
 
@@ -789,14 +800,15 @@ class Controller:
                 self.agent.save_meta()
 
         try:
-            status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False, on_cancel=stopped)
+            status, summary = self.agent.submit(text, parts, clear_cancel=False, on_cancel=stopped, on_submit=submitted)
         except (Cancelled, KeyboardInterrupt):
             self._said.clear()
             pending = self.agent.take_pending()
             with self.lock:
                 deferred, self.deferred = self.deferred, []
             pending += [(text, [p for _, data in images if (p := image_part(data))]) for text, images in deferred]
-            dropped = [text for text, _ in pending]
+            original = unsent()
+            dropped = original.get("not_sent", []) + [text for text, _ in pending]
             returned_images = [{"name": "image", "data": p["image_url"].split(",", 1)[1], "url": p["image_url"]}
                                for _, parts in pending for p in parts]
             # Never block stop on an unfinished initial snapshot, and skip diffing when no tool ran in this turn.
@@ -804,21 +816,23 @@ class Controller:
                 self.report_changes(snap.get("commit"))
             # the person's own messages as typed go back to the input (not_sent also holds shared `!` output)
             self._interrupted_event = {"type": "turn_end", "status": "interrupted", "summary": "",
-                                       "not_sent": dropped, "give_back": list(self.queued),
-                                       "returned_images": returned_images, "kept": bool(kept)}
+                                       "not_sent": dropped, "give_back": original.get("give_back", []) + self.queued,
+                                       "returned_images": original.get("returned_images", []) + returned_images,
+                                       "kept": bool(kept)}
             return False
         except SessionBusy:
             ready.wait()
             # taken by another process just now: the message was not sent, and goes back to the input
             self.elsewhere = True
-            self.emit({"type": "turn_end", "status": "error", "not_sent": [asked], "give_back": [asked],
+            self.emit({"type": "turn_end", "status": "error", **unsent(),
                        "summary": "The model is working on this session in another Freehand window or terminal; "
                                   "your message was not sent."})
             return False
         except Exception as exc:  # noqa: BLE001
             ready.wait()
-            self.report_changes(snap.get("commit"))
-            self.emit({"type": "turn_end", "status": "error", "summary": repr(exc)})
+            if accepted:
+                self.report_changes(snap.get("commit"))
+            self.emit({"type": "turn_end", "status": "error", "summary": repr(exc), **unsent()})
             return False
         finally:
             self.agent.tools_gate = None

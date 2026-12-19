@@ -121,3 +121,21 @@ def test_replay_keeps_long_replies_and_pasted_context_tags(tmp_path):
     r = ui.Renderer(Console(file=buf, width=100))
     r.replay(cut)
     assert "not kept in the log" in buf.getvalue()
+
+
+def test_a_contended_session_returns_the_unsent_message_and_its_paste_to_the_terminal(tmp_path, monkeypatch):
+    from freehand.runtime.agent import SessionBusy
+
+    d = session.create(tmp_path, interactive=True)
+    app = ui.Interactive(d, tmp_path, pt_output=DummyOutput())
+
+    def busy():
+        raise SessionBusy("another window")
+
+    app.images[1] = ("dot.png", PNG)
+    monkeypatch.setattr(app.agent, "_session_lock", busy)
+    app.prefill = "second draft"
+    assert not app.send("first [Image #1]", [("dot.png", PNG)])
+    assert app.prefill == "first [Image #1]\n\nsecond draft"
+    assert app.images[1] == ("dot.png", PNG)
+    assert app.fresh and not app.messages() and not export.stored_images(d)
