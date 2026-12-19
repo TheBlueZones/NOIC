@@ -536,17 +536,28 @@ class Workbench:
         require(str(folder) in listed and folder.is_dir(), "That folder is not a project of the sidebar.", 404)
         return None, folder, str(folder)
 
-    def idle_folder(self, cwd: Path, terminals: bool = False) -> None:
+    def idle_folder(self, cwd: Path, terminals: bool = False, *, repository: bool = False) -> None:
+        root = cwd.resolve()
+
+        def affected(folder: Path) -> bool:
+            if folder == root:
+                return True
+            if root not in folder.parents:
+                return False
+            # Moving a folder affects its whole subtree. Git writes stop at distinct nested repositories.
+            return terminals or (repository and git_root(folder) == root)
+
         if terminals:
-            require(not any(Path(t.cwd) == cwd.resolve() and t.process.poll() is None
+            require(not any(Path(t.cwd).resolve().is_relative_to(root) and t.process.poll() is None
                             for t in list(self.terminals.values())),
                     "Close terminals in this working folder before moving or removing it.", 409)
         for c in list(self.hub.controllers.values()):
-            if Path(c.agent.cfg.get("workdir") or c.cwd).resolve() == cwd.resolve():
+            if c.busy and affected(Path(c.agent.cfg.get("workdir") or c.cwd).resolve()):
                 c.idle()
         for record in all_records():
-            if Path(record.get("cwd") or "/").resolve() == cwd.resolve():
-                require(not locked(record["path"]), "A session is working in this folder.", 409)
+            folder = Path(record.get("cwd") or "/").resolve()
+            if folder.is_relative_to(root) and locked(record["path"]) and affected(folder):
+                raise WorkbenchError("A session is working in this folder.", 409)
 
     def get(self, action: str, data: dict) -> dict:
         if action == "connections":
@@ -898,8 +909,8 @@ class Workbench:
             self.idle_folder(cwd)
             return save_document(cwd, data)
         if action == "git":
-            self.idle_folder(cwd)
             root = git_root(cwd)
+            self.idle_folder(root, repository=True)
             current = git_status(root, guard=True) if "guard" in data else None
             if current is not None:
                 require(data["guard"] == current["guard"],
@@ -935,6 +946,7 @@ class Workbench:
                     return {**gitflow.create_pr(root, str(data.get("title") or ""), str(data.get("body") or "")),
                             "commit": out}
                 if operation == "merge-back":
+                    self.idle_folder(gitflow.main_worktree(root), repository=True)
                     return gitflow.merge_back(root)
                 return {"output": out}
             elif operation == "commit":
@@ -993,7 +1005,7 @@ class Workbench:
                 require(target != root, "Cannot remove the current worktree.")
                 require(data.get("confirm") is True, "Confirm removing the clean worktree.")
                 self.idle_folder(target, terminals=True)
-                require(not any(Path(s.get("cwd") or "/").resolve() == target for s in all_records()),
+                require(not any(Path(s.get("cwd") or "/").resolve().is_relative_to(target) for s in all_records()),
                         "Move active conversations to Trash before removing their worktree.", 409)
                 out = git(root, "worktree", "remove", "--", str(target))
             elif operation in ("stash", "stash-pop"):

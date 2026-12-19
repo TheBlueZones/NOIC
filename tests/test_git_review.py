@@ -157,3 +157,123 @@ def test_stage_and_restore_a_symlink_only_operate_on_the_selected_git_entry(clie
     assert result[0] == 200, result
     assert link.is_symlink() and link.readlink().name == "old.txt"
     assert (root / "old.txt").read_text() == "new work"
+
+
+def at_folder(client, folder):
+    bench.session.set_trust(folder, True)
+    status, made = client.request("/api/sessions", {"cwd": str(folder)})
+    assert status == 200, made
+    return made["id"]
+
+
+@pytest.mark.parametrize("child_busy", [True, False])
+def test_git_waits_for_a_busy_conversation_in_the_same_checkout(client, child_busy):
+    parent, root = initial(client)
+    folder = root / "src"
+    folder.mkdir()
+    child = at_folder(client, folder)
+    busy, other = (child, parent) if child_busy else (parent, child)
+    (root / "old.txt").write_text("in progress")
+    controller = client.hub.controller(busy)
+    controller.busy = True
+    try:
+        status, _ = post(client, "git", other, action="discard", paths=["old.txt"], confirm=True)
+        assert status == 409 and (root / "old.txt").read_text() == "in progress"
+        assert get(client, "git-diff", other, path="old.txt")[0] == 200
+    finally:
+        controller.busy = False
+    assert post(client, "git", other, action="stage", paths=["old.txt"])[0] == 200
+
+
+def test_a_separate_checkout_can_be_busy_without_blocking_the_parent(client):
+    parent, root = initial(client)
+    folder = root / "src"
+    folder.mkdir()
+    git(folder, "init", "-b", "main")
+    controlled = client.hub.controller(at_folder(client, folder))
+    (root / "old.txt").write_text("ready")
+    controlled.busy = True
+    try:
+        assert post(client, "git", parent, action="stage", paths=["old.txt"])[0] == 200
+        assert git(root, "diff", "--cached", "--name-only") == "old.txt\n"
+    finally:
+        controlled.busy = False
+
+
+def test_summary_reports_nested_unicode_paths_and_preserves_literal_arrow_in_names(client):
+    sid, root = initial(client)
+    folder = root / "航次"
+    folder.mkdir()
+    (folder / "本周.md").write_text("two\n")
+    (root / "old -> copy.md").write_text("one\n")
+    view = get(client, "git-summary", sid, pr=0)[1]
+    assert view["changes"] == 2
+    assert set(view["changed"]) == {"航次/本周.md", "old -> copy.md"}
+
+
+def test_removing_a_clean_worktree_keeps_conversations_inside_subfolders(client, tmp_path):
+    parent, root = initial(client)
+    second = tmp_path / "second"
+    git(root, "worktree", "add", "-b", "side", str(second))
+    (second / "src").mkdir()
+    at_folder(client, second / "src")
+    status, _ = post(client, "git", parent, action="worktree-remove", path=str(second), confirm=True)
+    assert status == 409 and (second / "src").is_dir()
+
+
+def test_merge_back_waits_for_the_destination_checkout_as_well_as_the_source(client, tmp_path):
+    parent, root = initial(client)
+    git(root, "config", "user.name", "Test")
+    git(root, "config", "user.email", "test@example.invalid")
+    second = tmp_path / "work"
+    git(root, "worktree", "add", "-b", "side", str(second))
+    linked = at_folder(client, second)
+    (second / "old.txt").write_text("change from branch")
+    git(second, "commit", "-am", "work")
+    other = client.hub.controller(parent)
+    original = git(root, "rev-parse", "HEAD")
+    other.busy = True
+    try:
+        status, _ = post(client, "git", linked, action="merge-back", confirm=True)
+        assert status == 409 and git(root, "rev-parse", "HEAD") == original
+    finally:
+        other.busy = False
+    assert post(client, "git", linked, action="merge-back", confirm=True)[0] == 200
+    assert (root / "old.txt").read_text() == "change from branch"
+
+
+def test_an_unresolved_merge_is_not_aborted_by_merging_back_from_another_worktree(client, tmp_path):
+    _, root = initial(client)
+    git(root, "config", "user.name", "Test")
+    git(root, "config", "user.email", "test@example.invalid")
+    second = tmp_path / "side"
+    git(root, "worktree", "add", "-b", "side", str(second))
+    linked = at_folder(client, second)
+    git(second, "commit", "--allow-empty", "-m", "new work")
+    git(root, "switch", "-c", "separate")
+    git(root, "commit", "--allow-empty", "-m", "empty")
+    git(root, "switch", "main")
+    git(root, "merge", "--no-commit", "--no-ff", "separate")
+    previous = git(root, "rev-parse", "--revs-only", "MERGE_HEAD")
+    assert previous
+    assert post(client, "git", linked, action="merge-back", confirm=True)[0] == 409
+    assert git(root, "rev-parse", "--revs-only", "MERGE_HEAD") == previous
+
+
+def test_conflict_in_this_merge_back_is_undone_without_disturbing_either_commit(client, tmp_path):
+    _, root = initial(client)
+    git(root, "config", "user.name", "Test")
+    git(root, "config", "user.email", "test@example.invalid")
+    second = tmp_path / "second"
+    git(root, "worktree", "add", "-b", "side", str(second))
+    linked = at_folder(client, second)
+    for folder, text in ((root, "main edit"), (second, "side edit")):
+        (folder / "old.txt").write_text(text)
+        git(folder, "commit", "-am", text)
+    status, result = post(client, "git", linked, action="merge-back", confirm=True)
+    assert status == 409 and "undone" in result["error"]
+    assert not git(root, "rev-parse", "--revs-only", "MERGE_HEAD")
+    for folder, text in ((root, "main edit"), (second, "side edit")):
+        assert not git(folder, "status", "--porcelain")
+        assert (folder / "old.txt").read_text() == text
+        assert git(folder, "log", "-1", "--format=%s").strip() == text

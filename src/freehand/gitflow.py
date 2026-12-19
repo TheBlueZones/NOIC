@@ -12,7 +12,7 @@ from typing import Any
 from urllib.parse import quote
 
 from freehand.runtime import auth
-from freehand.workbench import WorkbenchError, git, git_root, require, run
+from freehand.workbench import WorkbenchError, git, git_files, git_root, registered_trees, require, run
 
 _PRS: dict[tuple[str, str], tuple[float, dict[str, Any] | None]] = {}
 _PRS_LOCK = threading.Lock()
@@ -71,8 +71,8 @@ def forget_pull_request(root: Path, branch: str) -> None:
 
 
 def main_worktree(root: Path) -> Path:
-    first = _try(root, "worktree", "list", "--porcelain").split("\n", 1)[0]
-    return Path(first[len("worktree "):]).resolve() if first.startswith("worktree ") else root
+    trees = registered_trees(root)
+    return Path(trees[0]["worktree"]).resolve() if trees else root
 
 
 def summary(cwd: Path, pr: bool = True) -> dict[str, Any]:
@@ -82,7 +82,7 @@ def summary(cwd: Path, pr: bool = True) -> dict[str, Any]:
     except WorkbenchError:
         return {"repo": False}
     branch = _try(root, "branch", "--show-current")
-    files = [line for line in git(root, "status", "--porcelain=v1", "--untracked-files=normal").splitlines() if line]
+    files = git_files(root, "all")
     remotes = _try(root, "remote").splitlines()
     upstream = _try(root, "rev-parse", "--abbrev-ref", "@{upstream}")
     ahead = behind = 0
@@ -97,7 +97,7 @@ def summary(cwd: Path, pr: bool = True) -> dict[str, Any]:
     base = default_branch(root, remote)
     main = main_worktree(root)
     out = {"repo": True, "root": str(root), "branch": branch, "changes": len(files), "upstream": upstream,
-           "changed": [line[3:].split(" -> ")[-1].strip('"') for line in files[:20]],
+           "changed": [file["path"] for file in files[:20]],
            "ahead": ahead, "behind": behind, "remote": remote, "default": base,
            "web": web_url(_try(root, "remote", "get-url", remote)) if remote else None,
            "worktree": main != root, "main": str(main), "gh": bool(shutil.which("gh")),
@@ -224,10 +224,23 @@ def merge_back(worktree: Path) -> dict[str, Any]:
     require(target != branch, "The main folder has this branch checked out already.", 409)
     require(not git(main, "status", "--porcelain=v1", "--untracked-files=no").strip(),
             f"The main folder ({main}) has uncommitted changes. Commit or stash them, then merge again.", 409)
+    metadata = Path(git(main, "rev-parse", "--absolute-git-dir").removesuffix("\n"))
+    markers = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge", "sequencer")
+    require(not any((metadata / marker).exists() for marker in markers),
+            "Finish the Git operation in the main folder before merging.", 409)
+    source = git(root, "rev-parse", "--verify", "HEAD").strip()
+    before = git(main, "rev-parse", "--verify", "HEAD").strip()
     try:
-        out = git(main, "merge", "--no-ff", "--no-edit", branch, timeout=120)
+        out = git(main, "merge", "--no-ff", "--no-edit", f"refs/heads/{branch}", timeout=120)
     except WorkbenchError as exc:
-        _try(main, "merge", "--abort")
-        raise WorkbenchError(f"The merge into {target} conflicts, so it was undone; nothing changed in {main}. "
+        # A failed merge need not have created a merge state at all. Never abort another operation.
+        if (_try(main, "rev-parse", "--revs-only", "MERGE_HEAD") != source
+                or _try(main, "rev-parse", "--verify", "HEAD") != before):
+            raise
+        try:
+            git(main, "merge", "--abort")
+        except WorkbenchError:
+            raise WorkbenchError(f"Could not undo the merge. Inspect Git status in {main}.\n\n{exc}", 409) from None
+        raise WorkbenchError(f"The merge into {target} failed and was undone. "
                              f"Merge in a terminal to resolve it.\n\n{exc}", 409) from None
     return {"output": out, "into": target, "main": str(main), "branch": branch}
