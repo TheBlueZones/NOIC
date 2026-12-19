@@ -166,3 +166,20 @@ def test_activity_uses_a_first_poll_baseline_for_sessions_beyond_the_sidebar_lim
     })()""")
     assert page.eval("[...document.querySelectorAll('.act-card')].map(card => card.dataset.id)") == ["changed"]
     assert page.eval("[seen.older, seen.changed]") == [5, 7]
+
+
+def test_smooth_return_follows_incoming_text_but_does_not_acknowledge_before_arrival(page):
+    populate(page)
+    page.call("Emulation.setEmulatedMedia",
+              {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})
+    page.eval("view.session = 'a'")
+    timeline.draw(page, timeline.history(24))
+    assert page.eval("""(() => {
+      log.scrollTop = 0;
+      followScroll();
+      rows.first.updated = 120;
+      $("latest").click();
+      drawSessions();
+      return view.stuck && fromBottom() > 150 && seen.a === 100.25;
+    })()""")
+    page.wait_for("fromBottom() < 2 && seen.a === 120", timeout=5)

@@ -205,3 +205,96 @@ def test_find_reveals_matches_inside_both_scroll_areas(page):
       const outer = log.getBoundingClientRect();
       return [output, work, outer].every(b => r.top >= b.top && r.bottom <= b.bottom);
     })()""")
+
+
+def test_replaying_many_turns_measures_the_finished_log_instead_of_every_paragraph(page):
+    tools = work_history()
+    tools[0]["n"] = 48
+    events = history(48) + tools
+    page.eval(f"window.savedTurns = {json.dumps(events)}")
+    page.call("Performance.enable")
+
+    def layouts():
+        return next(m["value"] for m in page.call("Performance.getMetrics")["metrics"] if m["name"] == "LayoutCount")
+
+    before = layouts()
+    reads = page.eval("""(() => {
+      const height = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight").get;
+      let reads = 0;
+      Object.defineProperty(log, "scrollHeight", {
+        configurable: true, get() { reads++; return height.call(this); }
+      });
+      try { drawHistory(savedTurns); return reads; } finally { delete log.scrollHeight; }
+    })()""")
+    assert reads <= 8
+    # Reading a selection in a fresh, still detached reply also used to force layout once per turn.
+    assert layouts() - before < 20
+    assert page.eval("fromBottom()") < 2
+    assert page.eval("document.querySelectorAll('#log > .you').length") >= 48
+    assert page.eval("Boolean(document.querySelector('#log .step'))")
+
+
+def test_live_messages_commands_and_external_refreshes_leave_an_older_turn_in_sight(page, tmp_path):
+    from test_web_feel import session
+    session(page, tmp_path)
+    draw(page, history(16))
+    page.eval("log.scrollTop = 110; followScroll()")
+    assert not page.eval("nearBottom()")
+    page.eval("show({type:'user', n:17, text:'Sent elsewhere'})")
+    assert page.eval("log.scrollTop") == 110
+    assert page.eval("view.unseenContent && !$('latest').hidden")
+    page.eval("show({type:'shell', command:'echo ok', rc:0, output:'ok'})")
+    assert page.eval("log.scrollTop") == 110
+    page.eval("show({type:'external', state:{...view.state, busy:false}, history:" + json.dumps(history(18)) + "})")
+    page.eval("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+    assert page.eval("log.scrollTop") == 110
+    assert page.eval("!nearBottom() && view.unseenContent && !$('latest').hidden")
+    page.eval("$('latest').click()")
+    page.wait_for("nearBottom() && fromBottom() < 2 && !view.unseenContent")
+
+
+def test_broken_timestamps_do_not_hide_later_replies_or_break_following(page):
+    events = history(3)
+    events[2]["at"] = 1e30
+    draw(page, events)
+    assert page.eval("document.querySelectorAll('#log .say.final').length") == 3
+    assert page.eval("document.querySelectorAll('#log .say.final .foot time').length") == 2
+    assert page.eval("!view.replaying && nearBottom() && fromBottom() < 2")
+    # Timestamps remain in the local calendar and format, including at the day boundary.
+    assert page.eval("""(() => {
+      const date = new Date(Date.now() - 14 * 86400000);
+      return when(date.valueOf()/1000) === date.toLocaleDateString(undefined, {month:"short", day:"numeric"})
+        && when(1e30) === "";
+    })()""")
+
+
+def test_own_send_follows_only_if_the_reader_has_not_moved_before_acknowledgment(page, tmp_path):
+    from test_web_feel import session
+    session(page, tmp_path)
+    draw(page, history(16))
+    page.eval("""(() => {
+      const get = api;
+      api = (url, ...args) => {
+        if (url === at("message") || url === at("shell")) {
+          return new Promise(done => { window.ack = () => done({result:"started"}); });
+        }
+        return get(url, ...args);
+      };
+      log.scrollTop = 200;
+      followScroll();
+      input.value = "Continue";
+      window.sent = send();
+    })()""")
+    page.wait_for("!!window.ack")
+    page.eval("ack(); window.sent")
+    page.wait_for("nearBottom() && fromBottom() < 2")
+    page.eval("""(() => {
+      window.ack = null;
+      log.scrollTop = 200;
+      followScroll();
+      input.value = "!echo example";
+      window.sent = send();
+    })()""")
+    page.wait_for("!!window.ack")
+    page.eval("log.scrollTop = 80; followScroll(); ack(); window.sent")
+    assert page.eval("!nearBottom() && log.scrollTop === 80")

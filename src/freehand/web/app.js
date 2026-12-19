@@ -399,11 +399,15 @@ function duration(s) {
     : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
+// One formatter per pattern, shared by the whole sidebar and history.
+const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const when = (ts) => {
+  const date = new Date(ts * 1000);
+  if (!Number.isFinite(date.getTime())) return "";
   const s = Math.max(Date.now() / 1000 - ts, 0);
   return s < 90 ? "now" : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h`
     : s < 7 * 86400 ? `${Math.round(s / 86400)}d`
-      : new Date(ts * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      : shortDay.format(date);
 };
 const baseName = (path) => path.split("/").filter(Boolean).pop() || "/";
 // "none" is thinking off; a model that only turns thinking on or off is offered ["none", "high"]: off and on.
@@ -722,6 +726,7 @@ const log = $("log");
 const fromBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight;
 const nearBottom = () => view.stuck !== false;
 const syncLatest = () => {
+  if (view.replaying) return;
   const b = $("latest");
   if (b) {
     b.hidden = (nearBottom() && fromBottom() < 140) || !view.session;
@@ -730,20 +735,26 @@ const syncLatest = () => {
 };
 let lastScrollTop = 0;                                // where the page last put it, or the person did
 const toBottom = () => {
-  if (!nearBottom()) queueMicrotask(reviewLatest);
+  if (view.replaying) return;                      // measure once after the entire journal is in the log
+  if (!nearBottom() || view.returningToLatest) queueMicrotask(reviewLatest);
   view.stuck = true;
+  view.returningToLatest = false;
   view.unseenContent = false;
   log.scrollTop = log.scrollHeight;
   lastScrollTop = log.scrollTop;
   syncLatest();
 };
 function followScroll() {
-  const following = nearBottom();
-  if (log.scrollTop < lastScrollTop - 1) view.stuck = fromBottom() < 8;      // up: let go, unless at the bottom
-  else if (fromBottom() < 24) { view.stuck = true; view.unseenContent = false; }
+  const following = nearBottom() && !view.returningToLatest;
+  const up = log.scrollTop < lastScrollTop - 1;
+  if (fromBottom() < (up ? 8 : 24)) {
+    view.stuck = true;
+    view.returningToLatest = false;
+    view.unseenContent = false;
+  } else if (up) { view.stuck = false; view.returningToLatest = false; }
   lastScrollTop = log.scrollTop;
   syncLatest();
-  if (!following && nearBottom()) reviewLatest();
+  if (!following && nearBottom() && !view.returningToLatest) reviewLatest();
 }
 
 function add(node, where) {
@@ -1670,12 +1681,9 @@ function fillSay(node, text) {
 }
 const sayNode = (text, cls = "say") => fillSay(el("div", cls), text);
 
-function clockTime(ms) {
-  const d = new Date(ms);
-  const options = { hour: "2-digit", minute: "2-digit" };
-  return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], options)
-    : d.toLocaleString([], { month: "short", day: "numeric", ...options });
-}
+const clockOptions = { hour: "2-digit", minute: "2-digit" };
+const todayClock = new Intl.DateTimeFormat(undefined, clockOptions);
+const pastClock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", ...clockOptions });
 
 // Under a turn's answer: copy it, branch the conversation from here into a new chat, and when the turn ended.
 function answerFoot(node, n, ended) {
@@ -1692,10 +1700,12 @@ function answerFoot(node, n, ended) {
   };
   button("copy", "Copy", (e) => copy(node.dataset.raw || "", "reply copied", e.currentTarget));
   if (Number.isInteger(n) && n >= 0) button("branch", "Branch in new chat", () => branch(n));
-  if (ended > 0) {
-    const time = el("time", "", clockTime(ended));
-    time.dateTime = new Date(ended).toISOString();
-    time.title = new Date(ended).toLocaleString();
+  const date = new Date(ended);
+  if (ended > 0 && Number.isFinite(date.getTime())) {
+    const format = date.toDateString() === new Date().toDateString() ? todayClock : pastClock;
+    const time = el("time", "", format.format(date));
+    time.dateTime = date.toISOString();
+    time.title = date.toLocaleString();
     foot.append(time);
   }
   node.append(foot);
@@ -1729,8 +1739,8 @@ function show(ev) {
       view.userMessages.add(key);
     }
   }
-  if (!view.replaying && !nearBottom() && (ev.delta || ev.text || ev.type.startsWith("tool_"))
-      && ["text", "assistant", "user", "tool_start", "tool_end", "tool_output", "reasoning"].includes(ev.type)) {
+  if (!view.replaying && !nearBottom() && (ev.type === "shell" || ev.type.startsWith("tool_")
+      || ((ev.delta || ev.text) && ["text", "assistant", "user", "reasoning"].includes(ev.type)))) {
     view.unseenContent = true;
     syncLatest();
   }
@@ -1797,7 +1807,6 @@ function showEvent(ev) {
       if (view.state && !view.state.title && !$("title").isContentEditable) {
         $("title").textContent = clipTitle(ev.text);
       }
-      toBottom();
       break;
     case "returned": {
       if (view.replaying) break;
@@ -1846,7 +1855,7 @@ function showEvent(ev) {
         : "Not shared with the model"));
       view.group.classList.add("mine");               // the person's own command: no summary line over it
       endGroup();
-      toBottom();
+      if (nearBottom()) toBottom();
       break;
     }
     case "model_call":
@@ -1973,7 +1982,13 @@ function showEvent(ev) {
       const top = log.scrollTop, stick = nearBottom();
       drawHistory(ev.history, atWork(ev.state));
       setState(ev.state);
-      if (!stick) { view.stuck = false; log.scrollTop = top; syncLatest(); }   // where the person was reading
+      if (!stick) {
+        view.stuck = false;
+        view.unseenContent = true;
+        log.scrollTop = top;
+        lastScrollTop = log.scrollTop;
+        syncLatest();
+      }
       // "send it once that turn is done": it is done, and the note would stay to say otherwise
       if (!ev.state.elsewhere && $("notice").textContent.includes("another Freehand window or terminal")) notice("");
       refreshChanged();
@@ -2124,12 +2139,13 @@ function drawHistory(history, busy = false, partial = "") {
   const last = history[history.length - 1];
   const running = busy && last?.type === "tool" && !last.done && !last.running;  // older cores omit the live marker
   view.replaying = true;
-  for (const ev of running ? history.slice(0, -1) : history) show(ev);
-  closeBlocks();
-  if (running) view.tool = addTool(last.name, last.args);
-  if (partial) show({ type: "text", delta: partial });  // show it immediately and keep the next delta in this block
-  if (!busy) { endGroup(); foldTurn(); }
-  view.replaying = false;
+  try {
+    for (const ev of running ? history.slice(0, -1) : history) show(ev);
+    closeBlocks();
+    if (running) view.tool = addTool(last.name, last.args);
+    if (partial) show({ type: "text", delta: partial });  // the next delta continues this block
+    if (!busy) { endGroup(); foldTurn(); }
+  } finally { view.replaying = false; }
   if (busy) { ensureLive(); foldLive(); }             // opened while the model works
   if (busy) view.clock = Date.now();
   toBottom();
@@ -2140,8 +2156,9 @@ function drawHistory(history, busy = false, partial = "") {
 
 // Toolbars and images have state of their own: keep focus, loaded pixels and pending requests as tokens arrive.
 function renderMarkdown(node, text) {
-  const selected = getSelection();
-  if (!selected.isCollapsed && node.contains(selected.anchorNode)) {
+  // Asking for the selection forces the page to lay itself out. A fresh reply cannot contain it yet.
+  const selected = node.isConnected && node.hasChildNodes() ? getSelection() : null;
+  if (selected && !selected.isCollapsed && node.contains(selected.anchorNode)) {
     clearTimeout(node._renderTimer);
     node._renderTimer = setTimeout(() => { if (node.isConnected) renderMarkdown(node, text); }, 200);
     return;
@@ -2151,6 +2168,11 @@ function renderMarkdown(node, text) {
   template.innerHTML = markdown(text);
   // Moving a live image into a template's inert document restarts its load, even if its src is unchanged.
   const content = document.adoptNode(template.content);
+  if (!node.hasChildNodes()) {
+    node.append(content);
+    bindReplyImages(node);
+    return;
+  }
   const focus = node.contains(document.activeElement) ? document.activeElement : null;
   const old = [...node.querySelectorAll(".code")];
   const scrolls = old.map((block) => block.querySelector("pre").scrollLeft);
@@ -3033,7 +3055,7 @@ function unmarkSeen(id, at, expected = seen[id]) {
 
 function readingLatest(id, updated) {
   return id === view.session && !document.hidden && document.hasFocus() && view.stuck !== false
-    && !view.reconnecting && !view.state?.busy && !view.state?.elsewhere
+    && !view.returningToLatest && !view.reconnecting && !view.state?.busy && !view.state?.elsewhere
     && !(view.drawer && innerWidth <= 760) && !document.querySelector("main[inert], dialog[open]")
     && !(updated > view.state?.updated);
 }
@@ -4482,7 +4504,7 @@ async function send(mode = "steer") {
     log.querySelector(".welcome")?.remove();
     view.sentPics = images.length ? images.map((i) => i.url) : null;
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
-    const sentState = view.state;
+    const sentState = view.state, from = nearBottom() ? null : log.scrollTop;
     const { result } = await api(at("message"), body);
     if (!stillHere(owner)) return;
     if (result === "queued") {
@@ -4496,6 +4518,8 @@ async function send(mode = "steer") {
       }
     } else {
       view.turnStart = Date.now();
+      // Follow our own send only. Another tab, or a late response after a scroll, must not move the reader.
+      if (from !== null && log.scrollTop === from) toBottom();
       // The event stream can finish a fast turn before its HTTP acknowledgement reaches this window.
       if (view.state === sentState) setState({ ...view.state, busy: true, stopping: false });
       loadOverview().catch(() => {});                 // on the sidebar's list from its first message
@@ -4528,7 +4552,9 @@ const runShell = async (text, owner) => {
     input.value = "";
     grow();
     log.querySelector(".welcome")?.remove();
+    const from = nearBottom() ? null : log.scrollTop;
     await api(at("shell"), { command, share });
+    if (from !== null && stillHere(owner) && log.scrollTop === from) toBottom();
   } catch (err) {
     // Do not join commands with newer input: that would turn the new draft into executable shell text.
     const typed = owner.key === draftKey() ? input.value : drafts[owner.key];
@@ -6445,8 +6471,10 @@ for (const kind of ["mouseenter", "focus"]) {
 $("model").addEventListener("click", () => pickModelAndEffort());
 $("drawer-close").addEventListener("click", closeDrawer);
 $("latest").addEventListener("click", () => {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) { toBottom(); return; }
-  // Let followScroll acknowledge the reply when scrolling actually reaches it.
+  if (calm() || fromBottom() < 24) { toBottom(); return; }
+  // Follow incoming text immediately, but acknowledge the reply only on arrival.
+  view.stuck = true;
+  view.returningToLatest = true;
   lastScrollTop = log.scrollTop;
   log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
 });
