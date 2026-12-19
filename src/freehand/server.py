@@ -28,9 +28,10 @@ import threading
 import time
 import urllib.parse
 from collections import Counter
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from freehand import (__version__, attachments, connections, export, mcp, modelicons, session, ui, usercommands,
                       workbench)
@@ -91,6 +92,8 @@ BODY_MAX = 64_000_000          # a message may carry a few images
 IMAGE_MAX = attachments.OUTPUT_MAX       # prepared attachments and local file previews
 FILES_MAX = 20000              # files looked through for an @ mention
 # what the page may change in config.json, and the values each takes (None: back to the default)
+RECENT_READS = 16
+RECENT_READ_BYTES = 32 * 1024 * 1024
 MAX_LISTED = 60                                   # projects in the sidebar, and sessions sent for each, at first
 # the page's own slash commands: a command file or skill of the same name does not take their place
 PAGE_COMMANDS = ("new", "model", "effort", "diff", "undo", "rewind", "context", "rename", "export", "copy", "mcp",
@@ -281,6 +284,9 @@ class Hub:
         self.token = secrets.token_urlsafe(24)
         self.tickets: dict[str, tuple[str, float]] = {}
         self.controllers: dict[str, Controller] = {}
+        self._readers: Counter[Controller] = Counter()
+        self._recent: dict[Controller, int] = {}
+        self._resume_at: dict[str, int] = {}
         self.lock = threading.Lock()
         self._signin_lock = threading.Lock()
         self._signin_sequence = 0
@@ -350,16 +356,71 @@ class Hub:
             return None
         return self.folder(data.get("cwd"))
 
+    def _lookup(self, sid: str) -> Controller:
+        """Called under the hub lock. Reopening a retired session requires a fresh snapshot, even at cursor 0."""
+        c = self.controllers.get(sid)
+        if c is not None and not c.closed:
+            return c
+        if c is not None:
+            del self.controllers[sid]
+            self._recent.pop(c, None)
+            self._readers.pop(c, None)
+        d = session.sessions_dir() / sid
+        if "/" in sid or sid in (".", "..") or not (d / "session.json").is_file():
+            raise ApiError(404, "No such session.")
+        c = self.controllers[sid] = Controller(d, Path(session.info(d).get("cwd") or self.cwd))
+        c.seq = self._resume_at.pop(sid, 0)
+        self._readers[c] = 0
+        return c
+
     def controller(self, sid: str) -> Controller:
+        """A writer may have queued edits, an undo checkpoint or other state that cannot be reloaded from disk."""
         with self.lock:
-            if sid in self.controllers and self.controllers[sid].closed:
-                del self.controllers[sid]
-            if sid not in self.controllers:
-                d = session.sessions_dir() / sid
-                if "/" in sid or sid in (".", "..") or not (d / "session.json").is_file():
-                    raise ApiError(404, "No such session.")
-                self.controllers[sid] = Controller(d, Path(session.info(d).get("cwd") or self.cwd))
-            return self.controllers[sid]
+            c = self._lookup(sid)
+            self._readers.pop(c, None)
+            self._recent.pop(c, None)
+            return c
+
+    @contextmanager
+    def view(self, sid: str) -> Iterator[Controller]:
+        """Only read-only visits may expire. Hold a reference until the HTTP response or event stream ends."""
+        with self.lock:
+            c = self._lookup(sid)
+            if c in self._readers:
+                self._readers[c] += 1
+                self._recent.pop(c, None)
+        try:
+            yield c
+        finally:
+            with self.lock:
+                if c in self._readers:
+                    self._readers[c] -= 1
+                    if not self._readers[c]:
+                        self._cache_read(c)
+
+    def _cache_read(self, current: Controller) -> None:
+        try:
+            size = (current.dir / "transcript.json").stat().st_size
+        except OSError:
+            size = 0
+        self._recent[current] = size
+        total = sum(self._recent.values())
+        # Even a large snapshot needs to live until the subsequent event subscription can attach.
+        for c, weight in list(self._recent.items()):
+            if len(self._recent) <= RECENT_READS and total <= RECENT_READ_BYTES:
+                break
+            if c is current or not c.lock.acquire(blocking=False):
+                continue
+            try:
+                if c.busy or c.elsewhere or c.streams or c.listeners or c.shell_proc is not None:
+                    continue
+                c.closed = True
+                sid = c.dir.name
+                self._resume_at[sid] = c.seq + 1
+                del self.controllers[sid], self._recent[c], self._readers[c]
+                total -= weight
+            finally:
+                c.lock.release()
 
     def listed_sessions(self) -> list[dict[str, Any]]:
         found = session.all_sessions(self._session_index)
@@ -966,7 +1027,8 @@ class Handler(BaseHTTPRequestHandler):
                        "text/plain; charset=utf-8")
             return
         try:
-            self.get(url.path, query)
+            with ExitStack() as reads:
+                self.get(url.path, query, reads)
         except workbench.WorkbenchError as exc:
             self.json(exc.payload, exc.status)
         except ApiError as exc:
@@ -978,8 +1040,12 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             self.json(unexpected(exc), 500)
 
-    def get(self, path: str, query: dict[str, str]) -> None:
+    def get(self, path: str, query: dict[str, str], reads: ExitStack) -> None:
         hub = self.hub
+
+        def view(sid: str) -> Controller:
+            return reads.enter_context(hub.view(sid))
+
         parts = [p for p in path.split("/") if p]
         if parts == ["api", "ticket"]:
             scope = str(query.get("scope") or "")
@@ -993,7 +1059,7 @@ class Handler(BaseHTTPRequestHandler):
         elif len(parts) == 3 and parts[:2] == ["api", "workbench"]:
             self.json(hub.workbench.get(parts[2], query))
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "pdf":
-            file = linked_file(hub.controller(parts[2]), query.get("path", ""))
+            file = linked_file(view(parts[2]), query.get("path", ""))
             info = file_preview(file)
             if info["kind"] != "pdf":
                 raise ApiError(415, "Not a PDF.")
@@ -1030,7 +1096,7 @@ class Handler(BaseHTTPRequestHandler):
                                 if s.get("archived") and s.get("interactive") and session.project_path(s) == project]})
         elif parts == ["api", "commands"]:
             sid = str(query.get("session") or "")
-            self.json({"commands": hub.commands(hub.location(query), hub.controller(sid) if sid else None)})
+            self.json({"commands": hub.commands(hub.location(query), view(sid) if sid else None)})
         elif parts == ["api", "login"]:
             self.json({"signin": hub.signin_status()})
         elif parts == ["api", "settings"]:
@@ -1053,12 +1119,12 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"tools": [{"name": t["name"], "description": str(t.get("description") or "").strip()[:400]}
                                  for t in tools]})
         elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
-            c = hub.controller(parts[2])
+            c = view(parts[2])
             self.json({**c.snapshot(),
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
-            c = hub.controller(parts[2])
+            c = view(parts[2])
             if parts[3] == "queued-images":
                 body = c.queued_picture(parts[4])
                 if body is None or not (mime := attachments.image_mime(body)):
@@ -1069,11 +1135,11 @@ class Handler(BaseHTTPRequestHandler):
                 kind = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
                 self.reply(200, body, kind[parts[4].split(".")[-1]], {"Cache-Control": "private, max-age=86400"})
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "file":
-            data, kind = hub.controller(parts[2]).image_file(query.get("path", ""))
+            data, kind = view(parts[2]).image_file(query.get("path", ""))
             self.reply(200, data, kind, {"Cache-Control": "no-store"})
         elif (len(parts) == 4 and parts[:2] == ["api", "sessions"]
               and parts[3] in ("file-info", "file-preview", "download")):
-            path = linked_file(hub.controller(parts[2]), query.get("path", ""))
+            path = linked_file(view(parts[2]), query.get("path", ""))
             if parts[3] == "file-info":
                 self.json(linked_file_info(path))
             elif parts[3] == "file-preview":
@@ -1101,19 +1167,19 @@ class Handler(BaseHTTPRequestHandler):
             key = query.get("id", "")
             if not re.fullmatch("[0-9a-f]{32}", key):
                 raise ApiError(400, "Invalid test run.")
-            result = hub.controller(parts[2]).check_changes(key)
+            result = view(parts[2]).check_changes(key)
             if result is None:
                 raise ApiError(404, "No snapshot for this test run in this session.")
             self.json(result)
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "changes":
-            c = hub.controller(parts[2])
+            c = view(parts[2])
             sha = re.compile(r"[0-9a-f]{7,64}")
             for name in ("commit", "to"):
                 if query.get(name) and not sha.fullmatch(query[name]):
                     raise ApiError(400, "That is not a checkpoint.")
             self.json(c.changes(query.get("commit"), query.get("to")))
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "rewind-preview":
-            c = hub.controller(parts[2])
+            c = view(parts[2])
             preview = c.rewind_preview(int(query.get("n", -1)))
             try:
                 hub.workbench.idle_folder(Path(c.agent.cfg.get("workdir") or c.cwd))
@@ -1122,9 +1188,9 @@ class Handler(BaseHTTPRequestHandler):
                            "Only the conversation will be undone."}
             self.json(preview)
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "context":
-            self.json(hub.controller(parts[2]).context())
+            self.json(view(parts[2]).context())
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "export":
-            c = hub.controller(parts[2])
+            c = view(parts[2])
             md = query.get("format") == "md"
             zh = query.get("lang") == "zh"
             body = session.export_markdown(c.dir, zh=zh) if md else export.export_html(c.dir, zh=zh)
@@ -1141,7 +1207,7 @@ class Handler(BaseHTTPRequestHandler):
                                                f"filename*=UTF-8''{wide}",
                         "Content-Security-Policy": "sandbox"})
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "models":
-            c = hub.controller(parts[2])
+            c = view(parts[2])
             try:
                 cfg = c.agent.cfg.copy()
                 self.json(ui.models_reply(cfg))
@@ -1151,7 +1217,7 @@ class Handler(BaseHTTPRequestHandler):
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
             raw_after = self.headers.get("Last-Event-ID") or query.get("after")
             after = int(raw_after) if raw_after and re.fullmatch(r"[0-9]{1,20}", raw_after) else None
-            self.events(hub.controller(parts[2]), after=after)
+            self.events(view(parts[2]), after=after)
         else:
             raise ApiError(404, "Not found.")
 
