@@ -43,6 +43,10 @@ jobs:
         run: |
           # Exercise the two snapshot checks skipped on case-sensitive Linux workspaces.
           uv run --no-sync pytest -q -rs tests/test_noic_isolation.py tests/test_release_workflows.py \
+            tests/test_noic_demo.py tests/test_check_snapshots.py \
+            tests/test_server.py::test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command \
+            tests/test_workbench.py::test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder \
+            tests/test_workbench.py::test_list_worktrees_keeps_real_paths_and_rejects_incomplete_records \
             tests/test_server.py::test_a_reply_branches_into_a_new_chat_that_holds_the_conversation_up_to_it \
             tests/test_server.py::test_queue_state_ids_attachment_recovery_and_exact_withdrawal \
             tests/test_snapshot_repositories.py::test_repository_marker_uses_the_filesystems_case_rules \

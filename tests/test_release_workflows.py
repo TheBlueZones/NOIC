@@ -228,6 +228,11 @@ def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_
     assert "uv sync --locked --extra dev --reinstall-package noic-ai" in build
     assert "test_a_reply_branches_into_a_new_chat_that_holds_the_conversation_up_to_it" in build
     assert "test_queue_state_ids_attachment_recovery_and_exact_withdrawal" in build
+    for check in ("tests/test_noic_demo.py", "tests/test_check_snapshots.py",
+                  "test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder",
+                  "test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command",
+                  "test_list_worktrees_keeps_real_paths_and_rejects_incomplete_records"):
+        assert build.index(check) < build.index("python native/bundle.py")
     assert "cargo test --locked --all-features" in build
     assert 'test "${GITHUB_REF_NAME%%+*}" = "noic-v$version"' in build
     assert "contents: write" not in build and "secrets." not in build
