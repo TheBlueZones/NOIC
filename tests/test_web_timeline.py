@@ -298,3 +298,60 @@ def test_own_send_follows_only_if_the_reader_has_not_moved_before_acknowledgment
     page.wait_for("!!window.ack")
     page.eval("log.scrollTop = 80; followScroll(); ack(); window.sent")
     assert page.eval("!nearBottom() && log.scrollTop === 80")
+
+
+def test_streaming_inside_a_reply_does_not_rewrite_the_timeline_controls(page):
+    draw(page, history(32))
+    page.wait_for("document.querySelector('.timeline-mark[aria-current]')?.dataset.start === '31'")
+    count = page.eval("""(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      await frame();
+      const rail = document.querySelector(".timeline");
+      const writes = [];
+      const observer = new MutationObserver(changes => writes.push(...changes));
+      observer.observe(rail, {attributes:true, subtree:true, attributeFilter:["aria-current","tabindex"]});
+      const text = document.querySelector("#log .say.final p").firstChild;
+      for (let i=0; i<4; i++) {
+        text.nodeValue += ".";
+        await frame();
+      }
+      await frame(); await frame();
+      observer.disconnect();
+      return writes.length;
+    })()""")
+    assert count == 0
+
+
+def test_timeline_accessibility_and_return_button_follow_language_without_translating_the_question(page):
+    events = history(4)
+    events[0]["text"] = "Delete"
+    page.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    draw(page, events)
+    page.eval("view.session = 'title'; freehandLanguage('zh')")
+    assert page.eval("document.querySelector('.timeline').getAttribute('aria-label')") == "会话轮次"
+    assert page.eval("document.querySelector('.timeline-mark').getAttribute('aria-label')") == "第 1 轮，Delete"
+    page.eval("document.querySelector('.timeline-mark').focus()")
+    page.wait_for("document.querySelector('.timeline-meta')?.textContent.includes('第 1 轮，共 4 轮')")
+    assert page.eval("document.querySelector('.timeline-title').textContent") == "Delete"
+    page.eval("log.scrollTop=0; followScroll(); show({type:'text', delta:'Later reply'})")
+    page.wait_for("$('latest').textContent.includes('有新内容')")
+    page.eval("freehandLanguage('en')")
+    assert page.eval("document.querySelector('.timeline-mark').getAttribute('aria-label')") == "Turn 1: Delete"
+    assert page.eval("$('latest').textContent") == "New content · Back to latest ↓"
+
+
+def test_new_turn_keeps_keyboard_focus_on_an_earlier_group_and_catches_up_after_leaving(page):
+    page.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    draw(page, history(48))
+    page.eval("document.querySelector('.timeline-mark.group').focus()")
+    e2e._press(page, "ArrowRight", 39)
+    page.wait_for("document.activeElement.classList.contains('timeline-row')")
+    page.eval("""window.earlier = document.activeElement;
+      show({type:"user", n:48, text:"new prompt", at:1732600000})""")
+    page.wait_for("Boolean(document.querySelector('.timeline-mark[data-start=\"48\"]'))")
+    assert page.eval("document.activeElement === earlier && !earlier.closest('.timeline-preview').hidden")
+    assert "of 49" in page.eval("document.querySelector('.timeline-meta').textContent")
+    page.eval("document.querySelector('#input').focus()")
+    page.wait_for("document.querySelector('.timeline-preview').hidden")
+    assert page.eval("document.activeElement.id") == "input"
+    assert page.eval("document.querySelector('.timeline-marks').getBoundingClientRect().height") <= 180

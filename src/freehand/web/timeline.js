@@ -19,8 +19,9 @@ function conversationTimeline(log, beforeJump) {
   // Pixel pitch of a dot and of a bar (kept in step with app.css), and the most height the rail may take: a short
   // column reads as one control, where marks spread over the whole window read as scattered noise.
   const DOT = 10, BAR = 16, REACH = 168;
-  const date = (turn, options) => turn.at ? new Date(turn.at).toLocaleString(undefined, options) : "";
-  const time = (turn) => date(turn, { hour: "numeric", minute: "2-digit" });
+  const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+  const time = (turn) => turn.at ? timeFormat.format(turn.at) : "";
   const engaged = () => rail.matches(":hover") || preview.matches(":hover")
     || rail.contains(document.activeElement) || preview.contains(document.activeElement);
 
@@ -55,24 +56,27 @@ function conversationTimeline(log, beforeJump) {
       - log.getBoundingClientRect().top - 16,
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }
+  function metadata(start, end) {
+    const first = turns[start], last = turns[end];
+    const meta = make("div", "timeline-meta");
+    if (start === end) {
+      const date = first.at ? new Date(first.at).toLocaleString() : "";
+      meta.append(make("span", "", `${start + 1} of ${turns.length}`), make("span", "", date));
+    } else {
+      const day = first.at ? dayFormat.format(first.at) : "";
+      const lastDay = last.at ? dayFormat.format(last.at) : "";
+      const range = first.at && last.at ? `${day}, ${time(first)} – `
+        + `${day === lastDay ? "" : lastDay + ", "}${time(last)} · ` : "";
+      meta.textContent = `${range}${end - start + 1} turns · ${start + 1}–${end + 1} of ${turns.length}`;
+    }
+    return meta;
+  }
   function show(button, start, end) {
     clearTimeout(closeTimer);
     hide();
     anchor = button;
     button.setAttribute("aria-expanded", "true");
-    const first = turns[start], last = turns[end];
-    preview.replaceChildren(make("div", "timeline-title", first.text));
-    const meta = make("div", "timeline-meta");
-    if (start === end) {
-      meta.append(make("span", "", `${start + 1} of ${turns.length}`), make("span", "", date(first)));
-    } else {
-      const day = date(first, { month: "short", day: "numeric" });
-      const lastDay = date(last, { month: "short", day: "numeric" });
-      const range = first.at && last.at ? `${day}, ${time(first)} – `
-        + `${day === lastDay ? "" : lastDay + ", "}${time(last)} · ` : "";
-      meta.textContent = `${range}${end - start + 1} turns · ${start + 1}–${end + 1} of ${turns.length}`;
-    }
-    preview.append(meta);
+    preview.replaceChildren(make("div", "timeline-title", turns[start].text), metadata(start, end));
     if (start !== end) {
       const list = make("div", "timeline-list");
       for (let i = start; i <= end; i++) {
@@ -108,9 +112,8 @@ function conversationTimeline(log, beforeJump) {
   function layout(count, room) {
     if (count * DOT <= room) return { size: 1, bars: 0 };
     for (let size = 2; size < count; size++) {
-      for (let bars = 1; bars * size <= count - 2; bars++) {
-        if ((count - bars * size) * DOT + bars * BAR <= room) return { size, bars };
-      }
+      const bars = Math.ceil((count * DOT - room) / (size * DOT - BAR));
+      if (bars * size <= count - 2) return { size, bars };
     }
     return { size: 1, bars: 0 };
   }
@@ -123,42 +126,60 @@ function conversationTimeline(log, beforeJump) {
   }
   function update() {
     frame = 0;
+    const previous = turns;
     let changed = false;
     if (dirty) {
       dirty = false;
       const nodes = [...log.querySelectorAll(":scope > .you:not(.queued)")];
       changed = nodes.length !== turns.length || nodes.some((node, i) => node !== turns[i]?.node);
       if (changed) {
-        turns = nodes.map((node) => ({ node,
+        turns = nodes.map((node, i) => node === previous[i]?.node ? previous[i] : ({ node,
           text: node.querySelector(".text")?.textContent.trim().replace(/\s+/g, " ").slice(0, 240) || "Attached image",
-          at: Number(node.dataset.at) || 0 }));
+          at: new Date(Number(node.dataset.at)).getTime() || 0 }));
       }
     }
     // One turn is all in sight already: a lone mark beside it would be a stray dot, not navigation.
-    rail.hidden = turns.length < 2;
-    if (turns.length < 2) { active = -1; shape = ""; marks.replaceChildren(); hide(); return; }
+    if (rail.hidden !== (turns.length < 2)) rail.hidden = turns.length < 2;
+    if (turns.length < 2) {
+      if (shape) { active = -1; shape = ""; marks.replaceChildren(); hide(); }
+      return;
+    }
     const bounds = log.getBoundingClientRect();
     rail.style.top = `${log.offsetTop + 8}px`;
     rail.style.height = `${Math.max(0, bounds.height - 16)}px`;
     // Binary search avoids measuring every message on each scroll or streamed chunk.
-    let low = 0, high = turns.length;
-    while (low < high) {
-      const mid = (low + high) >>> 1;
-      if (turns[mid].node.getBoundingClientRect().top <= bounds.top + 64) low = mid + 1;
-      else high = mid;
+    if (log.scrollHeight - log.clientHeight - log.scrollTop < 2) active = turns.length - 1;
+    else {
+      let low = 0, high = turns.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (turns[mid].node.getBoundingClientRect().top <= bounds.top + 64) low = mid + 1;
+        else high = mid;
+      }
+      active = Math.max(0, low - 1);
     }
-    active = log.scrollHeight - log.clientHeight - log.scrollTop < 2 ? turns.length - 1 : Math.max(0, low - 1);
     const plan = layout(turns.length, Math.min(REACH, bounds.height - 24));
     const nextShape = `${turns.length}:${plan.size}:${plan.bars}`;
     // A resize may refold the marks, but not under a pointer or focus that is using them.
-    if (changed || (nextShape !== shape && !engaged())) {
+    // Don't detach the focused group or its preview while a new question arrives. Regroup on leaving.
+    if (changed && previous.length >= 2 && turns.length > previous.length && engaged()
+        && previous.every((turn, i) => turns[i].node === turn.node)) {
+      for (let i = previous.length; i < turns.length; i++) marks.append(marker(i, i));
+      if (anchor) {
+        const { start, end } = anchor.dataset;
+        preview.querySelector(".timeline-meta").replaceWith(metadata(Number(start), Number(end)));
+      }
+      shape = "pending";
+    } else if (changed || (nextShape !== shape && !engaged())) {
       shape = nextShape;
       draw(plan);
     }
     for (const button of marks.children) {
       const current = active >= Number(button.dataset.start) && active <= Number(button.dataset.end);
-      if (current) button.setAttribute("aria-current", "step"); else button.removeAttribute("aria-current");
-      button.tabIndex = current ? 0 : -1;
+      if (current !== button.hasAttribute("aria-current")) {
+        if (current) button.setAttribute("aria-current", "step"); else button.removeAttribute("aria-current");
+      }
+      if (button.tabIndex !== (current ? 0 : -1)) button.tabIndex = current ? 0 : -1;
       if (current && !engaged()) {
         const top = button.offsetTop;
         if (top < marks.scrollTop || top + button.offsetHeight > marks.scrollTop + marks.clientHeight) {
@@ -201,10 +222,12 @@ function conversationTimeline(log, beforeJump) {
   log.addEventListener("scroll", schedule, { passive: true });
   window.addEventListener("resize", schedule);
   new ResizeObserver(schedule).observe(log);
+  // Only direct children can add or remove turn anchors. Nested reply text streams at frame rate.
   new MutationObserver((changes) => {
-    if (changes.some((change) => change.target === log)) dirty = true;
+    dirty ||= changes.some((change) => [...change.addedNodes, ...change.removedNodes]
+      .some((node) => node.matches?.(".you")));
     schedule();
-  }).observe(log, { childList: true, subtree: true, characterData: true });
+  }).observe(log, { childList: true });
   log.addEventListener("load", schedule, true);
   log.addEventListener("toggle", schedule, true);
   schedule();

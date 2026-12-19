@@ -730,7 +730,10 @@ const syncLatest = () => {
   const b = $("latest");
   if (b) {
     b.hidden = (nearBottom() && fromBottom() < 140) || !view.session;
-    b.textContent = view.unseenContent ? "New content · Back to latest ↓" : "Back to latest ↓";
+    if (b.dataset.unseen !== String(Boolean(view.unseenContent))) {
+      b.dataset.unseen = String(Boolean(view.unseenContent));
+      b.textContent = view.unseenContent ? "New content · Back to latest ↓" : "Back to latest ↓";
+    }
   }
 };
 let lastScrollTop = 0;                                // where the page last put it, or the person did

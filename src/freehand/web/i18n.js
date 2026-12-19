@@ -203,7 +203,7 @@
     "Stopping…": "正在停止…",
     "Working": "工作中",
     "Worked": "已完成",
-    "Back to latest ↓": "回到最新 ↓",
+    "Back to latest ↓": "回到最新 ↓", "New content · Back to latest ↓": "有新内容 · 回到最新 ↓",
     "What should the model do?": "希望模型做些什么？",
     "Message to the model": "发给模型的消息",
     "Model and reasoning effort": "模型与推理强度",
@@ -263,6 +263,9 @@
     [/^(\d+) stopped$/, "$1 条已停止"], [/^Ran (\d+) commands?$/, "运行了 $1 条命令"], [/^· (\d+) failed$/, "· $1 条失败"],
     [/^(\d+) files? changed$/, "$1 个文件有改动"], [/^(\d+) files?$/, "$1 个文件"],
     [/^Show (\d+) more$/, "再显示 $1 个"], [/^(\d+)m$/, "$1 分钟"], [/^(\d+)h$/, "$1 小时"],
+    [/^Turn (\d+): (.*)$/, "第 $1 轮，$2"], [/^Turns (\d+)–(\d+): (.*)$/, "第 $1 至 $2 轮，$3"],
+    [/^(\d+) of (\d+)$/, "第 $1 轮，共 $2 轮"],
+    [/^(.{1,80} · )?(\d+) turns · (\d+)–(\d+) of (\d+)$/, "$1$2 轮 · 第 $3 至 $4 轮，共 $5 轮"],
   ];
   const translate = (source) => {
     const key = source.trim();
@@ -542,11 +545,11 @@
     + ".palette-option,#title,.terminal-screen,.d-body,.diagnostic,.model-status,#next-question-text,.raw,"
     + "#sessions .proj-head .name,#session-search .project .name,#session-search .line,#pinned-list .row .meta,"
     + "#session-search .row:not(.project) .meta,.act-title,.act-sub,.model-checklist-name,#service .name,"
-    + ".git-branch b,.chip.branch span,.wb-breadcrumb .crumb,[translate=no]";
+    + ".git-branch b,.chip.branch span,.wb-breadcrumb .crumb,[translate=no],.timeline-title,.timeline-excerpt";
   const literalTitles = "#sessions .row,#sessions .proj-head,.pop.models [role=option],.preview-breadcrumb";
   const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,#log .welcome,"
     + "#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
-    + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest";
+    + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest,.timeline,.timeline-preview";
   const attributes = ["placeholder", "aria-label", "title"];
   const attributeSelector = attributes.map((key) => "[" + key + "]").join(",");
   function localized(node, key, value) {
