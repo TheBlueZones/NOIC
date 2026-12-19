@@ -9,6 +9,49 @@ use crate::chat::text;
 use eframe::egui::{self, Button, Key, Modifiers, Ui};
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy)]
+pub(super) struct FileFormat {
+    eol: &'static str,
+    bom: bool,
+}
+
+impl FileFormat {
+    pub(super) fn read(doc: &Value) -> Self {
+        let eol = match doc["eol"].as_str() {
+            Some("\r\n") => "\r\n",
+            Some("\r") => "\r",
+            _ => "\n",
+        };
+        Self {
+            eol,
+            bom: doc["bom"] == true,
+        }
+    }
+}
+
+pub(super) fn save_error(message: String) -> String {
+    match message.as_str() {
+        e if e.starts_with("The file changed on disk.") => {
+            "磁盘上的文件已变化，草稿已保留。点「查看修改」核对两个版本。"
+        }
+        "This file already exists. Choose a different name." => "同名文件已存在，未覆盖。请换一个文件名。",
+        "The original file is no longer available." => "原文件已移走或删除，可将草稿另存为新文件。",
+        "The file is read-only." => "原文件只读，可将草稿另存为新文件。",
+        "Text editing is limited to 2 MB." => "文件超过 2 MB，请精简后再保存。",
+        _ => return message,
+    }
+    .into()
+}
+
+fn destination(path: &str, name: &str) -> Option<String> {
+    let name = name.trim();
+    if !super::files::filename(name) {
+        return None;
+    }
+    let copy = std::path::Path::new(path).parent()?.join(name);
+    (copy != std::path::Path::new(path)).then(|| copy.to_string_lossy().into())
+}
+
 pub(super) struct Editor {
     pub path: String,
     pub body: String,
@@ -18,6 +61,8 @@ pub(super) struct Editor {
     find: Find,
     colors: crate::snippet::Coloring,
     review: Option<Review>,
+    format: FileFormat,
+    copy: Option<String>,
 }
 
 fn field() -> egui::Id {
@@ -31,6 +76,8 @@ impl Editor {
             body: String::new(),
             base: String::new(),
             revision: None,
+            format: FileFormat { eol: "\n", bom: false },
+            copy: None,
             fresh: true,
             find: Find::default(),
             colors: Default::default(),
@@ -43,6 +90,8 @@ impl Editor {
         Ok(Self {
             path: text(&data["path"]).to_owned(),
             base: body.clone(),
+            format: FileFormat::read(data),
+            copy: None,
             fresh: true,
             find: Find::default(),
             colors: Default::default(),
@@ -50,6 +99,13 @@ impl Editor {
             body,
             revision: Some(data["revision"].as_str().ok_or("未收到文件版本")?.to_owned()),
         })
+    }
+
+    pub fn name(&self) -> &str {
+        std::path::Path::new(&self.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&self.path)
     }
 
     pub fn dirty(&self) -> bool {
@@ -83,13 +139,38 @@ impl Editor {
         }
     }
 
+    pub fn save_as(&self, name: &str) -> Option<Write> {
+        let path = destination(&self.path, name)?;
+        let mut op = self.save();
+        op.body["path"] = json!(path);
+        op.body["create"] = json!(true);
+        op.body["revision"] = Value::Null;
+        op.body["eol"] = json!(self.format.eol);
+        op.body["bom"] = json!(self.format.bom);
+        op.label = "另存为";
+        Some(op)
+    }
+
     pub fn saved(&mut self, request: &Write, reply: &Value) -> Result<(), String> {
         let uncertain = "保存结果不明，请重新检查文件";
         let path = request.body["path"].as_str().ok_or(uncertain)?;
         let sent = request.body["text"].as_str().ok_or(uncertain)?;
         let revision = reply["revision"].as_str().filter(|v| !v.is_empty()).ok_or(uncertain)?;
-        if reply["path"] != path || self.path != path {
+        if reply["path"] != path {
             return Err(uncertain.into());
+        }
+        if self.path != path {
+            let name = std::path::Path::new(path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or(uncertain)?;
+            if request.body["create"] != true || destination(&self.path, name).as_deref() != Some(path) {
+                return Err(uncertain.into());
+            }
+            self.path = path.into();
+            self.copy = None;
+            self.fresh = true;
+            self.find = Find::default();
         }
         self.revision = Some(revision.to_owned());
         if self.normalized() == sent {
@@ -132,6 +213,7 @@ impl Editor {
             self.checkpoint(ctx);
             self.body = new;
             self.base = base.text;
+            self.format = base.format;
             self.revision = Some(base.revision);
             self.find.invalidate();
         }
@@ -143,9 +225,50 @@ impl Editor {
             if review.keys(ctx) {
                 self.resume(ctx);
             }
+        } else if self.copy.is_some() {
+            ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F));
         } else {
             self.find.keys(ctx, field(), &self.body);
         }
+    }
+
+    fn begin_copy(&mut self, ctx: &egui::Context) {
+        self.find.dismiss(ctx, field());
+        let id = field().with("copy");
+        if self.copy.is_none() {
+            self.copy = Some(String::new());
+            ctx.data_mut(|d| {
+                d.remove::<egui::text_edit::TextEditState>(id);
+                d.remove::<bool>(id.with("preedit"));
+            });
+        }
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    fn copy_bar(&mut self, ui: &mut Ui, save: bool) -> bool {
+        let Some(name) = &mut self.copy else { return false };
+        let id = field().with("copy");
+        let focused = ui.is_enabled() && ui.memory(|m| m.has_focus(id));
+        let enter = crate::input::enter(ui.ctx(), id, focused) == Some(crate::input::Enter::Plain);
+        let mut cancel = ui.is_enabled() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let mut ready = false;
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(name)
+                    .id(id)
+                    .desired_width((ui.available_width() - 185.).max(108.))
+                    .hint_text("同目录的新文件名"),
+            );
+            let valid = destination(&self.path, name).is_some();
+            ready = ui.add_enabled(valid, Button::new("保存副本")).clicked() || valid && (enter || save);
+            cancel |= ui.button("取消").clicked();
+        });
+        ui.weak("只新建文件，保存成功后转到副本。");
+        if cancel {
+            self.copy = None;
+            ui.memory_mut(|m| m.request_focus(field()));
+        }
+        !cancel && ready
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<ActionUi> {
@@ -160,6 +283,9 @@ impl Editor {
         // A new load owns a new undo stack, even after discarding and reopening the same path.
         // Reuse one slot so inactive files do not each leave a full edit history in egui.
         if std::mem::take(&mut self.fresh) {
+            if self.copy.is_none() && !self.find.is_open() {
+                ui.memory_mut(|m| m.request_focus(field()));
+            }
             ui.ctx().data_mut(|d| {
                 for id in [field(), field().with("find")] {
                     d.remove::<egui::text_edit::TextEditState>(id);
@@ -168,47 +294,67 @@ impl Editor {
         }
         let mut next = None;
         let dirty = self.dirty();
+        if ui.is_enabled() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)) {
+            self.begin_copy(ui.ctx());
+        }
         let mut save = ui.is_enabled() && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("返回目录").clicked() {
-                next = parent(&self.path);
-            }
-            if ripple::tool(
-                ui,
-                "search",
-                if cfg!(target_os = "macos") {
-                    "查找当前文件  ⌘F"
+        if self.copy.is_some() {
+            save = self.copy_bar(ui, save);
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("返回目录").clicked() {
+                    next = parent(&self.path);
+                }
+                if ripple::tool(
+                    ui,
+                    "search",
+                    if cfg!(target_os = "macos") {
+                        "查找当前文件  ⌘F"
+                    } else {
+                        "查找当前文件  Ctrl+F"
+                    },
+                ) {
+                    self.find.begin(ui.ctx(), field(), &self.body);
+                }
+                if ui.button("复制全文").clicked() {
+                    ui.ctx().copy_text(self.body.clone());
+                }
+                if dirty && ui.button("查看修改").clicked() {
+                    next = Some(ActionUi::Compare);
+                }
+                if dirty && ui.button("放弃修改…").clicked() {
+                    next = Some(ActionUi::DropDraft);
+                }
+                let label = if cfg!(target_os = "macos") {
+                    "保存  ⌘S"
                 } else {
-                    "查找当前文件  Ctrl+F"
-                },
-            ) {
-                self.find.begin(ui.ctx(), field(), &self.body);
-            }
-            if ui.button("复制全文").clicked() {
-                ui.ctx().copy_text(self.body.clone());
-            }
-            if dirty && ui.button("查看修改").clicked() {
-                next = Some(ActionUi::Compare);
-            }
-            if dirty && ui.button("放弃修改…").clicked() {
-                next = Some(ActionUi::DropDraft);
-            }
-            let label = if cfg!(target_os = "macos") {
-                "保存  ⌘S"
-            } else {
-                "保存  Ctrl+S"
-            };
-            save |= ui.add_enabled(dirty, Button::new(label)).clicked();
-            ui.weak(if dirty { "未保存" } else { "已与保存版本一致" });
-        });
-        let name = std::path::Path::new(&self.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&self.path);
-        ui.add(egui::Label::new(egui::RichText::new(name).monospace()).truncate())
-            .on_hover_text(&self.path);
+                    "保存  Ctrl+S"
+                };
+                save |= ui.add_enabled(dirty, Button::new(label)).clicked();
+                ui.weak(if dirty { "未保存" } else { "已与保存版本一致" });
+            });
+        }
+        if self.copy.is_none()
+            && ui
+                .horizontal(|ui| {
+                    let tip = if cfg!(target_os = "macos") {
+                        "⇧⌘S"
+                    } else {
+                        "Ctrl+Shift+S"
+                    };
+                    let show = ui.button("另存为…").on_hover_text(tip).clicked();
+                    ui.add(egui::Label::new(egui::RichText::new(self.name()).monospace()).truncate())
+                        .on_hover_text(&self.path);
+                    show
+                })
+                .inner
+        {
+            self.begin_copy(ui.ctx());
+            save = false;
+        }
+
         self.find.bar(ui, field(), &self.body);
-        let language = std::path::Path::new(name)
+        let language = std::path::Path::new(&self.path)
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
@@ -232,9 +378,14 @@ impl Editor {
                 }
             });
         // Apply all typing/IME events before capturing this frame's save request.
-        if save && self.dirty() {
+        if save {
             self.checkpoint(ui.ctx());
-            return Some(ActionUi::Write(self.save()));
+            if let Some(name) = &self.copy {
+                return self.save_as(name).map(ActionUi::Write);
+            }
+            if self.dirty() {
+                return Some(ActionUi::Write(self.save()));
+            }
         }
         next
     }
@@ -420,6 +571,69 @@ mod tests {
         new.received(Ok(data));
         new.apply_review(&ctx);
         assert_eq!(new.save().body["create"], true);
+    }
+
+    #[test]
+    fn save_as_waits_for_a_new_name_and_never_saves_the_original_while_an_ime_candidate_is_committing() {
+        let ctx = egui::Context::default();
+        let doc = json!({"path":"/repo/log.txt","revision":"v1","text":"a\n","eol":"\r\n","bom":true});
+        let mut editor = Editor::load(&doc).unwrap();
+        frame(&ctx, &mut editor, vec![]);
+        editor.body = "b\n".into();
+        let input = |editor: &mut Editor, events| {
+            let mut request = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    editor.keys(ctx);
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if let Some(ActionUi::Write(op)) = editor.show(ui) {
+                            request = Some(op);
+                        }
+                    });
+                },
+            );
+            request
+        };
+        let mut open = shortcut(Key::S);
+        if let egui::Event::Key { modifiers, .. } = &mut open {
+            *modifiers |= Modifiers::SHIFT;
+        }
+        assert!(input(&mut editor, vec![open]).is_none());
+        assert!(input(&mut editor, vec![shortcut(Key::S)]).is_none());
+        let mut enter = shortcut(Key::Enter);
+        if let egui::Event::Key { modifiers, .. } = &mut enter {
+            *modifiers = Modifiers::NONE;
+        }
+        let ime = |e| egui::Event::Ime(e);
+        input(&mut editor, vec![ime(egui::ImeEvent::Enabled)]);
+        input(&mut editor, vec![ime(egui::ImeEvent::Preedit("jilu".into()))]);
+        let commit = ime(egui::ImeEvent::Commit("记录.txt".into()));
+        assert!(input(&mut editor, vec![commit, enter.clone()]).is_none());
+        assert_eq!(editor.copy.as_deref(), Some("记录.txt"));
+        assert!(ctx.memory(|m| m.has_focus(field().with("copy"))));
+        let mut release = enter.clone();
+        if let egui::Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        input(&mut editor, vec![release, ime(egui::ImeEvent::Disabled)]);
+        let op = input(&mut editor, vec![enter]).expect("save the copy");
+        assert_eq!(op.body["path"], "/repo/记录.txt");
+        assert_eq!(op.body["text"], "b\n");
+        assert_eq!(op.body["eol"], "\r\n");
+        assert_eq!(op.body["bom"], true);
+        assert!(op.body["create"] == true && op.body["revision"].is_null());
+        assert_eq!(editor.path, "/repo/log.txt");
+        assert!(editor.dirty());
+        editor
+            .saved(&op, &json!({"path":"/repo/记录.txt","revision":"v2"}))
+            .unwrap();
+        assert_eq!(editor.path, "/repo/记录.txt");
+        assert!(!editor.dirty());
+        assert_eq!(editor.save().body["revision"], "v2");
     }
 
     #[test]

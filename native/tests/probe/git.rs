@@ -145,6 +145,14 @@ fn native_save_commit_and_publish() {
     record.apply_review(&ctx);
     record.saved(&record.save(), &apply(record.save())).unwrap();
     assert!(!record.dirty());
-    assert_eq!(fs::read_to_string(log).unwrap(), newer.replace("三", "THREE"));
+    let final_text = newer.replace("三", "THREE");
+    assert_eq!(fs::read_to_string(&log).unwrap(), final_text);
+    record.body.push_str("四\n");
+    let copy = record.save_as("副本.txt").unwrap();
+    let result = apply(copy.clone());
+    assert!(copy.clone().apply(&api, id).is_err());
+    record.saved(&copy, &result).unwrap();
+    assert_eq!(fs::read_to_string(log).unwrap(), final_text);
+    assert_eq!(fs::read_to_string(&record.path).unwrap(), final_text + "四\r\n");
     api.post("shutdown", &json!({})).unwrap();
 }

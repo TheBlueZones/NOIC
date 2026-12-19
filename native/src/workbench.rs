@@ -406,17 +406,22 @@ impl Workbench {
             self.visit(Page::Git, bridge);
         }
         match reply {
-            Err(e) if route == "document" && e.starts_with("The file changed on disk.") => {
-                self.error = "磁盘上的文件已变化，草稿已保留。点「查看修改」核对两个版本。".into();
-            }
+            Err(e) if route == "document" => self.error = editor::save_error(e),
             Err(e) => self.error = e,
             Ok(data) => {
                 if route == "document"
                     && let Some(editor) = &mut self.editor
-                    && let Err(e) = editor.saved(&request, &data)
                 {
-                    self.error = e;
-                    return;
+                    let previous = editor.path.clone();
+                    if let Err(e) = editor.saved(&request, &data) {
+                        self.error = e;
+                        return;
+                    }
+                    if editor.path != previous {
+                        self.result = Some((Page::Document(editor.path.clone()), Ok(Value::Null)));
+                        self.notice = "副本已保存，正在编辑新文件".into();
+                        return;
+                    }
                 }
                 let info = data["path"]
                     .as_str()
@@ -517,11 +522,7 @@ impl Workbench {
                 nav = Some(ActionUi::Visit(page.clone()));
             }
             if let Some(editor) = self.editor.as_ref().filter(|e| e.reviewing()) {
-                let name = Path::new(&editor.path)
-                    .file_name()
-                    .and_then(|v| v.to_str())
-                    .unwrap_or(&editor.path);
-                ui.add(egui::Label::new(egui::RichText::new(name).weak()).truncate())
+                ui.add(egui::Label::new(egui::RichText::new(editor.name()).weak()).truncate())
                     .on_hover_text(&editor.path);
             }
         });
@@ -808,6 +809,43 @@ mod tests {
         let editor = panel.editor.as_ref().unwrap();
         assert!(editor.dirty() && editor.body == "ab");
         assert_eq!(editor.save().body["revision"], "v1");
+    }
+
+    #[test]
+    fn only_a_confirmed_save_as_moves_the_current_page_or_changes_its_guard() {
+        let mut panel = Workbench::default();
+        let (mut bridge, rx, _) = Bridge::fake();
+        panel.loaded(
+            Page::Document("/doc".into()),
+            Ok(json!({"path":"/doc","revision":"v1","text":"a"})),
+        );
+        let editor = panel.editor.as_mut().unwrap();
+        editor.body.push('b');
+        for invalid in [
+            "", ".", "..", "doc", " .GiT ", "../copy", "/copy", "a/b", "a\\b", "a\0b",
+        ] {
+            assert!(editor.save_as(invalid).is_none());
+        }
+        let copy = editor.save_as("副本.txt").unwrap();
+        panel.act(ActionUi::Write(copy.clone()), &mut bridge, false);
+        let (0, Action::Write(first, _)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        panel.written(first, Err("already exists".into()), &mut bridge);
+        let editor = panel.editor.as_ref().unwrap();
+        assert_eq!(editor.path, "/doc");
+        assert!(editor.dirty() && editor.body == "ab");
+        assert_eq!(editor.save().body["revision"], "v1");
+        panel.act(ActionUi::Write(copy), &mut bridge, false);
+        let (0, Action::Write(second, _)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        panel.written(second, Ok(json!({"path":"/副本.txt","revision":"v2"})), &mut bridge);
+        assert!(matches!(&panel.result, Some((Page::Document(p), _)) if p == "/副本.txt"));
+        let editor = panel.editor.as_ref().unwrap();
+        assert_eq!(editor.path, "/副本.txt");
+        assert!(!editor.dirty());
+        assert_eq!(editor.save().body["revision"], "v2");
     }
 
     #[test]

@@ -50,6 +50,14 @@ pub(super) struct Files {
     reset_scroll: bool,
 }
 
+pub(super) fn filename(name: &str) -> bool {
+    !name.is_empty()
+        && !matches!(name, "." | "..")
+        && !name.eq_ignore_ascii_case(".git")
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
 fn size(bytes: u64) -> String {
     match bytes {
         0..=1023 => format!("{bytes} B"),
@@ -192,15 +200,17 @@ impl Files {
                 self.matching = None;
                 self.reset_scroll = true;
             }
-            let name = ui.add(
+            let id = ui.make_persistent_id(("folder-new-file", folder));
+            let create = crate::input::enter(ui.ctx(), id, ui.memory(|m| m.has_focus(id)))
+                == Some(crate::input::Enter::Plain);
+            ui.add(
                 TextEdit::singleline(&mut self.name)
-                    .id_salt(("folder-new-file", folder))
+                    .id(id)
                     .hint_text("新文件名")
                     .desired_width(if narrow { 102. } else { 145. }),
             );
-            let create = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let name = self.name.trim();
-            let valid = !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\']);
+            let valid = filename(name);
             if ui.add_enabled(valid, Button::new("新建文本")).clicked() || valid && create {
                 next = Some(ActionUi::Create(Path::new(folder).join(name).to_string_lossy().into()));
             }

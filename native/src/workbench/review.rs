@@ -2,6 +2,7 @@
 //! final preview returns a new draft; writing still goes through the normal revision check.
 use super::{
     Reply,
+    editor::FileFormat,
     merge::{Proposal, Side, comparison},
     reader::Reader,
 };
@@ -27,6 +28,7 @@ pub(super) enum Decision {
 pub(super) struct Version {
     pub text: String,
     pub revision: String,
+    pub format: FileFormat,
 }
 
 impl Version {
@@ -42,6 +44,7 @@ impl Version {
         Ok(Self {
             text: data["text"].as_str().ok_or("缺少完整文件内容")?.into(),
             revision: revision.into(),
+            format: FileFormat::read(&data),
         })
     }
 }
@@ -129,6 +132,7 @@ impl Review {
         let base = Version {
             text: version.text.clone(),
             revision: version.revision.clone(),
+            format: version.format,
         };
         Some((base, plan.result()?))
     }

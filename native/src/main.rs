@@ -11,6 +11,7 @@ mod documents;
 mod drawings;
 mod flow;
 mod highlight;
+mod input;
 mod kroki;
 mod paste;
 mod ripple;
