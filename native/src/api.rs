@@ -12,6 +12,18 @@ pub mod export;
 
 pub type Reply = Result<Value, String>;
 
+fn service_error(data: &Value) -> String {
+    match data["code"].as_str() {
+        Some("connection_changed") => "默认连接已更改，消息未发送。请检查当前连接。".into(),
+        Some("git_push_pending") => {
+            let revision = data["revision"].as_str().unwrap_or("HEAD");
+            format!("提交 {revision} 已保存在本地。推送结果未确认，请先刷新 Git，再视情况重试推送。")
+        }
+        Some("git_pr_pending") => "分支已推送。请先在远端确认是否已有 PR，再决定是否重试。".into(),
+        _ => data["error"].as_str().unwrap_or("本地请求未成功").into(),
+    }
+}
+
 pub fn core_command() -> Command {
     let mut cmd = Command::new(resources().join("core/noic"));
     if let Some(home) = std::env::var_os("HOME") {
@@ -114,10 +126,7 @@ impl Api {
         let status = resp.status();
         let data = resp.json::<Value>().map_err(|_| "本地服务返回格式错误")?;
         if !status.is_success() {
-            if data["code"] == "connection_changed" {
-                return Err("默认连接已更改，消息未发送。请检查当前连接。".into());
-            }
-            return Err(data["error"].as_str().unwrap_or("本地请求未成功").to_owned());
+            return Err(service_error(&data));
         }
         Ok(data)
     }
@@ -305,6 +314,15 @@ impl Events {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_partial_git_action_identifies_the_completed_part_before_suggesting_a_retry() {
+        let saved = service_error(&json!({"code":"git_push_pending", "revision":"aef1234"}));
+        assert!(saved.contains("aef1234") && saved.contains("已保存在本地") && saved.contains("重试推送"));
+        let published = service_error(&json!({"code":"git_pr_pending"}));
+        assert!(published.contains("已推送") && published.contains("PR"));
+        assert_eq!(service_error(&json!({"error":"Branch is busy."})), "Branch is busy.");
+    }
+
     #[test]
     fn local_origin_only() {
         for address in [

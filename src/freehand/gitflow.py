@@ -2,13 +2,14 @@
 pull request), the branch, and a worktree of its own for a new conversation. Nothing here runs for the model."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 from freehand.runtime import auth
@@ -92,12 +93,13 @@ def summary(cwd: Path, pr: bool = True) -> dict[str, Any]:
             ahead, behind = int(counts[0]), int(counts[1])
     else:
         ahead = int(_try(root, "rev-list", "--count", "HEAD") or 0) if branch else 0
-    remote = upstream.split("/", 1)[0] if upstream else ("origin" if "origin" in remotes else
-                                                           (remotes[0] if remotes else ""))
+    target = push_target(root, branch, remotes, upstream)
+    remote = next((r for r in sorted(remotes, key=len, reverse=True) if upstream.startswith(r + "/")), target.remote)
     base = default_branch(root, remote)
     main = main_worktree(root)
     out = {"repo": True, "root": str(root), "branch": branch, "changes": len(files), "upstream": upstream,
-           "changed": [file["path"] for file in files[:20]],
+           "changed": [file["path"] for file in files[:20]], "push_to": target.name,
+           "can_pr": target.can_pr(branch, upstream),
            "ahead": ahead, "behind": behind, "remote": remote, "default": base,
            "web": web_url(_try(root, "remote", "get-url", remote)) if remote else None,
            "worktree": main != root, "main": str(main), "gh": bool(shutil.which("gh")),
@@ -120,10 +122,11 @@ def quick_action(s: dict[str, Any]) -> dict[str, Any]:
         return hint("Commit", "Switch to a branch first (the repository is on a detached HEAD).")
     open_pr = bool(s.get("pr") and str(s["pr"].get("state", "")).upper() == "OPEN")
     on_default = s["branch"] == s.get("default")
+    skip_pr = open_pr or on_default or not s.get("can_pr", True)
     if s["changes"]:
-        if not s["remote"] or s["behind"]:
+        if not s.get("push_to", s["remote"]) or s["behind"]:
             return {"label": "Commit", "action": "commit"}
-        if open_pr or on_default:
+        if skip_pr:
             return {"label": "Commit & push", "action": "commit-push"}
         return {"label": "Commit, push & PR", "action": "commit-push-pr"}
     if not s["remote"]:
@@ -132,13 +135,13 @@ def quick_action(s: dict[str, Any]) -> dict[str, Any]:
         return hint("Sync", "The branch and its upstream have diverged: pull or rebase in the terminal.")
     if s["behind"]:
         return {"label": "Pull", "action": "pull"}
-    if s["ahead"]:
-        if open_pr or on_default:
+    if s["ahead"] and s.get("push_to", s["remote"]):
+        if skip_pr:
             return {"label": "Push", "action": "push"}
         return {"label": "Push & create PR", "action": "push-pr"}
     if open_pr:
         return {"label": "View PR", "action": "view-pr"}
-    if not on_default and s.get("upstream"):
+    if not skip_pr and s.get("upstream"):
         return {"label": "Create PR", "action": "pr"}
     return hint("Up to date", "Nothing to commit or push.")
 
@@ -149,38 +152,124 @@ def commit_all(root: Path, message: str) -> str:
     return git(root, "commit", "-m", message[:10000], timeout=120)
 
 
-def push(root: Path) -> str:
-    branch = _try(root, "branch", "--show-current")
+class Target(NamedTuple):
+    remote: str
+    branch: str
+
+    @property
+    def name(self) -> str:
+        return f"{self.remote}/{self.branch}" if self.remote else ""
+
+    def can_pr(self, branch: str, upstream: str) -> bool:
+        return bool(self.name and self.branch == branch and (not upstream or upstream == self.name))
+
+
+def push_target(root: Path, branch: str, remotes: list[str], upstream: str) -> Target:
+    """Describe only a named branch on a configured remote, never a raw URL from local configuration."""
+    unknown = Target("", "")
+    if not remotes or not branch:
+        return unknown
+    if not upstream:
+        # First publication also sets the upstream. With two remotes, leave this to the person's picker.
+        return Target(remotes[0], branch) if len(remotes) == 1 else unknown
+    # Git can be set up to pull from one project and push to a fork. Names may include slashes.
+    fmt = "%(upstream:remotename)%00%(upstream:remoteref)%00%(push:remotename)%00%(push:remoteref)%00%(push)"
+    fields = _try(root, "for-each-ref", "--format=" + fmt, "refs/heads/" + branch).split("\0")
+    if len(fields) != 5:
+        return unknown
+    source, tracked, remote, ref, pushed = fields
+    remote = remote or source
+    if remote not in remotes or remote.startswith("-"):
+        return unknown
+    if ref:
+        return Target(remote, ref.removeprefix("refs/heads/")) if ref.startswith("refs/heads/") else unknown
+    prefix = f"refs/remotes/{remote}/"
+    if pushed.startswith(prefix):
+        return Target(remote, pushed[len(prefix):])
+    if remote != source or tracked == "refs/heads/" + branch:
+        return Target(remote, branch)
+    return unknown
+
+
+class Publication(NamedTuple):
+    local: str
+    target: Target
+    first: bool
+    endpoint: bytes
+
+
+def prepare_push(root: Path, selected: str = "") -> Publication:
+    branch = git(root, "branch", "--show-current").strip()
     require(branch, "Switch to a branch before pushing.")
     require(not branch.startswith("-"), "Invalid branch name.")
-    if _try(root, "rev-parse", "--abbrev-ref", "@{upstream}"):
-        return git(root, "push", timeout=120)
-    remotes = _try(root, "remote").splitlines()
-    require(remotes, "Add a remote in the Git panel before pushing.")
-    remote = "origin" if "origin" in remotes else remotes[0]
-    require(not remote.startswith("-"), "Invalid remote name.")
-    return git(root, "push", "--set-upstream", "--", remote, branch, timeout=120)
+    remotes = git(root, "remote").splitlines()
+    upstream = _try(root, "rev-parse", "--abbrev-ref", "@{upstream}")
+    if selected:
+        require(not upstream, "This branch already has an upstream. Refresh the Git panel.", 409)
+        require(selected in remotes and not selected.startswith("-"), "Choose a configured remote.")
+        target = Target(selected, branch)
+    else:
+        target = push_target(root, branch, remotes, upstream)
+    require(target.remote and not target.remote.startswith("-"),
+            "Choose a remote in the Git panel or explicitly push this branch from a terminal.")
+    git(root, "check-ref-format", "refs/heads/" + target.branch)
+    urls = git(root, "remote", "get-url", "--push", "--all", target.remote).splitlines()
+    require(len(urls) == 1, "This remote has multiple push destinations. Choose one in the terminal.", 409)
+    return Publication(branch, target, not upstream, hashlib.sha256(urls[0].encode()).digest())
 
 
-def create_pr(root: Path, title: str = "", body: str = "") -> dict[str, Any]:
+def push(root: Path, selected: str = "", *, expected: Publication | None = None) -> str:
+    plan = prepare_push(root, selected)
+    require(not expected or plan == expected, "Git push destination changed. Review the branch and remote.", 409)
+    # A plain push may follow tags or publish every matching branch. The dialog confirms just one ref.
+    args = ["--set-upstream"] if plan.first else []
+    refspec = f"refs/heads/{plan.local}:refs/heads/{plan.target.branch}"
+    return git(root, "push", "--no-follow-tags", "--recurse-submodules=no", *args,
+               "--", plan.target.remote, refspec, timeout=120)
+
+
+def commit_and_push(root: Path, message: str) -> tuple[str, str]:
+    plan = prepare_push(root)
+    commit = commit_all(root, message)
+    try:
+        return commit, push(root, expected=plan)
+    except WorkbenchError:
+        revision = _try(root, "rev-parse", "--short", "refs/heads/" + plan.local) or "HEAD"
+        # A timeout may also mean the remote received the commit but the acknowledgement was lost.
+        raise WorkbenchError(f"Commit {revision} was saved locally. Push was not confirmed. "
+                             "Refresh Git before retrying Push.", 409, code="git_push_pending",
+                             revision=revision) from None
+
+
+def create_pr(root: Path, title: str = "", body: str = "", *, message: str = "") -> dict[str, Any]:
     """A pull request of the current branch into the default one: with the GitHub CLI when there is one, else the
     compare page in the browser, where the person writes it."""
     s = summary(root, pr=False)
     require(s["branch"] and s["branch"] != s["default"],
             f"Create a branch for this work first: pull requests go into {s['default'] or 'the default branch'}.")
-    if not s["upstream"] or s["ahead"]:
+    require(s["can_pr"], "Choose a matching remote branch before opening a pull request from this panel.")
+    require(s["gh"] or s["web"], "Install the GitHub CLI or configure a GitHub remote to open a pull request.")
+    commit = ""
+    if message.strip():
+        commit, _ = commit_and_push(root, message)
+    elif not s["upstream"] or s["ahead"]:
         push(root)
     forget_pull_request(root, s["branch"])
     if s["gh"]:
         args = ["gh", "pr", "create", "--head", s["branch"]]
         args += ["--base", s["default"]] if s["default"] else []
         args += ["--title", title[:300], "--body", body[:20000]] if title.strip() else ["--fill"]
-        out = run(root, args, timeout=120)
+        try:
+            out = run(root, args, timeout=120)
+        except WorkbenchError as exc:
+            if not (commit or not s["upstream"] or s["ahead"]):
+                raise
+            raise WorkbenchError("The branch was pushed. Check the remote for an existing pull request "
+                                 "before trying again.", 409, code="git_pr_pending") from exc
         url = next((w for w in reversed(out.split()) if w.startswith("https://")), "")
-        return {"url": url, "output": out, "created": True}
-    require(s["web"], "Install the GitHub CLI (gh), or add a GitHub remote, to open a pull request from here.")
+        return {"url": url, "output": out, "created": True, "commit": commit}
     base, head = quote(s["default"] or "main", safe=""), quote(s["branch"], safe="")
-    return {"url": f"{s['web']}/compare/{base}...{head}?expand=1", "created": False}
+    return {"url": f"{s['web']}/compare/{base}...{head}?expand=1", "created": False, "commit": commit}
 
 
 def branch_name(raw: Any) -> str:

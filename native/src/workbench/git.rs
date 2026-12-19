@@ -29,8 +29,7 @@ pub(super) struct GitPanel {
 }
 
 fn can_auto_push(data: &Value) -> bool {
-    let count = rows(&data["remotes"]).len();
-    count > 0 && !text(&data["branch"]).is_empty() && (count == 1 || !text(&data["upstream"]).is_empty())
+    !text(&data["push_to"]).is_empty()
 }
 
 fn conflict(file: &Value) -> bool {
@@ -54,6 +53,11 @@ fn eligible(file: &Value, op: &str) -> bool {
 pub(super) fn git(data: &Value, action: &str, label: &'static str, mut body: Value, detail: String) -> Write {
     body["guard"] = data["guard"].clone();
     body["action"] = json!(action);
+    let detail = if matches!(action, "commit-push" | "create-pr") {
+        format!("推送目标：{}\n{detail}", text(&data["push_to"]))
+    } else {
+        detail
+    };
     let detail = if detail.is_empty() {
         detail
     } else {
@@ -126,7 +130,7 @@ impl GitPanel {
             .collect::<Vec<_>>();
         let (label, note) = match op {
             "commit-all" => ("提交全部", "包括未暂存和未跟踪的文件。"),
-            "commit-push" => ("提交全部并推送", "包括未跟踪文件；随后推送到配置的远端。"),
+            "commit-push" => ("提交全部并推送", "包括未跟踪文件，仅推送当前分支。"),
             _ => ("提交暂存区", "只提交当前暂存区，不自动添加勾选的其他文件。"),
         };
         let message = self.message.trim();
@@ -408,15 +412,20 @@ impl GitPanel {
                 let enabled = match op {
                     "fetch" => !remotes.is_empty(),
                     "pull" => !upstream.is_empty(),
-                    _ => !branch.is_empty() && !remotes.is_empty(),
+                    _ if upstream.is_empty() => !branch.is_empty() && !remotes.is_empty(),
+                    _ => can_auto_push(data),
                 };
                 if ui.add_enabled(enabled, Button::new(label)).clicked() {
                     let mut args = json!({});
                     let note = if op == "push" && upstream.is_empty() {
                         args["upstream"] = json!(self.remote);
                         format!("首次推送并设置上游：{}/{branch}", self.remote)
+                    } else if op == "push" {
+                        format!("只推送当前分支至 {}，不强推。", text(&data["push_to"]))
+                    } else if op == "pull" {
+                        format!("从 {upstream} 拉取，仅执行快进。")
                     } else {
-                        format!("使用当前 Git 远端配置。上游：{upstream}\n拉取仅快进，推送不加 --force。")
+                        "使用当前仓库的远端配置抓取更新。".into()
                     };
                     next = Some(ActionUi::Write(git(data, op, label, args, note)));
                 }
@@ -435,7 +444,7 @@ impl GitPanel {
                     let allowed = match op {
                         "stash" => !rows(&data["files"]).is_empty(),
                         "stash-pop" => !rows(&data["stashes"]).is_empty(),
-                        _ => can_auto_push(data),
+                        _ => can_auto_push(data) && data["can_pr"] != false,
                     };
                     if ui.add_enabled(allowed, Button::new(label)).clicked() {
                         next = Some(ActionUi::Write(git(data, op, label, json!({}), detail.into())));

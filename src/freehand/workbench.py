@@ -24,10 +24,11 @@ from freehand.terminals import Terminal
 
 
 class WorkbenchError(ValueError):
-    def __init__(self, message: str, status: int = 400, *, code: str = "workbench") -> None:
+    def __init__(self, message: str, status: int = 400, *, code: str = "workbench", **extra: Any) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
+        self.payload = {"error": message, "code": code, **extra}
 
 
 def require(condition: Any, message: str, status: int = 400) -> None:
@@ -376,9 +377,13 @@ def git_status(cwd: Path, *, guard: bool = False) -> dict:
         ahead, behind = map(int, git(root, "rev-list", "--left-right", "--count", "HEAD...@{upstream}").split())
     except WorkbenchError:
         pass
+    from freehand.gitflow import push_target
+    remotes = git(root, "remote").splitlines()
+    target = push_target(root, branch, remotes, upstream)
     result = {"root": str(root), "branch": branch, "branches": branches, "files": rows, "log": log,
+              "push_to": target.name, "can_pr": target.can_pr(branch, upstream),
               "upstream": upstream, "ahead": ahead, "behind": behind, "worktrees": worktrees,
-              "remotes": git(root, "remote").splitlines(), "stashes": git(root, "stash", "list").splitlines()}
+              "remotes": remotes, "stashes": git(root, "stash", "list").splitlines()}
     if guard:
         # Status letters alone stay the same if the user stages another version in their IDE.
         index = git(root, "diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "-z", "--")
@@ -952,15 +957,17 @@ class Workbench:
                 from freehand import gitflow
                 out = ""
                 require(operation == "commit-all" or data.get("confirm") is True, "Confirm the push.")
-                if operation in ("commit-all", "commit-push"):
-                    out = gitflow.commit_all(root, data.get("message"))
-                if operation in ("commit-push", "push-auto"):
-                    out += gitflow.push(root)
+                message = data.get("message")
+                if operation == "commit-all":
+                    out = gitflow.commit_all(root, message)
+                if operation == "commit-push":
+                    commit, pushed = gitflow.commit_and_push(root, message)
+                    out = commit + pushed
+                if operation == "push-auto":
+                    out = gitflow.push(root)
                 if operation == "create-pr":
-                    if isinstance(data.get("message"), str) and data["message"].strip():
-                        out = gitflow.commit_all(root, data["message"])
-                    return {**gitflow.create_pr(root, str(data.get("title") or ""), str(data.get("body") or "")),
-                            "commit": out}
+                    return gitflow.create_pr(root, str(data.get("title") or ""), str(data.get("body") or ""),
+                                             message=message if isinstance(message, str) else "")
                 if operation == "merge-back":
                     self.idle_folder(gitflow.main_worktree(root), repository=True)
                     return gitflow.merge_back(root)
@@ -991,15 +998,11 @@ class Workbench:
             elif operation in ("fetch", "pull", "push"):
                 require(data.get("confirm") is True, "Confirm the remote operation.")
                 extra = ["--ff-only"] if operation == "pull" else []
-                if operation == "push" and data.get("upstream"):
-                    remote = str(data["upstream"])
-                    require(remote in git(root, "remote").splitlines() and not remote.startswith("-"),
-                            "Choose a configured remote.")
-                    branch = git(root, "branch", "--show-current").strip()
-                    require(branch, "Switch to a branch before setting its upstream.")
-                    require(not branch.startswith("-"), "Invalid branch name.")
-                    extra = ["--set-upstream", "--", remote, branch]
-                out = git(root, operation, *extra, timeout=120)
+                if operation == "push":
+                    from freehand import gitflow
+                    out = gitflow.push(root, str(data.get("upstream") or ""))
+                else:
+                    out = git(root, operation, *extra, timeout=120)
             elif operation in ("switch", "branch", "merge", "worktree-add"):
                 git(root, "check-ref-format", "--branch", ref)
                 require(not ref.startswith("-"), "Invalid branch.")

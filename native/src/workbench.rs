@@ -819,6 +819,16 @@ mod tests {
     }
 
     #[test]
+    fn push_dialog_confirms_only_the_reviewed_destination_in_a_fork() {
+        let view = json!({"branch":"work","upstream":"origin/work","push_to":"fork/work","guard":"snapshot",
+            "remotes":["origin","fork"], "files":[{"path":"change.md","index":"M","worktree":" "}]});
+        let request = GitPanel::default().commit(&view, "commit-push");
+        assert!(request.detail.contains("fork/work"));
+        assert!(!request.detail.contains("origin/work"));
+        assert_eq!(request.body["guard"], "snapshot");
+    }
+
+    #[test]
     fn selection_never_discards_untracked_files_and_commit_is_index_only() {
         let view = json!({"branch":"main","guard":"g","files":[
             {"path":"new","index":"?","worktree":"?"},

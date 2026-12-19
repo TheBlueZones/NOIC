@@ -280,3 +280,62 @@ def test_clean_git_review_has_one_unambiguous_empty_state(client, chrome_page):
     page.wait_for("document.querySelector('.git-content')?.textContent.includes('Working tree clean')")
     assert "No matches" not in page.eval("document.querySelector('.git-content').textContent")
     assert not page.exceptions
+
+
+def test_header_and_review_show_a_fork_push_target_even_when_pulling_from_origin(client, chrome_page, tmp_path):
+    page = chrome_page
+    root = client.hub.cwd
+    git(root, "init", "-b", "main")
+    git(root, "commit", "--allow-empty", "-m", "start")
+    for name in ("origin", "team"):
+        directory = tmp_path / name
+        directory.mkdir()
+        git(directory, "init", "--bare", "-b", "main")
+        git(root, "remote", "add", name, str(directory))
+    git(root, "push", "-u", "origin", "main")
+    git(root, "config", "branch.main.pushRemote", "team")
+    (root / "to-publish").write_text("test\n")
+    start(page, client, create(client))
+    page.eval("freehandPanels.refresh({pr:false})")
+    page.eval("document.querySelector('.workspace-menu').click()")
+    page.wait_for("!!document.querySelector('.git-action')")
+    assert "team/main" in page.eval("document.querySelector('.git-action').title")
+    page.eval("document.querySelector('.git-action').click()")
+    page.wait_for("dialog.open && !!dialog.querySelector('form')")
+    page.eval("dialog.querySelector('form').requestSubmit()")
+    page.wait_for("dialog.open && dialog.textContent.includes('Commit and push?')")
+    assert "team/main" in page.eval("dialog.textContent")
+    button(page, "Cancel", "#dialog")
+    page.eval("freehandWorkbench.open('git')")
+    page.wait_for("!!document.querySelector('.git-options')")
+    page.eval("document.querySelector('.git-options').click()")
+    button(page, "Push", ".pop")
+    page.wait_for("dialog.open")
+    assert "team/main" in page.eval("dialog.textContent")
+    button(page, "Cancel", "#dialog")
+    assert not git(tmp_path / "team", "branch")
+    assert not page.exceptions
+
+
+def test_push_failure_offers_push_after_a_local_commit_instead_of_committing_again(client, chrome_page, tmp_path):
+    import test_gitflow as flow
+
+    page = chrome_page
+    root, target = client.hub.cwd, tmp_path / "remote.git"
+    flow.repo(root, target)
+    (root / "new").write_text("keep me")
+    target.rename(tmp_path / "offline")
+    start(page, client, create(client))
+    page.eval("freehandPanels.refresh({pr:false})")
+    page.eval("document.querySelector('.workspace-menu').click()")
+    page.wait_for("document.querySelector('.git-action')?.textContent.trim()==='Commit & push'")
+    page.eval("document.querySelector('.git-action').click()")
+    page.wait_for("dialog.open && !!dialog.querySelector('form')")
+    page.eval("dialog.querySelector('form').requestSubmit()")
+    page.wait_for("dialog.open && dialog.textContent.includes('Commit and push?')")
+    button(page, "Commit & push", "#dialog")
+    page.wait_for("document.querySelector('#notice')?.textContent.includes('saved locally')")
+    assert git(root, "rev-list", "--count", "HEAD").strip() == "2"
+    page.eval("document.querySelector('.workspace-menu').click()")
+    page.wait_for("document.querySelector('.git-action')?.textContent.trim()==='Push'")
+    assert not page.exceptions

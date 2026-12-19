@@ -713,15 +713,25 @@
         } else await refresh();
       };
       const remote = async (action) => {
-        if (await danger(cap(action), "Use this branch's configured remote? Git credentials and hooks are used. "
-          + "Pull is fast-forward only; push never force-pushes.", cap(action))) {
-          let upstream = "";
-          if (action === "push" && !data.upstream) {
-            upstream = await askText("Set upstream", "Remote name for this branch", data.remotes[0] || "origin");
-            if (!upstream) return;
+        let upstream = "", target = data.push_to ?? data.upstream;
+        if (action === "push" && !data.upstream) {
+          upstream = await askText(tr("Set upstream", "设置上游"), tr("Remote name", "远端名称"),
+            data.remotes.length === 1 ? data.remotes[0] : "");
+          if (!current() || !upstream) return;
+          if (!data.remotes.includes(upstream)) {
+            throw new Error(tr("Choose a configured remote.", "请选择已有远端。"));
           }
-          await op(action, { confirm: true, upstream });
+          target = upstream + "/" + data.branch;
         }
+        if (action === "push" && !target) {
+          throw new Error(tr("Review your Git push settings.", "请检查推送配置。"));
+        }
+        const note = action === "push"
+          ? tr(`Only ${data.branch} is pushed to ${target}. No force push.`,
+            `只推送 ${data.branch} 到 ${target}，不强推。`)
+          : tr("Use Git credentials and hooks. Pull is fast-forward only.",
+            "使用 Git 凭据和钩子，仅快进拉取。");
+        if (await danger(tr(cap(action)), note, tr(cap(action)))) await op(action, { confirm: true, upstream });
       };
       const summary = el("span", "git-branch");
       summary.append(icon("gitbranch"), el("b", "", data.branch || tr("Detached HEAD", "游离 HEAD")));

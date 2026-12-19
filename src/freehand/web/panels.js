@@ -112,13 +112,14 @@
     "Push": "推送", "Push & create PR": "推送并创建 PR", "Pull": "拉取", "View PR": "查看 PR", "Create PR": "创建 PR",
     "Sync": "同步", "Up to date": "已是最新" };
   function describe(action, s = summary || {}) {
-    const to = s.upstream || (s.remote ? `${s.remote}/${s.branch}` : "");
+    const fallback = s.remote ? `${s.remote}/${s.branch}` : "";
+    const to = (action === "pull" ? s.upstream : s.push_to) || s.upstream || fallback;
     return {
       commit: tr(`Commit all ${s.changes} changed files on ${s.branch}`, `提交 ${s.branch} 上全部 ${s.changes} 个改动文件`),
       "commit-push": tr(`Commit all changes and push to ${to}`, `提交全部改动并推送到 ${to}`),
       "commit-push-pr": tr(`Commit, push to ${to} and open a pull request into ${s.default}`,
         `提交、推送到 ${to}，并向 ${s.default} 发起 PR`),
-      push: tr(`Push ${s.ahead} commits to ${to}`, `推送 ${s.ahead} 个提交到 ${to}`),
+      push: tr(`Push ${s.branch} to ${to}`, `将 ${s.branch} 推送到 ${to}`),
       "push-pr": tr(`Push and open a pull request into ${s.default}`, `推送并向 ${s.default} 发起 PR`),
       pr: tr(`Open a pull request into ${s.default}`, `向 ${s.default} 发起 PR`),
       pull: tr(`Pull ${s.behind} commits from ${to}`, `从 ${to} 拉取 ${s.behind} 个提交`),
@@ -153,7 +154,7 @@
     const state = await get("git", { guard: "1" });
     if (!stillHere(owner)) return null;
     if (!state.guard || state.root !== previous.root || state.branch !== previous.branch
-      || state.upstream !== previous.upstream
+      || state.upstream !== previous.upstream || state.push_to !== previous.push_to
       || (!state.upstream && previous.remote && !state.remotes.includes(previous.remote))) {
       await refresh({ pr: false });
       throw new Error(tr("Git status changed. Review the branch and try again.", "Git 状态有变，请核对分支后重试。"));
@@ -175,8 +176,21 @@
     const reviewed = await reviewGit(owner, s);
     if (!reviewed) return;
     const state = { ...s, ...reviewed, changes: reviewed.files.length };
-    const run = data => post("git", { ...data, guard: state.guard });
-    const to = s.upstream || `${s.remote}/${s.branch}`;
+    const run = async (data) => {
+      try {
+        return await post("git", { ...data, guard: state.guard });
+      } catch (error) {
+        if (error.code === "git_push_pending" || error.code === "git_pr_pending") {
+          if (stillHere(owner)) await refresh({ pr: false });
+          const revision = error.revision || "HEAD";
+          error.message = tr(error.message, error.code === "git_pr_pending"
+            ? "分支已经推送。请先在远端确认是否已有 PR，再决定是否重试。"
+            : `提交 ${revision} 已保存在本地。推送结果未确认，请先刷新 Git，再视情况重试推送。`);
+        }
+        throw error;
+      }
+    };
+    const to = (action === "pull" ? s.upstream : state.push_to) || s.upstream || `${s.remote}/${s.branch}`;
     const sure = async (title, detail, act) => stillHere(owner)
       && await confirmDialog(title, detail, act, { scoped: true }) && stillHere(owner);
     let result = null;
@@ -203,8 +217,8 @@
       toast(result.created ? tr("Pull request opened", "PR 已创建") : tr("Opened the pull request page",
         "已打开 PR 页面"));
     } else if (action === "push") {
-      if (!await sure(tr("Push?", "推送？"), tr(`${s.ahead} commits on ${s.branch} go to ${to}.`,
-        `${s.branch} 上的 ${s.ahead} 个提交将推送到 ${to}。`), tr("Push", "推送"))) return;
+      if (!await sure(tr("Push?", "推送？"), tr(`Only ${s.branch} is pushed to ${to}.`,
+        `只将 ${s.branch} 推送到 ${to}。`), tr("Push", "推送"))) return;
       result = await run({ action: "push-auto", confirm: true });
       toast(tr("Pushed", "已推送"));
     } else if (action === "pull") {
@@ -230,11 +244,12 @@
     popMenu(workspaceButton, [
       `${s.branch || "HEAD"}${s.upstream ? ` → ${s.upstream}` : ""}`,
       ...can(s.changes, [tr("Commit all changes…", "提交全部改动…"), () => guard(runGit)("commit")]),
-      ...can(s.remote && (s.ahead || !s.upstream), [tr("Push", "推送"), () => guard(runGit)("push")]),
+      ...can((s.push_to ?? s.remote) && (s.ahead || s.push_to !== s.upstream),
+        [tr("Push", "推送"), () => guard(runGit)("push")]),
       ...can(s.remote && s.behind, [tr("Pull", "拉取"), () => guard(runGit)("pull")]),
       ...(s.pr?.url ? [[tr("View pull request", "查看 PR"), () => openUrl(s.pr.url)]]
-        : s.remote && s.branch && s.branch !== s.default ? [[tr("Create pull request…", "创建 PR…"),
-          () => guard(runGit)("pr")]] : []),
+        : can(s.can_pr !== false && s.remote && s.branch && s.branch !== s.default,
+          [tr("Create pull request…", "创建 PR…"), () => guard(runGit)("pr")])),
       ...can(s.worktree, [tr(`Merge into the main folder…`, "合并回主目录…"), () => guard(runGit)("merge-back")]),
       "-",
       [tr("Open the Git panel", "打开 Git 面板"), () => openPanel("git")],

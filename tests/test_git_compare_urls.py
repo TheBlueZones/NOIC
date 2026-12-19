@@ -13,7 +13,7 @@ def test_browser_pr_links_encode_both_refs(tmp_path, monkeypatch, branch):
     base = "release/#stable"
     monkeypatch.setattr(gitflow, "summary", lambda *args, **kwargs: {
         "branch": branch, "default": base, "upstream": "origin/" + branch, "ahead": 0,
-        "gh": False, "web": "https://github.com/example/project",
+        "gh": False, "web": "https://github.com/example/project", "can_pr": True,
     })
     result = gitflow.create_pr(tmp_path)
     parsed = urlsplit(result["url"])
