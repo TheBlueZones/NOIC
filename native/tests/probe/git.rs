@@ -64,6 +64,14 @@ fn native_save_commit_and_publish() {
         Page::Preview(editor.path.clone()).load(&api, id).unwrap()["text"],
         "staged\n"
     );
+    let linked = Page::Reference(super::Reference {
+        address: "文件%2050%2520.txt".into(),
+        lines: None,
+    })
+    .load(&api, id)
+    .unwrap();
+    assert_eq!(linked["path"], editor.path);
+    assert_eq!(linked["text"], "staged\n");
     fs::create_dir(root.join("keep")).unwrap();
     fs::write(root.join("keep/other.txt"), "not selected").unwrap();
     let mut panel = GitPanel::default();

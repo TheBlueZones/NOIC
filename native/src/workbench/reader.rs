@@ -14,6 +14,7 @@ pub(super) struct Reader {
     hunks: Vec<usize>,
     position: usize,
     jump: Option<usize>,
+    linked: Option<super::links::Lines>,
     width: f32,
     find: Find,
     colors: Coloring,
@@ -74,11 +75,17 @@ impl Reader {
             hunks,
             position: 0,
             jump: None,
+            linked: None,
             width: 0.,
             find: Find::readonly(),
             colors: Coloring::default(),
             fresh: true,
         }
+    }
+
+    pub fn locate(&mut self, lines: super::links::Lines) {
+        self.jump = Some(lines.start.saturating_sub(1).min(self.starts.len().saturating_sub(1)));
+        self.linked = Some(lines);
     }
 
     pub fn searching(&self) -> bool {
@@ -95,6 +102,15 @@ impl Reader {
         }
         if ripple::tool(ui, "copy", "复制此页全文") {
             ui.ctx().copy_text(self.body.clone());
+        }
+        if let Some(lines) = self.linked {
+            let label = lines.label();
+            if lines.end > self.starts.len() {
+                ui.weak(format!("{label} 超出范围"));
+            } else if ui.button(label).on_hover_text("回到链接位置").clicked() {
+                self.locate(lines);
+                self.find.dismiss(ui.ctx(), self.id);
+            }
         }
         let n = self.hunks.len();
         if n > 1 {
@@ -129,8 +145,7 @@ impl Reader {
     }
 
     fn source(&mut self, ui: &mut Ui, first: bool) {
-        let scale = ui.ctx().pixels_per_point();
-        let height = (21. * scale).round() / scale;
+        let height = crate::snippet::line_height(ui);
         let area = ui.available_size();
         let mut scroll = ScrollArea::both()
             .id_salt(self.id)
@@ -174,6 +189,16 @@ impl Reader {
                     ui.add(egui::Label::new(galley.clone()).selectable(true).extend())
                 })
                 .inner;
+            if let Some(range) = self.linked {
+                let from = lines.start.max(range.start.saturating_sub(1));
+                let until = lines.end.min(range.end);
+                if from < until {
+                    let y = |line: usize| response.rect.top() + (line - lines.start) as f32 * height;
+                    let stripe = egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), y(from)..=y(until));
+                    ui.painter()
+                        .rect_filled(stripe, 2, ripple::palette(ui).accent.gamma_multiply(0.13));
+                }
+            }
             if let Some(mut spot) = hit.filter(|s| start <= s.start && s.end <= end) {
                 spot.start -= start;
                 spot.end -= start;

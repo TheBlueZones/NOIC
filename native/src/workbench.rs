@@ -7,6 +7,7 @@ mod git;
 #[cfg(test)]
 #[path = "../tests/probe/git.rs"]
 mod git_tests;
+mod links;
 mod merge;
 #[cfg(feature = "window-test")]
 #[path = "../tests/probe/panel.rs"]
@@ -22,6 +23,7 @@ use editor::Editor;
 use eframe::egui::{self, ScrollArea, Ui};
 use files::{Files, Folder};
 use git::GitPanel;
+pub use links::{Reference, clicked};
 use reader::Reader;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -33,6 +35,7 @@ pub enum Page {
     Check(usize, String),
     Folder(Folder),
     Preview(String),
+    Reference(Reference),
     Extracted(String),
     Document(String),
     Revision(String),
@@ -55,7 +58,8 @@ impl Page {
             }
             Self::Changes => api.get(&format!("sessions/{id}/changes")),
             Self::Folder(folder) => folder.load(api, id),
-            Self::Preview(path) => assets::load(api, id, path),
+            Self::Preview(path) => assets::lookup(api, id, &path.replace('%', "%25")),
+            Self::Reference(link) => assets::lookup(api, id, &link.address),
             Self::Extracted(path) => assets::extract(api, id, path),
             Self::Document(path) | Self::Revision(path) => {
                 api.query("workbench/document", &[session, ("path", path)])
@@ -273,6 +277,7 @@ pub struct Workbench {
     files: Files,
     editor: Option<Editor>,
     reader: Option<Reader>,
+    linked: Option<links::Lines>,
     picture: Option<LoadedImage>,
     git: GitPanel,
     confirm: Option<ActionUi>,
@@ -346,6 +351,11 @@ impl Workbench {
         }
     }
 
+    pub fn follow(&mut self, target: Reference, bridge: &mut Bridge) {
+        self.open = true;
+        self.visit(Page::Reference(target), bridge);
+    }
+
     pub fn show_turn(&mut self, n: usize, start: &str, end: &str, bridge: &mut Bridge) {
         self.open = true;
         self.visit(Page::Turn(n, start.to_owned(), end.to_owned()), bridge);
@@ -369,6 +379,11 @@ impl Workbench {
     fn visit(&mut self, page: Page, bridge: &mut Bridge) {
         if self.prevent_leave() {
             return;
+        }
+        if !matches!((&self.result,&page),
+            (Some((Page::Preview(a), _)), Page::Preview(b) | Page::Document(b)) if a == b)
+        {
+            self.linked = None;
         }
         self.editor = None;
         self.reader = None;
@@ -405,7 +420,7 @@ impl Workbench {
         }
     }
 
-    fn loaded(&mut self, page: Page, mut reply: Reply) {
+    fn loaded(&mut self, mut page: Page, mut reply: Reply) {
         if let Page::Revision(path) = page {
             if let Some(editor) = &mut self.editor
                 && editor.path == path
@@ -414,9 +429,23 @@ impl Workbench {
             }
             return;
         }
+        if let Page::Reference(link) = &page
+            && let Ok(data) = &reply
+        {
+            if let Some(resolved) = data["path"].as_str().filter(|s| !s.is_empty()) {
+                self.linked = link.lines;
+                page = Page::Preview(resolved.into());
+            } else {
+                reply = Err("未收到项目文件路径".into());
+            }
+        }
         if matches!(page, Page::Document(_)) {
             reply = reply.and_then(|data| {
-                self.editor = Some(Editor::load(&data)?);
+                let mut editor = Editor::load(&data)?;
+                if let Some(range) = self.linked.take() {
+                    editor.reveal(range.start);
+                }
+                self.editor = Some(editor);
                 Ok(Value::Null)
             });
         }
@@ -427,6 +456,9 @@ impl Workbench {
             self.git.sync(data);
         }
         self.reader = reply.as_mut().ok().and_then(|data| Reader::load(&page, data));
+        if let (Some(reader), Some(range)) = (&mut self.reader, self.linked) {
+            reader.locate(range);
+        }
         self.result = Some((page, reply));
     }
 

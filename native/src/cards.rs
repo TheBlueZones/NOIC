@@ -15,6 +15,43 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+// A reply can refer to a local picture or an external site. Leave loading to an explicit
+// click and keep the original source untouched for selection, quoting and search.
+fn image_links(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains("![") {
+        return source.into();
+    }
+    let mut result = String::new();
+    let mut cursor = 0;
+    let mut linked = false;
+    for (event, range) in Parser::new_ext(source, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link { .. }) => linked = true,
+            Event::End(TagEnd::Link) => linked = false,
+            Event::Start(Tag::Image { .. }) if range.start >= cursor => {
+                result.push_str(&source[cursor..range.start]);
+                let raw = &source[range.clone()];
+                if linked {
+                    let alt = raw.strip_prefix("![").and_then(|s| s.split_once(']')).map(|(s, _)| s);
+                    result.push_str(alt.filter(|alt| !alt.trim().is_empty()).unwrap_or("查看图片"));
+                } else if let Some(rest) = raw.strip_prefix("![]") {
+                    result.push_str("[查看图片]");
+                    result.push_str(rest);
+                } else {
+                    result.push_str(raw.strip_prefix('!').unwrap_or(raw));
+                }
+                cursor = range.end;
+            }
+            _ => {}
+        }
+    }
+    if cursor == 0 {
+        return source.into();
+    }
+    result.push_str(&source[cursor..]);
+    result.into()
+}
+
 // Keep each paragraph in a single selectable label. Splitting inline styles into separate widgets
 // would lose the line height on wraps and break a selection across bold and code runs.
 pub fn markdown(
@@ -27,7 +64,7 @@ pub fn markdown(
     let common = |ui: &mut Ui, cache: &mut CommonMarkCache, text: &str| {
         CommonMarkViewer::new()
             .explicit_image_uri_scheme(true)
-            .show(ui, cache, text);
+            .show(ui, cache, &image_links(text));
     };
     let options = Options::ENABLE_GFM
         | Options::ENABLE_TABLES
@@ -1053,6 +1090,18 @@ mod probe;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_rendered_images_become_explicit_links_and_code_is_not_rewritten() {
+        let source = "![图一](a.png) ![](b.jpg) `![c](c.png)`";
+        assert_eq!(image_links(source), "[图一](a.png) [查看图片](b.jpg) `![c](c.png)`");
+        let nested = "[![说明](info.png)](notes.md)";
+        assert_eq!(image_links(nested), "[说明](notes.md)");
+        let escaped = r"\![字面量](data.png)";
+        assert_eq!(image_links(escaped), escaped);
+        let reference = "![说明][flow]\n\n[flow]: docs/image.png";
+        assert_eq!(image_links(reference), "[说明][flow]\n\n[flow]: docs/image.png");
+    }
 
     #[test]
     fn markdown_keeps_nested_blocks_and_standalone_rules_between_paragraphs() {

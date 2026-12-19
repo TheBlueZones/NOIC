@@ -153,7 +153,16 @@ pub fn numbers(ui: &mut Ui, start: usize, end: usize, total: usize) {
     ui.add_space(9.);
 }
 
+pub fn line_height(ui: &Ui) -> f32 {
+    let scale = ui.ctx().pixels_per_point();
+    (21. * scale).round() / scale
+}
+
 impl Coloring {
+    pub fn reveal(&mut self, line: usize) {
+        self.reveal = Some(line.saturating_sub(1));
+    }
+
     pub fn edit(
         &mut self,
         ui: &mut Ui,
@@ -162,6 +171,24 @@ impl Coloring {
         id: egui::Id,
         spot: Option<crate::highlight::Spot<'_>>,
     ) -> bool {
+        let mut scroll = egui::ScrollArea::both().id_salt(id);
+        if let Some(row) = self.reveal.take() {
+            // A link sets a caret rather than selecting the range, so typing cannot erase
+            // a multi-line citation. TextEdit stores character indices, not byte offsets.
+            let mut cursor = egui::text_edit::TextEditState::default();
+            let mut at = 0;
+            let mut before = 0;
+            for line in text.split_inclusive('\n').take(row) {
+                at += line.chars().count();
+                before += 1;
+            }
+            cursor
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+            cursor.store(ui.ctx(), id);
+            let y = before as f32 * line_height(ui) - ui.available_height() / 3.;
+            scroll = scroll.scroll_offset(egui::vec2(0., y.max(0.)));
+        }
         // Keep one visual row per line. A large file must not allocate a second galley of millions of numbers.
         let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, _width: f32| {
             let mut job = self.layout(ui, buffer.as_str(), lang);
@@ -169,8 +196,7 @@ impl Coloring {
             self.blocks.layout(ui, job)
         };
         let mut changed = false;
-        egui::ScrollArea::both()
-            .id_salt(id)
+        scroll
             .min_scrolled_height(35.)
             .auto_shrink([false, false])
             .animated(false)

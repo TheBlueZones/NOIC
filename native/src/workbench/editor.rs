@@ -101,6 +101,10 @@ impl Editor {
         })
     }
 
+    pub fn reveal(&mut self, line: usize) {
+        self.colors.reveal(line);
+    }
+
     pub fn name(&self) -> &str {
         std::path::Path::new(&self.path)
             .file_name()

@@ -106,9 +106,8 @@ pub(super) fn extract(api: &Api, id: &str, path: &str) -> Reply {
     Ok(json!({"kind":"extracted","path":path,"text":text}))
 }
 
-pub(super) fn load(api: &Api, id: &str, path: &str) -> Reply {
-    let path = path.replace('%', "%25");
-    let query = [("path", path.as_str())];
+pub(super) fn lookup(api: &Api, id: &str, path: &str) -> Reply {
+    let query = [("path", path)];
     api.query(&format!("sessions/{id}/file-preview"), &query)
         .or_else(|message| {
             // A document may still have a system viewer or local text extractor. File-info applies

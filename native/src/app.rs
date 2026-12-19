@@ -1165,6 +1165,7 @@ impl App {
     }
 
     fn content(&mut self, ctx: &Context) {
+        let commands = ctx.output(|out| out.commands.len());
         let mut quote = None;
         egui::CentralPanel::default()
             .frame(
@@ -1339,6 +1340,13 @@ impl App {
                     ctx.request_repaint();
                 }
             });
+        if let Some(clicked) = crate::workbench::clicked(ctx, commands) {
+            match clicked {
+                Ok(target) if self.opening.is_none() => self.workbench.follow(target, &mut self.bridge),
+                Ok(_) => self.error = "会话仍在打开，请稍后重试。".into(),
+                Err(message) => self.error = message.into(),
+            }
+        }
         if self.pending.is_none()
             && let Some(text) = quote.or_else(|| self.selection.show(ctx))
         {

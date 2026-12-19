@@ -153,10 +153,14 @@ fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Si
                         .as_deref()
                         .ok_or_else(|| "未打开会话".into())
                         .and_then(|id| page.load(&api, id));
-                    let image = reply.as_ref().is_ok_and(|data| data["kind"] == "image");
+                    let image = reply
+                        .as_ref()
+                        .ok()
+                        .filter(|data| data["kind"] == "image")
+                        .and_then(|data| data["path"].as_str())
+                        .map(str::to_owned);
                     sink.send(Update::Inspection(generation, reply));
-                    if image
-                        && let (Page::Preview(path), Some(id)) = (page, id)
+                    if let (Some(path), Some(id)) = (image, id)
                         && sink.view == current.load(Ordering::Acquire)
                     {
                         let result = crate::workbench::Picture::load(&sink.ctx, &api, &id, &path);

@@ -2426,3 +2426,72 @@ fn searching_a_large_diff_never_draws_every_row_and_navigation_returns_to_the_pa
     assert!(back.has("潮位 A2") && !back.has("末尾") && app.draft.text.is_empty());
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn opening_a_file_link_in_a_reply_resolves_an_exact_line_without_touching_the_chat_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.draft.text = "未发送的记录".into();
+    app.chat.restore(&demo(json!([
+        {"type":"user","text":"检查仓库"},
+        {"type":"assistant","text":"详见 [换算函数](src/tides.py#L4203-L4204)。"}
+    ])));
+    frame(&ctx, &mut app, vec![]);
+    let first = frame(&ctx, &mut app, vec![]);
+    assert!(rx.try_recv().is_err() && !app.workbench.is_open());
+    click(&ctx, &mut app, first.get("换算函数").center());
+    assert!(app.workbench.is_open());
+    let (0, Action::Inspect(ticket, _)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let source = format!("# start\n{}# selected\n# last\n", "# line\n".repeat(4201));
+    let data = json!({"text":source,"path":"/repo/src/tides.py","kind":"text"});
+    tx.send((0, Update::Inspection(ticket, Ok(data)))).unwrap();
+    for _ in 0..5 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("# selected") && view.has("# last") && !view.has("# start"));
+    assert!(view.has("第 4203–4204 行") && view.has("tides.py") && view.has("编辑文本"));
+    click(&ctx, &mut app, view.get("编辑文本").center());
+    let (0, Action::Inspect(ticket, crate::workbench::Page::Document(path))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(path, "/repo/src/tides.py");
+    let doc = json!({"text":source,"path":path,"revision":"first"});
+    tx.send((0, Update::Inspection(ticket, Ok(doc)))).unwrap();
+    for _ in 0..4 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    frame(&ctx, &mut app, vec![Event::Text("pin".into())]);
+    let changed = frame(&ctx, &mut app, vec![]);
+    let field = changed
+        .0
+        .iter()
+        .find(|(s, _)| s.contains("pin# selected"))
+        .expect("linked cursor")
+        .1;
+    assert!(changed.has("未保存") && field.top() < -40_000.);
+    assert_eq!(app.draft.text, "未发送的记录");
+}
+
+#[test]
+fn a_reply_image_is_opened_on_demand_and_custom_schemes_never_start_a_file_inspection() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([
+        {"type":"user","text":"查看图表"},
+        {"type":"assistant","text":"[其他程序](test-app://demo/open)\n\n![变化趋势](chart.png)"}
+    ])));
+    frame(&ctx, &mut app, vec![]);
+    let first = frame(&ctx, &mut app, vec![]);
+    assert!(rx.try_recv().is_err());
+    click(&ctx, &mut app, first.get("其他程序").center());
+    assert!(rx.try_recv().is_err() && !app.workbench.is_open());
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("无法打开此类链接"));
+    click(&ctx, &mut app, view.get("变化趋势").center());
+    assert!(app.workbench.is_open() && matches!(rx.try_recv(), Ok((0, Action::Inspect(..)))));
+}
