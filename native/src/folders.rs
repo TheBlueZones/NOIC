@@ -155,7 +155,7 @@ impl App {
         let icon = ripple::icon(ui, "folder", self.palette.muted, 15.);
         let width = (ui.available_width() - 266.).clamp(28., 153.);
         let button = if width < 94. {
-            Button::image(icon).frame_when_inactive(false)
+            Button::image(icon.alt_text(format!("工作目录，{name}"))).frame_when_inactive(false)
         } else {
             Button::new((icon, RichText::new(name).size(12.5).color(self.palette.soft)))
                 .frame_when_inactive(false)

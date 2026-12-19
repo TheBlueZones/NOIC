@@ -205,6 +205,13 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
             expanded = !expanded;
             ui.data_mut(|d| d.insert_temp(key, expanded));
         }
+        if let Entry::Project(name, _) = entry {
+            toggle.widget_info(|| {
+                let action = if expanded { "折叠" } else { "展开" };
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{action}{name}"))
+            });
+            ui.ctx().accesskit_node_builder(key, |node| node.set_expanded(expanded));
+        }
         secondary = toggle.secondary_clicked();
         arrow = Some(toggle.on_hover_text(if expanded { "折叠" } else { "展开" }));
     }
@@ -321,7 +328,16 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
             p.soft
         },
     );
-    row.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    row.widget_info(|| {
+        let label = match entry {
+            Entry::Project(name, count) => format!("{name}，{count} 条会话，新建对话"),
+            Entry::Session(_, status, ..) if !status.title().is_empty() => format!("{title}，{}", status.title()),
+            Entry::Session(..) => title.to_owned(),
+        };
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label)
+    });
+    ui.ctx()
+        .accesskit_node_builder(row.id, |node| node.set_selected(selected));
     if let (Some(more), Some(menu)) = (more, menu) {
         if show_menu {
             let center = more.rect.center();
@@ -331,7 +347,9 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
             }
             ripple::icon(ui, "more", p.muted, 16.).paint_at(ui, Rect::from_center_size(center, vec2(16., 16.)));
         }
-        more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "更多操作"));
+        more.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{title}的更多操作"))
+        });
         if secondary || row.secondary_clicked() || more.secondary_clicked() {
             egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&more));
         }
@@ -458,7 +476,7 @@ fn surface(ctx: &Context, frame: Frame, body: impl FnOnce(&mut Ui)) -> bool {
     let area = egui::Modal::default_area(id)
         .anchor(egui::Align2::LEFT_TOP, egui::Vec2::ZERO)
         .fade_in(false);
-    egui::Modal::new(id)
+    let modal = egui::Modal::new(id)
         .area(area)
         .backdrop_color(egui::Color32::from_black_alpha(106))
         .frame(frame)
@@ -466,8 +484,9 @@ fn surface(ctx: &Context, frame: Frame, body: impl FnOnce(&mut Ui)) -> bool {
             ui.set_width((ctx.content_rect().width() - 72.).clamp(190., 288.));
             ui.set_height((ctx.content_rect().height() - 24.).max(1.));
             body(ui);
-        })
-        .should_close()
+        });
+    crate::dialog_access::mark(ctx, id, "会话侧栏");
+    modal.should_close()
 }
 
 fn number_shortcuts(ui: &Ui) -> (bool, Option<usize>) {
@@ -777,8 +796,10 @@ impl App {
                         ui.horizontal(|ui| {
                             changed |= section(ui, "最近会话", &mut self.history.collapsed, &recent_rows);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let toggle = Button::image(ripple::icon(ui, "tune", self.palette.muted, 15.))
-                                    .frame_when_inactive(false);
+                                let toggle = Button::image(
+                                    ripple::icon(ui, "tune", self.palette.muted, 15.).alt_text("最近会话设置"),
+                                )
+                                .frame_when_inactive(false);
                                 let r = ui.add(toggle).on_hover_text("最近会话设置");
                                 egui::Popup::menu(&r).show(|ui| {
                                     ui.set_min_width(182.);

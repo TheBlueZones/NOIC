@@ -65,7 +65,18 @@ pub(super) fn interact(ui: &mut Ui, galley: &Galley, label: Response, links: Vec
             && ui.input_mut(|i| {
                 i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Space)
             });
-        if activate || over && (label.clicked() || label.clicked_with_open_in_background()) {
+        // The link shares its pointer target with selectable text. Expose its own action to
+        // assistive technology without putting an extra pointer-sensitive widget over the label.
+        let assist = focus.enabled()
+            && ui
+                .ctx()
+                .accesskit_node_builder(id, |node| {
+                    node.add_action(egui::accesskit::Action::Click);
+                })
+                .is_some()
+            && ui.input(|i| i.has_accesskit_action_request(id, egui::accesskit::Action::Click))
+            && ui.memory(|m| m.allows_interaction(ui.layer_id()));
+        if activate || assist || over && (label.clicked() || label.clicked_with_open_in_background()) {
             // The workbench resolves local paths and blocks unsupported schemes after drawing the reply.
             ui.ctx().open_url(egui::OpenUrl::new_tab(link.url));
         }
@@ -151,6 +162,27 @@ mod tests {
                 .lock()
                 .has_selection()
         );
+    }
+
+    #[test]
+    fn assistive_activation_can_choose_an_inline_link_without_clicking_its_paragraph() {
+        use egui::accesskit::{Action, ActionRequest, Role};
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let tree = frame(&ctx, vec![]).platform_output.accesskit_update.unwrap();
+        let (target, link) = tree
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::Link && n.label() == Some("B"))
+            .unwrap();
+        assert!(link.supports_action(Action::Click));
+        let request = Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click,
+            target,
+            data: None,
+        });
+        assert_eq!(destinations(frame(&ctx, vec![request])), ["two.md"]);
+        assert!(destinations(frame(&ctx, vec![])).is_empty());
     }
 
     #[test]

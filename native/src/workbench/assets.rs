@@ -61,11 +61,16 @@ impl Picture {
             if ui.button("原始大小").clicked() {
                 self.zoom = Some(1.);
             }
-            if ui.button("−").on_hover_text("缩小").clicked() {
+            let control = |ui: &mut Ui, symbol: &str, name: &str| {
+                let response = ui.button(symbol);
+                ripple::name_control(&response, name);
+                response.on_hover_text(name).clicked()
+            };
+            if control(ui, "−", "缩小") {
                 self.zoom = Some((zoom / 1.25).max(fit.min(0.1)));
             }
             ui.monospace(format!("{:.0}%", zoom * 100.));
-            if ui.button("＋").on_hover_text("放大").clicked() {
+            if control(ui, "＋", "放大") {
                 self.zoom = Some((zoom * 1.25).min(16.));
             }
             if ripple::tool(ui, "copy", "复制预览图") {
@@ -248,6 +253,7 @@ mod tests {
     #[test]
     fn preview_checks_content_and_fits_texture_limits_before_uploading() {
         let ctx = Context::default();
+        ctx.enable_accesskit();
         assert!(Picture::decode(&ctx, b"<html>").is_err());
         assert!(Picture::decode(&ctx, b"\x89PNG\r\n\x1a\n").is_err());
         let img = image::RgbaImage::from_pixel(5000, 28, image::Rgba([245, 72, 0, 192]));
@@ -261,6 +267,15 @@ mod tests {
             let frame = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| picture.show(ui));
             });
+            let tree = frame.platform_output.accesskit_update.unwrap();
+            for name in ["缩小", "放大", "复制预览图"] {
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some(name) && n.supports_action(egui::accesskit::Action::Click)),
+                    "missing {name}"
+                );
+            }
             assert!(
                 frame
                     .shapes

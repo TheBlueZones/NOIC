@@ -52,6 +52,7 @@ pub fn palette(ui: &Ui) -> Palette {
 }
 
 pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
+    ctx.plugin_or_default::<crate::dialog_access::Scope>();
     ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     let p = Palette::new(dark);
     let mut v = if dark {
@@ -158,6 +159,7 @@ pub fn dialog(ctx: &egui::Context, symbol: &str, title: &str, width: f32, conten
             content(ui);
             close
         });
+    crate::dialog_access::mark(ctx, id, title);
     modal.inner || modal.should_close()
 }
 
@@ -237,8 +239,15 @@ pub fn icon(ui: &Ui, name: &str, color: Color32, size: f32) -> egui::Image<'stat
     egui::Image::new((texture.id(), vec2(size, size))).tint(color)
 }
 
+// Give symbol buttons and fields a stable spoken name even when their hint is no longer visible.
+pub fn name_control(control: &egui::Response, label: &str) {
+    control
+        .ctx
+        .accesskit_node_builder(control.id, |node| node.set_label(label));
+}
+
 pub fn tool(ui: &mut Ui, name: &str, title: &str) -> bool {
-    let image = icon(ui, name, palette(ui).muted, 16.);
+    let image = icon(ui, name, palette(ui).muted, 16.).alt_text(title);
     ui.add(Button::image(image).frame_when_inactive(false).min_size(vec2(28., 28.)))
         .on_hover_text(title)
         .clicked()

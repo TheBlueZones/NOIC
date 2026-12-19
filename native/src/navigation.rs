@@ -135,6 +135,7 @@ impl Navigation {
                             .margin(egui::Margin::symmetric(9, 6))
                             .desired_width((ui.available_width() - 195.).max(72.));
                         let response = ui.add(control);
+                        ripple::name_control(&response, "查找当前对话");
                         // A toolbar click is outside this field. Let TextEdit handle it before claiming focus.
                         if std::mem::take(&mut self.focus) {
                             response.request_focus();

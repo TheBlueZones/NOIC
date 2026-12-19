@@ -497,6 +497,9 @@ impl Cards {
                 let width = ui.available_width();
                 let size = vec2(width, card.preview_height(width, ui.ctx().content_rect().height()));
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("放大 {} 图表", card.lang))
+                });
                 if ui.is_rect_visible(rect) {
                     canvas::grid(ui, rect);
                     card.preview(ui, rect, drawings, d);

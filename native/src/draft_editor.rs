@@ -73,13 +73,19 @@ impl Draft {
     }
 }
 
+pub(super) fn remove_quote(button: egui::Response, index: usize) -> bool {
+    let name = format!("移除引用 {}", index + 1);
+    ripple::name_control(&button, &name);
+    button.on_hover_text(name).clicked()
+}
+
 fn reply_list(ui: &mut Ui, draft: &mut Draft, focus: Option<usize>) {
     let mut remove = None;
     let last = draft.replies.len().saturating_sub(1);
     for (i, (quote, answer)) in draft.replies.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.weak(format!("引用 {}", i + 1));
-            if ui.small_button("移除").clicked() {
+            if remove_quote(ui.small_button("移除"), i) {
                 remove = Some(i);
             }
         });
@@ -91,6 +97,7 @@ fn reply_list(ui: &mut Ui, draft: &mut Draft, focus: Option<usize>) {
                 .desired_rows(2)
                 .hint_text("回复这段引用…"),
         );
+        ripple::name_control(&response, &format!("回复引用 {}", i + 1));
         if focus == Some(i) {
             response.request_focus();
             response.scroll_to_me(Some(egui::Align::Center));
@@ -242,6 +249,7 @@ impl App {
                                 .margin(egui::Margin::symmetric(9, 9))
                                 .hint_text("输入正文…"),
                         );
+                        ripple::name_control(&edit, "编辑草稿正文");
                         if focus {
                             edit.request_focus();
                         }

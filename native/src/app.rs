@@ -285,7 +285,7 @@ impl App {
 
     fn logo(&self, ui: &mut Ui, width: f32) {
         let image = &self.mark[self.dark as usize];
-        ui.image((image.id(), vec2(width, width * 74. / 253.)));
+        ui.add(egui::Image::new((image.id(), vec2(width, width * 74. / 253.))).alt_text("NOIC"));
     }
 
     fn draft_key(&self) -> String {
@@ -704,8 +704,12 @@ impl App {
                         let menu = MenuButton::new(RichText::new("•••").color(self.palette.muted)).config(
                             MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                         );
-                        let (_, menu_open) = menu.ui(ui, |ui| {
+                        let (button, menu_open) = menu.ui(ui, |ui| {
                             self.conversation_menu(ui);
+                        });
+                        ctx.accesskit_node_builder(button.id, |node| {
+                            node.set_label("对话菜单");
+                            node.set_expanded(menu_open.is_some());
                         });
                         if menu_open.is_none() {
                             self.rename = None;
@@ -851,7 +855,8 @@ impl App {
                             let mut remove = None;
                             for (i, (quote, answer)) in self.draft.replies.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
-                                    if ui.add_enabled(self.pending.is_none(), Button::new("×")).clicked() {
+                                    let button = ui.add_enabled(self.pending.is_none(), Button::new("×"));
+                                    if draft_editor::remove_quote(button, i) {
                                         remove = Some(i);
                                     }
                                     let title =
@@ -862,7 +867,7 @@ impl App {
                                 let id = egui::Id::new(("quote-reply", i));
                                 let active = ui.memory(|m| m.has_focus(id));
                                 shortcut = composer_enter(ui.ctx(), id, active).or(shortcut);
-                                ui.add_enabled(
+                                let edit = ui.add_enabled(
                                     self.pending.is_none(),
                                     TextEdit::multiline(answer)
                                         .id(id)
@@ -870,6 +875,7 @@ impl App {
                                         .desired_width(f32::INFINITY)
                                         .hint_text("回复这段引用…"),
                                 );
+                                ripple::name_control(&edit, &format!("回复引用 {}", i + 1));
                             }
                             if let Some(i) = remove {
                                 self.draft.remove_reply(ui.ctx(), i);
@@ -910,15 +916,18 @@ impl App {
                                 .frame(false)
                                 .hint_text(RichText::new(hint).color(self.palette.muted)),
                         );
+                        ripple::name_control(&edit, "输入消息");
                         if edit.changed() {
                             self.local.edited();
                         }
                     });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = vec2(5., 4.);
-                    let attach = Button::image(ripple::icon(ui, "attach", self.palette.muted, 17.))
-                        .min_size(vec2(28., 28.))
-                        .frame_when_inactive(false);
+                    let attach = Button::image(
+                        ripple::icon(ui, "attach", self.palette.muted, 17.).alt_text("添加图片或文件"),
+                    )
+                    .min_size(vec2(28., 28.))
+                    .frame_when_inactive(false);
                     if ui
                         .add_enabled(self.can_attach(), attach)
                         .on_hover_text("添加图片或文件")

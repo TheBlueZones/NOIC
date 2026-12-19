@@ -137,9 +137,11 @@ pub(super) fn picture_width(ui: &Ui, message: &UserMessage) -> f32 {
     PICTURE_SIDE * count as f32 + ui.spacing().item_spacing.x * count.saturating_sub(1) as f32
 }
 
-fn thumbnail(ui: &mut Ui, photo: &Photo, side: f32) -> egui::Response {
+fn thumbnail(ui: &mut Ui, photo: &Photo, name: &str, side: f32) -> egui::Response {
     let size = photo.thumb.size_vec2();
-    let image = egui::Image::new((photo.thumb.id(), size * (side / size.max_elem()))).corner_radius(8);
+    let image = egui::Image::new((photo.thumb.id(), size * (side / size.max_elem())))
+        .corner_radius(8)
+        .alt_text(format!("放大预览{name}，{} × {}", photo.size[0], photo.size[1]));
     ui.add(egui::Button::new(image).frame(false).min_size(vec2(side, side)))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(format!(
@@ -153,7 +155,7 @@ fn thumbnail(ui: &mut Ui, photo: &Photo, side: f32) -> egui::Response {
 fn picture_slot(ui: &mut Ui, file: &mut Attachment, side: f32, preview: &mut Option<Preview>) {
     file.poll();
     if let Some(photo) = file.image() {
-        if thumbnail(ui, photo, side).clicked() {
+        if thumbnail(ui, photo, &file.name, side).clicked() {
             *preview = Some(Preview::picture(ui.ctx(), photo));
         }
     } else if file.result.is_some() {
@@ -182,7 +184,7 @@ pub(super) fn strip(ui: &mut Ui, draft: &mut Draft, sending: bool, preview: &mut
                             ui.set_height(50.);
                             match &file.result {
                                 Some(Ok(Content::Image(photo))) => {
-                                    if thumbnail(ui, photo, 50.).clicked() {
+                                    if thumbnail(ui, photo, &file.name, 50.).clicked() {
                                         *preview = Some(Preview::picture(ui.ctx(), photo));
                                     }
                                 }
@@ -200,7 +202,7 @@ pub(super) fn strip(ui: &mut Ui, draft: &mut Draft, sending: bool, preview: &mut
                                 }
                             }
                             ui.add_enabled_ui(!sending, |ui| {
-                                if tool(ui, "close", "移除附件") {
+                                if tool(ui, "close", &format!("移除附件 {}，{}", i + 1, file.name)) {
                                     remove = Some(i);
                                 }
                             });
@@ -226,12 +228,16 @@ pub(super) fn file_list(ui: &mut Ui, draft: &mut Draft, preview: &mut Option<Pre
         file.poll();
         ui.push_id(i, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("移除").clicked() {
+                let button = ui.button("移除");
+                ui.ctx().accesskit_node_builder(button.id, |node| {
+                    node.set_label(format!("移除附件 {}，{}", i + 1, file.name));
+                });
+                if button.clicked() {
                     remove = Some(i);
                 }
                 match &file.result {
                     Some(Ok(Content::Image(photo))) => {
-                        if thumbnail(ui, photo, 52.).clicked() {
+                        if thumbnail(ui, photo, &file.name, 52.).clicked() {
                             *preview = Some(Preview::picture(ui.ctx(), photo));
                         }
                         ui.weak(format!("{} × {}", photo.size[0], photo.size[1]));

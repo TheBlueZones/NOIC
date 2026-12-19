@@ -334,20 +334,21 @@ impl Library {
                     .frame(false)
                     .desired_width((ui.available_width() - 58.).max(80.));
                 let input = ui.add(field);
+                ripple::name_control(&input, "搜索标题、项目或对话内容");
                 if std::mem::take(&mut self.focus) {
                     input.request_focus();
                 }
                 if input.changed() {
                     self.changed(tasks, projects);
                 }
-                ui.add(
+                let button = ui.add(
                     Button::new(RichText::new("Esc").size(12.).color(p.muted))
                         .fill(p.surface)
                         .stroke(Stroke::new(1_f32, p.border))
                         .corner_radius(5),
-                )
-                .on_hover_text("关闭搜索")
-                .clicked()
+                );
+                ripple::name_control(&button, "关闭搜索");
+                button.on_hover_text("关闭搜索").clicked()
             })
             .inner;
         ui.add_space(3.);
@@ -452,6 +453,7 @@ impl App {
                 let close = library.header(ui, &self.tasks, &self.projects);
                 (close, library.listing(ui, cap))
             });
+        crate::dialog_access::mark(ctx, id, "搜索对话");
         if modal.inner.0 || modal.should_close() {
             if let Some(previous) = library.previous {
                 ctx.memory_mut(|m| m.request_focus(previous));

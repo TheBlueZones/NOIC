@@ -7,6 +7,7 @@ mod cards;
 mod chat;
 mod checks;
 mod diagram;
+mod dialog_access;
 mod documents;
 mod drawings;
 mod flow;

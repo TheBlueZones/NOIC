@@ -78,8 +78,10 @@ impl Canvas {
             });
         });
         ui.separator();
-        ui.small("文字");
-        let response = ui.add(egui::TextEdit::singleline(&mut self.label).desired_width(f32::INFINITY));
+        let name = ui.small("文字");
+        let response = ui
+            .add(egui::TextEdit::singleline(&mut self.label).desired_width(f32::INFINITY))
+            .labelled_by(name.id);
         if response.changed() {
             match graph.rename(index, &self.label, &mut next.source) {
                 Ok(()) => card.error.clear(),
@@ -108,7 +110,12 @@ impl Canvas {
                 let (rect, r) = ui.allocate_exact_size(vec2(26., 28.), Sense::click());
                 let color = ripple::rgb(u32::from_str_radix(&hex[1..], 16).unwrap());
                 ui.painter().circle_filled(rect.center(), 10., color);
-                if style.color == Some(i) || r.hovered() {
+                let selected = style.color == Some(i);
+                r.widget_info(|| {
+                    let label = ["蓝色", "青色", "紫色", "红色", "金色", "灰色"][i];
+                    egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, label)
+                });
+                if selected || r.hovered() || r.has_focus() {
                     ui.painter()
                         .circle_stroke(rect.center(), 12., Stroke::new(1_f32, color));
                 }
@@ -223,6 +230,15 @@ impl Canvas {
             let r = ui
                 .interact(hit, ui.id().with(("node", &node.id)), Sense::click_and_drag())
                 .on_hover_cursor(egui::CursorIcon::Grab);
+            r.widget_info(|| {
+                let label = format!("节点 {}，{}", node.id, node.label);
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Button,
+                    true,
+                    self.selected.as_ref() == Some(&node.id),
+                    label,
+                )
+            });
             if r.clicked() || r.drag_started() {
                 if let Some(start) = self.from.take()
                     && start != node.id
@@ -235,7 +251,8 @@ impl Canvas {
                     }
                 }
                 self.select(node);
-                if r.double_clicked() {
+                // Enter, Space and assistive activation have no double-click equivalent.
+                if r.double_clicked() || (r.clicked() && !r.clicked_by(egui::PointerButton::Primary)) {
                     self.properties = true;
                 }
             }
@@ -260,7 +277,7 @@ impl Canvas {
                     self.drag = None;
                 }
             }
-            if r.hovered() || self.selected.as_ref() == Some(&node.id) {
+            if r.hovered() || r.has_focus() || self.selected.as_ref() == Some(&node.id) {
                 let selected = highlight.expand(4.);
                 painter.rect_stroke(selected, 4, Stroke::new(1_f32, p.accent), egui::StrokeKind::Outside);
                 for point in [selected.min, selected.max, selected.left_bottom(), selected.right_top()] {
@@ -355,6 +372,59 @@ impl Canvas {
 mod tests {
     use super::*;
     use egui::{Context, Event, PointerButton, RawInput};
+
+    #[test]
+    fn assistive_controls_select_a_node_and_change_its_color_without_modifying_source() {
+        use egui::accesskit::{Action, ActionRequest, Role};
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        let dir = tempfile::tempdir().unwrap();
+        let source = "flowchart LR\nA[申请] --> B[审核] --> C[完成]";
+        let key = super::super::Key::new("chat", 0, 0, "mermaid", source);
+        let mut card = Card::load(dir.path(), key, "mermaid", source);
+        let mut next = card.copy.clone();
+        let graph = card.graph().unwrap();
+        let mut canvas = Canvas::default();
+        let mut render = |events| {
+            let input = RawInput {
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let target = Rect::from_min_size(pos2(10., 10.), vec2(610., 150.));
+                    canvas.interact(ui, target, &graph, target, &mut card, &mut next);
+                    ui.add_space(165.);
+                    if canvas.properties {
+                        canvas.properties(ui, &graph, &mut card, &mut next);
+                    }
+                });
+            })
+            .platform_output
+            .accesskit_update
+            .unwrap()
+        };
+        let click = |tree: &egui::accesskit::TreeUpdate, name: &str| {
+            let &(target, _) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.role() == Role::Button && n.label() == Some(name) && n.supports_action(Action::Click)
+                })
+                .unwrap_or_else(|| panic!("missing {name}"));
+            Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target,
+                data: None,
+            })
+        };
+        let tree = render(vec![]);
+        let node = render(vec![click(&tree, "节点 B，审核")]);
+        render(vec![click(&node, "紫色")]);
+        assert_eq!(canvas.selected.as_deref(), Some("B"));
+        assert_eq!(next.layout.nodes["B"].color, Some(2));
+        assert_eq!(next.source, source);
+    }
 
     #[test]
     fn dragging_a_node_tracks_the_pointer_at_zoom_and_does_not_change_source() {
