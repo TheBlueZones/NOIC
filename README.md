@@ -71,7 +71,8 @@ terminal and `/stop` interrupts the task. Keep the browser URL private. It conta
 
 The Apple Silicon preview workflow creates a **draft** with an ad hoc signature. It has no Apple notarization.
 Build from source if the draft is unavailable to you. See [component notices](native/NOTICE.md) before redistribution.
-Inside the Mac app, **••• → 复制登录命令** copies the command for the bundled CLI.
+On first launch, choose **使用 ChatGPT 登录** to sign in through your browser. Your draft stays unsent.
+For terminal sign-in, **••• → 复制登录命令** copies the command for the bundled CLI.
 
 ## Keep parallel work understandable
 

@@ -51,6 +51,31 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 # was started with, so an update on disk does not pair a new page with the old API until the server restarts
 STATIC = {"/" + ("" if p.name == "index.html" else p.name): (p.read_bytes(), TYPES[p.suffix])
           for p in sorted(WEB.iterdir()) if p.suffix in TYPES}
+
+
+def login_method(config: dict[str, Any]) -> str:
+    """Suggest a local login step without exposing endpoints, account identifiers or credentials."""
+    provider = providers.get(config["provider"])
+    mode = config.get("auth") or "auto"
+    if mode == "google":
+        return "google"
+    if config.get("gateway") or mode == "none":
+        return "connection"
+    if provider.name == providers.COPILOT:
+        return "copilot"
+    if provider.name not in (providers.RESPONSES, providers.ANTHROPIC):
+        return "connection"
+    if str(config.get("api_base") or provider.api_base).rstrip("/") != provider.api_base.rstrip("/"):
+        return "connection"
+    env = config.get("api_key_env")
+    if provider.name == providers.RESPONSES and mode in ("chatgpt", "auto"):
+        if plan_signs(config) or not providers.api_key(env):
+            return "chatgpt"
+    if env and env != provider.api_key_env:
+        return "connection"
+    return "openai" if provider.name == providers.RESPONSES else "anthropic"
+
+
 def themed(page: bytes) -> bytes:
     """The page with the chosen theme already on it: the opening animation and the first paint come before the
     script that asks for the settings, and would otherwise be in the system's colours."""
@@ -474,7 +499,8 @@ class Hub:
                 # not set, the page shows thoughts as text (the terminal, short of room, shows their titles); the
                 # work of a turn is folded into one line either way
                 "show_thinking": settings.get("show_thinking") or "full",
-                "ready": self.ready(settings), "git": bool(cwd and session.git_root(cwd) is not None)}
+                "ready": self.ready(settings), "login_method": login_method(fresh),
+                "git": bool(cwd and session.git_root(cwd) is not None)}
 
     def ready(self, settings: dict[str, Any]) -> bool:
         """Whether a new session would have something to sign its requests with."""

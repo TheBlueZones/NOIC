@@ -169,6 +169,58 @@ fn a_signed_out_user_can_copy_the_bundled_login_command_without_losing_a_draft()
 }
 
 #[test]
+fn can_start_cancel_and_retry_browser_login_without_submitting_typed_text() {
+    use crate::bridge::Login;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.home = json!({"ready":false,"login_method":"chatgpt"});
+    app.draft.text = "先留在本地".into();
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("使用 ChatGPT 登录").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::SignIn(Login::Start)))));
+    let feed = |op, phase: &str| {
+        let status = json!({"service":"chatgpt","attempt":45,"phase":phase});
+        tx.send((u64::MAX, Update::SignIn(op, Ok(json!({"signin":status})))))
+            .unwrap();
+    };
+    feed(Login::Start, "pending");
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("获取登录链接"));
+    click(&ctx, &mut app, view.get("取消登录").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::SignIn(Login::Cancel(45))))));
+    feed(Login::Cancel(45), "cancelled");
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("已取消登录"));
+    click(&ctx, &mut app, view.get("重新登录").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::SignIn(Login::Start)))));
+    feed(Login::Start, "done");
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("已登录 ChatGPT"));
+    assert!(matches!(rx.try_recv(), Ok((_, Action::RefreshDefaults))));
+    assert!(rx.try_recv().is_err() && !app.sending);
+    assert_eq!(app.draft.text, "先留在本地");
+}
+
+#[test]
+fn signed_out_connections_suggest_their_own_login_instead_of_launching_chatgpt() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.home = json!({"ready":false,"login_method":"copilot"});
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("使用 ChatGPT 登录"));
+    let hint = click(&ctx, &mut app, view.get("连接帮助").center());
+    assert!(hint.has("GitHub Copilot") && hint.has("复制登录命令"));
+    assert!(rx.try_recv().is_err());
+    app.home = json!({"ready":false,"login_method":"connection"});
+    let hint = frame(&ctx, &mut app, vec![]);
+    assert!(!hint.has("复制登录命令"));
+}
+
+#[test]
 fn command_preview_is_opt_in_and_yields_to_the_final_result() {
     let ctx = Context::default();
     let (mut app, _rx, _tx, _dir) = test_app(&ctx);

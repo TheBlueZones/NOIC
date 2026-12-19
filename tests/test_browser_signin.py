@@ -10,7 +10,8 @@ import urllib.request
 import pytest
 
 from fakes import FakeAuth
-from freehand.runtime import auth
+from freehand import session
+from freehand.runtime import auth, providers
 from repl_driver import wait_until
 from test_auth import browser
 from test_server import Client
@@ -44,6 +45,29 @@ def begin(client):
     assert code == 200
     assert result["signin"].get("attempt", 0) > 0
     return result["signin"]
+
+
+@pytest.mark.parametrize(("options", "method"), [
+    ({}, "chatgpt"),
+    ({"auth": "chatgpt"}, "chatgpt"),
+    ({"auth": "api_key"}, "openai"),
+    ({"api_base": "http://127.0.0.1:12345/v1"}, "connection"),
+    ({"api_base": "http://127.0.0.1:12345/v1", "auth": "chatgpt"}, "connection"),
+    ({"api_key_env": "LOCAL_TEST_VARIABLE", "auth": "api_key"}, "connection"),
+    ({"provider": providers.ANTHROPIC}, "anthropic"),
+    ({"provider": providers.COPILOT}, "copilot"),
+    ({"auth": "google"}, "google"),
+    ({"auth": "none"}, "connection"),
+])
+def test_new_chat_login_hint_only_suggests_a_method_usable_by_the_current_connection(
+        local, monkeypatch, options, method):
+    client, _ = local
+    monkeypatch.setattr(auth, "google_problem", lambda: "offline test")
+    session.write_settings(options)
+    status, view = client.request("/api/state?no_project=1")
+    assert status == 200
+    assert view["login_method"] == method
+    assert not client.hub.signin
 
 
 def test_start_is_explicit_duplicates_share_one_attempt_and_status_has_no_link(local):

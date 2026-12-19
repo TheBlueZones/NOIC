@@ -14,6 +14,23 @@ use std::time::Duration;
 #[path = "idea.rs"]
 mod idea;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Login {
+    Start,
+    Status,
+    Cancel(u64),
+}
+
+impl Login {
+    fn perform(self, api: &Api) -> Reply {
+        match self {
+            Self::Start => api.post("login", &json!({"service":"chatgpt"})),
+            Self::Status => api.get("login"),
+            Self::Cancel(attempt) => api.post("login/cancel", &json!({"attempt": attempt})),
+        }
+    }
+}
+
 pub enum Action {
     Home(Option<String>),
     Open(String),
@@ -32,6 +49,8 @@ pub enum Action {
     Models,
     Inspect(Page),
     Write(Write),
+    SignIn(Login),
+    RefreshDefaults,
     Refresh,
 }
 
@@ -49,6 +68,8 @@ pub enum Update {
     Search(u64, Reply),
     Archived(Value),
     Tasks(Reply),
+    SignIn(Login, Reply),
+    DefaultsFailed,
     Sent,
     Withdrawn(Value, Vec<(String, Photo)>),
     Branched(String),
@@ -101,6 +122,7 @@ enum SlowJob {
 }
 
 enum BackgroundJob {
+    SignIn(Login),
     Tasks,
     Archived,
     Picture(String),
@@ -166,6 +188,7 @@ fn spawn_background_worker(
                 continue;
             }
             match job {
+                BackgroundJob::SignIn(op) => sink.send_global(Update::SignIn(op, op.perform(&api))),
                 BackgroundJob::Tasks => sink.send(Update::Tasks(api.get("workbench/tasks").map(idea::include))),
                 BackgroundJob::Archived => match api.get("workbench/tasks") {
                     Ok(tasks) => {
@@ -460,6 +483,19 @@ impl Worker {
             Action::Models => {
                 let _ = self.slow.send((self.sink.clone(), self.id.clone(), SlowJob::Models));
             }
+            Action::SignIn(op) => {
+                if self
+                    .background
+                    .send((self.sink.clone(), None, BackgroundJob::SignIn(op)))
+                    .is_err()
+                {
+                    self.sink.send_global(Update::SignIn(op, Err("登录服务不可用".into())));
+                }
+            }
+            Action::RefreshDefaults => match self.overview() {
+                Ok(data) => self.sink.send(Update::Overview(data)),
+                Err(_) => self.sink.send(Update::DefaultsFailed),
+            },
             Action::Refresh => {
                 if let Some(path) = session {
                     self.sink.send(Update::Snapshot(self.api.get(&path)?));

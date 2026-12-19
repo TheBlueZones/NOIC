@@ -32,6 +32,8 @@ mod quote;
 mod search;
 #[path = "sidebar.rs"]
 mod sidebar;
+#[path = "signin.rs"]
+mod signin;
 #[path = "transcript.rs"]
 mod transcript;
 #[path = "turn_result.rs"]
@@ -40,7 +42,7 @@ use search::Field;
 use sidebar::{History, Projects};
 
 const COLUMN: f32 = 760.;
-const LOGIN_HINT: &str = "在终端运行登录命令，完成后刷新。";
+const LOGIN_HINT: &str = "请先登录，草稿会保留。通过终端登录后请刷新。";
 const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始执行，包括调用工具。";
 
 use crate::ripple::{self, Palette, caption, centered, style, tool};
@@ -138,6 +140,7 @@ pub struct App {
     probe: window::Probe,
     bridge: Bridge,
     home: Value,
+    signin: signin::SignIn,
     chat: Conversation,
     navigation: navigation::Navigation,
     archive: Value,
@@ -210,6 +213,7 @@ impl App {
             #[cfg(feature = "window-test")]
             probe: window::Probe::default(),
             home: Value::Null,
+            signin: Default::default(),
             chat: Conversation::default(),
             navigation: Default::default(),
             archive: Value::Null,
@@ -277,6 +281,7 @@ impl App {
             self.move_draft();
         }
         self.disconnected = true;
+        self.signin = Default::default();
         self.library.close();
         self.error = err;
         self.sending = false;
@@ -457,6 +462,8 @@ impl App {
                     self.task_error.clear();
                 }
                 Update::Tasks(Err(e)) => self.task_error = e,
+                Update::SignIn(op, reply) => self.signin_reply(ctx, op, reply),
+                Update::DefaultsFailed => self.error = "未能读取新的连接设置，请刷新".into(),
                 Update::Snapshot(data) => {
                     let id = text(&data["state"]["id"]);
                     if self.sending
@@ -637,7 +644,7 @@ impl App {
                             self.directory(ui);
                             self.draft_settings(ui);
                             if self.home["ready"] == false {
-                                login_command(ui);
+                                login_command(ui, text(&self.home["login_method"]));
                             }
                             if ui.add(caption(ui, "flow", "离线画布")).clicked() {
                                 self.cards.open_studio(0);
@@ -756,8 +763,8 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let auth_hint = self.error == LOGIN_HINT || self.error.starts_with("Not signed in");
                 if self.error == LOGIN_HINT {
-                    ui.weak(LOGIN_HINT);
-                    login_command(ui);
+                    ui.weak(signin::hint(text(&self.home["login_method"])));
+                    login_command(ui, text(&self.home["login_method"]));
                 } else {
                     show_error(ui, &self.error);
                 }
@@ -936,8 +943,12 @@ impl App {
                                 shortcut = Some(Submit::Steer);
                             }
                         }
-                        if !login && !self.loading {
-                            self.model_chip(ui);
+                        if !self.loading {
+                            if login {
+                                self.signin_button(ui);
+                            } else {
+                                self.model_chip(ui);
+                            }
                         }
                         if can_send && let Some(mode) = shortcut {
                             if login {
@@ -1275,6 +1286,7 @@ impl App {
     }
 
     fn panels(&mut self, ctx: &Context) {
+        self.signin_panel(ctx);
         self.project_dialog(ctx);
         self.branch_dialog(ctx);
         if self.show_archive {
@@ -1357,12 +1369,21 @@ fn clean_prompt(text: &str) -> &str {
         .unwrap_or(prompt)
 }
 
-fn login_command(ui: &mut Ui) {
-    let Some(line) = crate::api::cli_line(None) else {
-        ui.weak("请在终端运行 noic login");
+fn login_command(ui: &mut Ui, method: &str) {
+    // Never interpolate a service response into a shell command.
+    let suffix = match method {
+        "" | "chatgpt" => "",
+        "openai" => " openai",
+        "anthropic" => " anthropic",
+        "copilot" => " copilot",
+        _ => return,
+    };
+    let Some(mut line) = crate::api::cli_line(None) else {
+        ui.weak(format!("请在终端运行 noic login{suffix}"));
         return;
     };
-    let id = ui.id().with("copied-login");
+    line.push_str(suffix);
+    let id = ui.id().with(("copied-login", method));
     let now = ui.input(|i| i.time);
     let copied = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|until| now < until);
     let label = if copied {
@@ -2005,6 +2026,7 @@ mod tests {
             #[cfg(feature = "window-test")]
             probe: window::Probe::default(),
             home: Value::Null,
+            signin: Default::default(),
             chat: Conversation::default(),
             navigation: Default::default(),
             archive: Value::Null,

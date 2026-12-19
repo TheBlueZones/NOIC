@@ -29,6 +29,10 @@ boundary around NOIC, and inside it every decision is the model's.
   `~/.noic/native-drafts/`. Disabling this setting stops future reads and writes and leaves prior files in place.
   Attachments and quotes in native drafts stay in memory. The private snapshot store can contain file content
   from multiple sessions. [Test comparisons](test-review.md) follow the same exclusions as undo.
+- **ChatGPT sign-in.** Desktop sign-in opens the OpenAI authorization page in the system browser on request.
+  The local service receives the callback on loopback. Windows using that service share the pending sign-in.
+  Dismissing the dialog keeps it running. Cancelling stops the wait but cannot undo a completed sign-in or
+  revoke access. Avoid sharing the authorization URL or callback URL.
 - **The browser interface is local.** `noic web` listens on 127.0.0.1 and answers only requests that carry the
   token in the address it prints. Whoever has that address while it runs can run commands as you.
 - **MCP servers are yours.** They come from your own `config.json` or, in ACP sessions, from the connected client,
