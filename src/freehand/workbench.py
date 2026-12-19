@@ -263,7 +263,9 @@ GIT = [*session.GIT, "-c", "credential.interactive=false"]
 def git(cwd: Path, *args: str, timeout: int = 20) -> str:
     # stash -u passes its own :/ pathspec to clean. Literal matching would leave untracked files behind.
     literal = [] if args[0] == "stash" else ["--literal-pathspecs"]
-    return run(cwd, [*GIT, *literal, *args], timeout)
+    # Background reviews should not take index.lock just to refresh file timestamps in the index.
+    readonly = ["--no-optional-locks"] if args[0] in {"status", "diff"} else []
+    return run(cwd, [*GIT, *literal, *readonly, *args], timeout)
 
 
 def registered_trees(cwd: Path, timeout: int = 20) -> list[dict[str, str]]:

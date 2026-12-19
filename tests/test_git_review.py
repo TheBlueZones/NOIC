@@ -277,3 +277,17 @@ def test_conflict_in_this_merge_back_is_undone_without_disturbing_either_commit(
         assert not git(folder, "status", "--porcelain")
         assert (folder / "old.txt").read_text() == text
         assert git(folder, "log", "-1", "--format=%s").strip() == text
+
+
+def test_background_review_does_not_refresh_the_index_under_an_ide(client):
+    sid, root = initial(client)
+    path = root / "old.txt"
+    # A build has touched a tracked file, but the content has not changed. A normal 'git status'
+    # would briefly take index.lock and update the stored stat on an otherwise read-only refresh.
+    stamp = path.stat().st_mtime - 5
+    os.utime(path, (stamp, stamp))
+    index = root / ".git" / "index"
+    before = index.read_bytes()
+    status, view = get(client, "git", sid, guard=1)
+    assert status == 200 and not view["files"]
+    assert index.read_bytes() == before
