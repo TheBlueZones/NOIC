@@ -111,8 +111,7 @@
   const QUICK_ZH = { "Commit": "提交", "Commit & push": "提交并推送", "Commit, push & PR": "提交、推送并开 PR",
     "Push": "推送", "Push & create PR": "推送并创建 PR", "Pull": "拉取", "View PR": "查看 PR", "Create PR": "创建 PR",
     "Sync": "同步", "Up to date": "已是最新" };
-  function describe(action) {
-    const s = summary || {};
+  function describe(action, s = summary || {}) {
     const to = s.upstream || (s.remote ? `${s.remote}/${s.branch}` : "");
     return {
       commit: tr(`Commit all ${s.changes} changed files on ${s.branch}`, `提交 ${s.branch} 上全部 ${s.changes} 个改动文件`),
@@ -149,61 +148,76 @@
   function drawAll() { drawHeader(); drawBranch(); }
 
   // ---- the Git action ----------------------------------------------------------------------------------------------
-  async function commitMessage() {
+  async function reviewGit(owner, previous) {
+    if (!stillHere(owner)) return null;
+    const state = await get("git", { guard: "1" });
+    if (!stillHere(owner)) return null;
+    if (!state.guard || state.root !== previous.root || state.branch !== previous.branch
+      || state.upstream !== previous.upstream
+      || (!state.upstream && previous.remote && !state.remotes.includes(previous.remote))) {
+      await refresh({ pr: false });
+      throw new Error(tr("Git status changed. Review the branch and try again.", "Git 状态有变，请核对分支后重试。"));
+    }
+    return state;
+  }
+  async function commitMessage(state, action) {
     // a start the person edits: the conversation's title, or the files it touches (no model writes it)
-    const names = (summary?.changed || []).map((p) => p.split("/").pop());
+    const names = state.files.map((file) => file.path.split("/").pop());
     const title = view.state?.title || (names.length ? `Update ${names.slice(0, 3).join(", ")}`
-      + (summary.changes > 3 ? ` and ${summary.changes - 3} more` : "") : "");
-    return askText(tr("Commit message", "提交说明"), describe(summary?.quick?.action) || "", title,
+      + (names.length > 3 ? ` and ${names.length - 3} more` : "") : "");
+    return askText(tr("Commit message", "提交说明"), describe(action, state), title,
       { action: tr("Continue", "继续"), scoped: true });
   }
   async function runGit(action) {
     const s = summary, owner = recipient();
     if (!s?.repo || summaryFor !== placeKey()) return;
+    if (action === "view-pr") { openUrl(s.pr?.url); return; }
+    const reviewed = await reviewGit(owner, s);
+    if (!reviewed) return;
+    const state = { ...s, ...reviewed, changes: reviewed.files.length };
+    const run = data => post("git", { ...data, guard: state.guard });
     const to = s.upstream || `${s.remote}/${s.branch}`;
     const sure = async (title, detail, act) => stillHere(owner)
       && await confirmDialog(title, detail, act, { scoped: true }) && stillHere(owner);
     let result = null;
     if (action === "commit") {
-      const message = await commitMessage(); if (!message || !stillHere(owner)) return;
-      result = await post("git", { action: "commit-all", message });
+      const message = await commitMessage(state, action); if (!message || !stillHere(owner)) return;
+      result = await run({ action: "commit-all", message });
       toast(tr("Committed", "已提交"));
     } else if (action === "commit-push") {
-      const message = await commitMessage(); if (!message || !stillHere(owner)) return;
+      const message = await commitMessage(state, action); if (!message || !stillHere(owner)) return;
       if (!await sure(tr("Commit and push?", "提交并推送？"), tr(`All changes are committed on ${s.branch} and `
         + `pushed to ${to}.`, `全部改动将提交到 ${s.branch} 并推送到 ${to}。`), tr("Commit & push", "提交并推送"))) return;
-      result = await post("git", { action: "commit-push", message, confirm: true });
+      result = await run({ action: "commit-push", message, confirm: true });
       toast(tr("Committed and pushed", "已提交并推送"));
     } else if (action === "commit-push-pr" || action === "push-pr" || action === "pr") {
-      const message = action === "commit-push-pr" ? await commitMessage() : "";
+      const message = action === "commit-push-pr" ? await commitMessage(state, action) : "";
       if (action === "commit-push-pr" && !message) return;
       const how = s.gh ? tr("with the GitHub CLI (gh)", "使用 GitHub CLI（gh）")
         : tr("on the repository's web page, where you write it", "在仓库网页上，由你填写");
       if (!await sure(tr("Open a pull request?", "发起 PR？"), tr(`${s.branch} is pushed to ${s.remote} and a pull `
         + `request into ${s.default} is opened ${how}.`, `${s.branch} 将推送到 ${s.remote}，并${how}向 ${s.default} `
         + "发起 PR。"), tr("Continue", "继续"))) return;
-      result = await post("git", { action: "create-pr", message, confirm: true });
+      result = await run({ action: "create-pr", message, confirm: true });
       if (result.url) openUrl(result.url);
       toast(result.created ? tr("Pull request opened", "PR 已创建") : tr("Opened the pull request page",
         "已打开 PR 页面"));
     } else if (action === "push") {
       if (!await sure(tr("Push?", "推送？"), tr(`${s.ahead} commits on ${s.branch} go to ${to}.`,
         `${s.branch} 上的 ${s.ahead} 个提交将推送到 ${to}。`), tr("Push", "推送"))) return;
-      result = await post("git", { action: "push-auto", confirm: true });
+      result = await run({ action: "push-auto", confirm: true });
       toast(tr("Pushed", "已推送"));
     } else if (action === "pull") {
       if (!await sure(tr("Pull?", "拉取？"), tr(`Fast-forward ${s.branch} to ${to}.`, `将 ${s.branch} 快进到 ${to}。`),
         tr("Pull", "拉取"))) return;
-      result = await post("git", { action: "pull", confirm: true });
+      result = await run({ action: "pull", confirm: true });
       toast(tr("Pulled", "已拉取"));
-    } else if (action === "view-pr") {
-      openUrl(s.pr?.url);
     } else if (action === "merge-back") {
-      const main = summary.main;
+      const main = s.main;
       if (!await sure(tr("Merge into the main folder?", "合并回主目录？"), tr(`The commits of ${s.branch} are merged `
         + `into the branch checked out in ${short(main)}. A merge that conflicts is undone.`, `${s.branch} 的提交将合并到 `
         + `${short(main)} 当前检出的分支。若有冲突，将撤销合并。`), tr("Merge", "合并"))) return;
-      result = await post("git", { action: "merge-back", confirm: true });
+      result = await run({ action: "merge-back", confirm: true });
       toast(tr(`Merged into ${result.into}`, `已合并到 ${result.into}`));
     }
     await refresh();
@@ -419,18 +433,21 @@
     branchMenu([
       `${tr("On", "当前")} ${s.branch || "HEAD"}${s.changes ? ` · ${s.changes} ${tr("changed", "个改动")}` : ""}`,
     ], others, guard(async (branch) => {
-      if (!stillHere(owner)) return;
-      await post("git", { action: "switch", branch });
+      const state = await reviewGit(owner, s);
+      if (!state) return;
+      await post("git", { action: "switch", branch, guard: state.guard });
       toast(tr(`On ${branch}`, `已切换到 ${branch}`));
       await refresh();
     }), [
       "-",
       [tr("New branch…", "新建分支…"), () => guard(async () => {
+        const state = await reviewGit(owner, s);
+        if (!state) return;
         const name = await askText(tr("New branch", "新建分支"), tr(`From ${s.branch || "HEAD"}; your changes come along.`,
           `基于 ${s.branch || "HEAD"}；未提交的改动会一起带过去。`), suggestBranch(),
         { action: tr("Create", "创建"), scoped: true });
         if (!name || !stillHere(owner)) return;
-        await post("git", { action: "branch", branch: name.trim() }); await refresh();
+        await post("git", { action: "branch", branch: name.trim(), guard: state.guard }); await refresh();
       })()],
       "-",
       [tr("Open the Git panel", "打开 Git 面板"), () => openPanel("git")],

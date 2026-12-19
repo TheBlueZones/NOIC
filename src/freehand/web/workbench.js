@@ -690,12 +690,16 @@
       await load();
     },
     async git(body, sid) {
-      const data = await request("git", {}, sid);
-      if (!active(body)) return;
+      const owner = recipient(), current = () => active(body) && stillHere(owner);
+      const data = await request("git", { guard: "1" }, sid);
+      if (!current()) return;
       const content = el("div", "git-content"), tabs = el("div", "wb-tabs");
       const refresh = () => open("git");
       const op = async (action, extra = {}) => {
-        const result = await post("git", { action, ...extra }, sid);
+        if (!current()) return;
+        const result = await post("git", { action, ...extra, guard: data.guard }, sid);
+        if (action === "commit" && commitDrafts.get(data.root) === extra.message) commitDrafts.delete(data.root);
+        if (!current()) return;
         if (result.output) toast(result.output.slice(-300));
         if (result.path) {
           await addProject(result.path);
@@ -737,17 +741,27 @@
           selection.hidden = true;
           selection.classList.add("git-selection");
           patch.tabIndex = 0;
-          const detail = el("div", "wb-review"), selected = { path: "", staged: false };
-          const show = async (file, staged) => {
-            selected.path = file.path; selected.staged = staged;
-            const diff = await request("git-diff", { path: file.path, staged: staged ? "1" : "0",
-              untracked: file.index === "?" ? "1" : "0" }, sid);
-            if (!active(body)) return;
+          const detail = el("div", "wb-review");
+          let preview = 0;
+          const show = async (file, staged = file.worktree === " ") => {
+            const serial = ++preview;
+            const here = () => current() && detail.isConnected && serial === preview;
+            list.querySelectorAll(".wb-row").forEach((r) => r.classList.toggle("on", r.dataset.path === file.path));
+            detail.replaceChildren(text(tr("Loading…", "加载中…")));
+            let diff;
+            try {
+              diff = await request("git-diff", { path: file.path, staged: staged ? "1" : "0",
+                untracked: file.index === "?" ? "1" : "0" }, sid);
+            } catch (error) {
+              if (here()) detail.replaceChildren(text(error.message, "wb-error"),
+                button(tr("Try again", "重试"), () => show(file, staged)));
+              return;
+            }
+            if (!here()) return;
             // coloured as the conversation's diffs are, and opened with the file rather than below the fold
             patch.innerHTML = diff.patch ? diffHtml(diff.patch) : "";
             if (!diff.patch) patch.textContent = tr("No textual difference.", "没有文本差异。");
             if (diff.cut) patch.append(text(tr("Diff truncated", "差异已截断")));
-            list.querySelectorAll(".wb-row").forEach((r) => r.classList.toggle("on", r.dataset.path === file.path));
             detail.replaceChildren(row(text(tr(staged ? "Staged" : "Working tree", staged ? "已暂存" : "工作目录")),
               button("Preview", () => previewFile(sid, data.root + "/" + file.path)),
               button("Feedback", () => feedback(file.path)),
@@ -759,7 +773,7 @@
               if (check.checked) chosen.add(f.path); else chosen.delete(f.path);
               selection.hidden = !chosen.size;
             });
-            const name = button("", () => show(f, false), "file-name");
+            const name = button("", () => show(f), "file-name");
             const code = `${f.index}${f.worktree}`.trim() || "M";
             name.replaceChildren(el("span", `git-st st-${code[0] === "?" ? "U" : code[0]}`, code), el("span", "",
               f.path));
@@ -789,25 +803,29 @@
             button("Commit staged", async () => {
               if (await confirmDialog("Commit staged files?", "Git hooks and signing run as configured. "
                 + "Only the index is committed.", "Commit")) {
-                const said = message.input.value;
-                commitDrafts.delete(data.root);             // before the panel is drawn again around the commit
-                try { await op("commit", { message: said }); }
-                catch (err) { commitDrafts.set(data.root, said); throw err; }
+                await op("commit", { message: message.input.value });
               }
             }));
           if (data.files.some((f) => `${f.index}${f.worktree}`.includes("U")
             || ["AA", "DD"].includes(`${f.index}${f.worktree}`))) {
             content.append(text("Resolve conflicting files in your editor, then stage."));
           }
-          if (data.files.length) show(data.files[0], false).catch(() => {});
+          if (data.files.length) void show(data.files[0]);
         },
         History() {
           content.replaceChildren();
           const detail = el("pre", "git-patch");
+          let latest = 0;
           for (const line of data.log.split("\n").filter(Boolean)) {
             content.append(button(line, async () => {
-              const found = await request("git-commit", { commit: line.split("\t")[0] }, sid);
-              detail.textContent = found.patch + (found.cut ? "\n[Truncated]" : "");
+              const serial = ++latest;
+              detail.textContent = tr("Loading…", "加载中…");
+              try {
+                const found = await request("git-commit", { commit: line.split("\t")[0] }, sid);
+                if (serial === latest) detail.textContent = found.patch + (found.cut ? "\n[Truncated]" : "");
+              } catch (error) {
+                if (serial === latest) detail.textContent = error.message;
+              }
             }, "commit-row"));
           }
           content.append(detail, el("h3", "", "Stashes"), el("pre", "", data.stashes.join("\n") || "No stashes"));
