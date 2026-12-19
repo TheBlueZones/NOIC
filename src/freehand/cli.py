@@ -730,6 +730,10 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
 
 def cmd_sessions(args: argparse.Namespace) -> int:
     from freehand import session
+    from freehand.terminal_text import one_line
+    if args.search is not None and (args.action != "list" or not args.search.strip()):
+        print("Use --search with a nonempty query when listing sessions.", file=sys.stderr)
+        return 2
     if args.action in ("rm", "export"):
         d = session.find(args.id) if args.id else None
         if d is None:
@@ -745,25 +749,54 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             else:
                 print(text)
             return 0
-        if not args.yes and input(f"Delete session {d.name} ({session.info(d).get('title') or 'untitled'})? [y/N] ").lower() != "y":
+        title = one_line(session.info(d).get("title") or "untitled")
+        if not args.yes and input(f"Delete session {one_line(d.name)} ({title})? [y/N] ").lower() != "y":
             return 1
         import shutil
         from freehand.runtime import calltrace
         shutil.rmtree(d)
         shutil.rmtree(calltrace.trace_dir(d), ignore_errors=True)
-        print(f"Deleted {d.name}")
+        print(f"Deleted {one_line(d.name)}")
         return 0
-    rows = session.all_sessions()
-    if not args.all:
-        rows = [r for r in rows if r.get("cwd") == str(Path.cwd())]
-    for r in rows[: args.limit]:
-        m = r.get("meta") or {}
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["updated"]))
-        where = f"  {r.get('cwd')}" if args.all else ""
-        print(f"{r['id']}  {when}  {m.get('model_calls', 0):>4} calls  {m.get('input_tokens', 0) / 1e6:>6.2f}M in  "
-              f"{(r.get('title') or '(untitled)')[:60]}{where}")
-    if not rows:
-        print("No sessions here yet." if not args.all else "No sessions yet.")
+    return _list_sessions(args)
+
+
+def _list_sessions(args: argparse.Namespace) -> int:
+    from freehand import session
+    from freehand.conversation_search import SearchCache
+    from freehand.terminal_text import one_line
+
+    def count(value: Any) -> int:
+        return value if type(value) is int and 0 <= value < 2**63 else 0
+
+    needle = (args.search or "").strip().lower()
+    search = SearchCache(budget=0)  # A one-shot command visits each conversation at most once.
+    cwd = str(Path.cwd())
+    shown = 0
+    for row in session.all_sessions():
+        if shown >= args.limit:
+            break
+        if not args.all and row.get("cwd") != cwd:
+            continue
+        title = one_line(row.get("title") or "(untitled)")
+        line = ""
+        if needle and not any(needle in field.lower() for field in (title, row["id"], row["cwd"])):
+            line = search.excerpt(row["path"], needle)
+            if not line:
+                continue
+        m = row.get("meta") or {}
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(row["updated"]))
+        where = f"  {one_line(row['cwd'])}" if args.all else ""
+        print(f"{one_line(row['id'])}  {when}  {count(m.get('model_calls')):>4} calls  "
+              f"{count(m.get('input_tokens')) / 1e6:>6.2f}M in  {title[:60]}{where}")
+        if line:
+            print(f"  {one_line(line)}")
+        shown += 1
+    if not shown and args.limit > 0:
+        if needle:
+            print("No matching sessions." if args.all else "No matching sessions here. Try --all for other folders.")
+        else:
+            print("No sessions here yet." if not args.all else "No sessions yet.")
     return 0
 
 
@@ -1289,7 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("action", nargs="?", choices=["list", "export", "rm"], default="list")
     p.add_argument("id", nargs="?", help="session ID (a unique prefix is enough)")
     p.add_argument("--all", action="store_true", help="list sessions from every directory")
-    p.add_argument("--limit", type=int, default=30)
+    p.add_argument("--search", metavar="QUERY", help="filter by session ID, title, folder or visible messages")
+    p.add_argument("--limit", type=int, default=30, help="maximum matching rows to list (default 30)")
     p.add_argument("-o", "--output", help="export: write to this file instead of stdout (.html for a web page)")
     p.add_argument("--html", action="store_true", help="export: a self-contained web page instead of Markdown")
     p.add_argument("-y", "--yes", action="store_true", help="rm: do not ask")

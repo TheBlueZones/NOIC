@@ -24,6 +24,7 @@ noic acp              # ACP v1 over stdio for editors and other clients (see acp
 noic web              # the same sessions in a browser window (see below)
 noic mcp              # MCP servers: list, add (--persistent for long-lived stdio), remove (see below)
 noic sessions         # list (--all), `sessions export <id> [-o page.html]`, `sessions rm <id>`
+noic sessions --all --search "shipping" --limit 5    # find an earlier reply across folders
 noic stats            # token use over the last 7 days, next to Codex and Claude Code from their local logs
 noic doctor           # offline environment and security self-check (no API calls)
 noic gc               # reclaim disk space under ~/.noic (--days 30, --dry-run)
@@ -190,6 +191,11 @@ for the Rust app and [test review](test-review.md) for changes since a specific 
 In a shared `--live` terminal, `/exit` disconnects and `/stop` stops the task.
 `--resume ID` accepts a unique ID prefix. An unknown or ambiguous ID stops the command before it can start a
 new session or send your message. Run `noic sessions --all` to find the full ID.
+
+Use `noic sessions --search "shipping"` to look for an ID, title, folder or visible message. By default the
+list covers this directory. Add `--all` for other folders. Results include archived sessions and are ordered
+by your last message. A match in the conversation shows a short excerpt. The search happens on this machine.
+As with any shell command, avoid putting secrets in the query or sharing sensitive output.
 
 ```bash
 noic web              # opens http://127.0.0.1:<port>/ in your browser; Ctrl-C stops it

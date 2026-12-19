@@ -43,6 +43,7 @@ from rich.text import Text
 from freehand import (DISPLAY_NAME, __version__, attachments, brand, cli, connections, export, hooks, inputs, meter,
                       session, style, tui, usercommands)
 from freehand.runtime import auth, providers
+from freehand.terminal_text import clean
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
@@ -436,19 +437,9 @@ def summary_text(commands: list[str], active: bool) -> Text:
     return t
 
 
-ESCAPES = re.compile(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]"
-                     r"|[\x00-\x08\x0b-\x1f\x7f]")
-
-
 def plain_line(line: str) -> str:
     """A line of a command's output as text to show in a cell grid: its colours and other escapes left out."""
-    return ESCAPES.sub("", line.expandtabs(4))
-
-
-def clean(text: Any) -> str:
-    """Text from the model or a command with terminal control sequences removed: written raw, they act on the
-    terminal (clear the screen, move the cursor, set the clipboard) instead of being read. Newlines and tabs stay."""
-    return ESCAPES.sub("", str(text))
+    return clean(line.expandtabs(4))
 
 
 def paste_lines(data: str) -> int:

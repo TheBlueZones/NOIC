@@ -201,3 +201,58 @@ def test_large_tool_output_does_not_hide_unicode_or_rewound_history(tmp_path):
     hub = server.Hub(tmp_path)
     assert hub.search("special case") and hub.search("visible response")
     assert not hub.search("invisible") and not hub.search("discarded follow up")
+
+
+def test_terminal_search_respects_scope_and_limits_matching_visible_replies(tmp_path, monkeypatch, capsys):
+    from freehand import cli
+    monkeypatch.chdir(tmp_path)
+    old, _ = recorded(tmp_path, [
+        {"kind": "user", "text": "Check"},
+        {"kind": "assistant", "text": "复测 🐋 Shipping at 100"},
+        {"kind": "tool_result", "tool": "bash", "output": "hiddencommand"},
+        {"kind": "reasoning", "text": "hiddenanalysis"},
+        {"kind": "user", "text": "hiddenretracted"},
+        {"kind": "assistant", "text": "hiddenwithdrawn"},
+        {"kind": "rewind", "users": 1},
+    ])
+    new, _ = recorded(tmp_path, [{"kind": "assistant", "text": "unrelated"}])
+    (new / "messages.json").write_text('[{"time": 501, "text": "Unrelated"}]')
+    other = tmp_path / "other"
+    other.mkdir()
+    remote, _ = recorded(other, [{"kind": "assistant", "text": "Shipping in another folder"}])
+    session.set_title(remote, "Other folder")
+    (remote / "messages.json").write_text('[{"time": 210, "text": "Search"}]')
+    assert cli.main(["sessions", "--search", "SHIPPING", "--limit", "1"]) == 0
+    local = capsys.readouterr().out
+    assert old.name in local and "复测 🐋 Shipping at 100" in local and remote.name not in local
+    assert cli.main(["sessions", "--search", "shipping", "--all"]) == 0
+    everywhere = capsys.readouterr().out
+    assert everywhere.index(remote.name) < everywhere.index(old.name) and new.name not in everywhere
+    for query in ("Other folder", str(other), remote.name):
+        assert cli.main(["sessions", "--all", "--search", query]) == 0
+        assert remote.name in capsys.readouterr().out
+    assert cli.main(["sessions", "--all", "--search", "hidden"]) == 0
+    assert "No matching sessions" in capsys.readouterr().out
+
+
+def test_terminal_session_listing_survives_damaged_counts_and_strips_control_sequences(tmp_path, monkeypatch, capsys):
+    from freehand import cli
+    monkeypatch.chdir(tmp_path)
+    folder, _ = recorded(tmp_path, [{"kind": "assistant", "text": "receipt:\x1b[2Jproof\x07"}])
+    session.set_title(folder, "a\x1b]52;fake\x07title\nsecond")
+    (folder / ".state").mkdir(exist_ok=True)
+    (folder / ".state" / "meta.json").write_text('{"input_tokens":{}, "model_calls":[]}')
+    assert cli.main(["sessions"]) == 0
+    row = capsys.readouterr().out
+    assert len(row.splitlines()) == 1 and "atitle second" in row and "0 calls" in row
+    assert cli.main(["sessions", "--search", "receipt"]) == 0
+    hits = capsys.readouterr().out
+    assert "receipt:proof" in hits and "\x1b" not in hits and "\x07" not in hits
+
+
+def test_search_argument_never_turns_into_a_delete_or_export(tmp_path, capsys):
+    from freehand import cli
+    folder, _ = recorded(tmp_path, [{"kind": "assistant", "text": "keep this"}])
+    for action in ("rm", "export"):
+        assert cli.main(["sessions", action, folder.name, "--search", "mistake", "-y"]) == 2
+        assert "--search" in capsys.readouterr().err and folder.exists()
