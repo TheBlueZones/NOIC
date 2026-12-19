@@ -692,7 +692,7 @@ function askText(title, text, value = "", { secret = false, action = "OK" } = {}
   });
 }
 
-function confirmDialog(title, text, action, { danger = false, extra = null } = {}) {
+function confirmDialog(title, text, action, { danger = false, extra = null, scoped = false } = {}) {
   return openDialog((box, done) => {
     box.append(el("h2", "", title), el("p", "", text));
     if (extra) box.append(extra);
@@ -702,7 +702,7 @@ function confirmDialog(title, text, action, { danger = false, extra = null } = {
     ok.addEventListener("click", () => done(true));
     row.append(cancel, ok);
     box.append(row);
-  });
+  }, scoped ? "session-confirm" : "");
 }
 
 // ---- the conversation ---------------------------------------------------------------------------------------------
@@ -3547,7 +3547,9 @@ function stopListening() {
   view.assetTimer = null;
   view.assetTicket = "";
   notice("");
-  if (dialog.open && dialog.classList.contains("rewind-dialog")) dialogResolve?.(null);
+  if (dialog.open && (dialog.classList.contains("rewind-dialog") || dialog.classList.contains("session-confirm"))) {
+    dialogResolve?.(null);
+  }
   view.reconnecting = false;
   if (view.stream) view.stream.close();
   view.stream = null;
@@ -4173,12 +4175,12 @@ function withFiles(text, files) {
 }
 
 // Images kept with the session (a message's, given back by a rewind) into the input again.
-async function attachStored(names) {
-  const sid = view.session, key = draftKey(), images = view.images;
-  const reads = (names || []).map((name) => ({ name, key, image: true }));
+async function attachStored(names, sid) {
+  const images = sid === view.session ? view.images : draftImages[sid] || [];
+  const reads = names.map((name) => ({ name, key: sid, image: true }));
   attachmentReads.push(...reads);
-  draftImages[key] = images;
-  drawThumbs();
+  draftImages[sid] = images;
+  if (sid === view.session) drawThumbs();
   for (const read of reads) {
     try {
       const response = await fetch(`/api/sessions/${sid}/images/${read.name}`,
@@ -4193,12 +4195,13 @@ async function attachStored(names) {
       });
       if (!read.cancelled) {
         images.push({ name: read.name, data, size: blob.size, url: URL.createObjectURL(blob) });
-        draftImages[key] = images;
+        draftImages[sid] = images;
         attachmentReads.splice(attachmentReads.indexOf(read), 1);
       }
     } catch { if (!read.cancelled) read.error = "This image could not be read back"; }
-    if (draftKey() === key) drawThumbs();
+    if (sid === view.session) drawThumbs();
   }
+  saveDrafts();
 }
 
 function syncOutbox() {
@@ -4696,6 +4699,14 @@ const rememberModel = (picked, connection = pickerConnection()) => {
   keepModelList("recent", connection, [picked, ...recent].slice(0, 8));
 };
 
+async function configureSession(key, value) {
+  const owner = recipient();
+  const reply = await api(at("config"), { key, value });
+  if (!stillHere(owner)) return false;
+  setState(reply.state);
+  return true;
+}
+
 const chooseModel = guard(async (picked) => {
   closeMenus();
   input.focus();                                      // back to writing the message the model was picked for
@@ -4706,23 +4717,25 @@ const chooseModel = guard(async (picked) => {
     if (fitted !== before) chooseNext("reasoning_effort", fitted);
     toast(`model: ${picked}, for this new session${effortChange(before, picked)}`);
   } else if (picked !== modelNow() || view.state.pending?.model) {
-    setState((await api(at("config"), { key: "model", value: picked })).state);
+    if (!(await configureSession("model", picked))) return;
     toast((view.state.busy ? `model: ${picked}, from your next message` : `model: ${picked}`)
       + (view.state.busy ? "" : effortChange(before, picked)));
   }
   rememberModel(picked);
-});
+}, true);
 
 // Picking another connection's model on the new-session page makes that connection the default, as Settings'
 // "Make default" does, and keeps the picked model pending for the first message. A connection that has no default
 // model (the server's own rule: its saved model, or the provider's default) is activated with the picked model in
 // one request; the server sets only the model on the stored profile, so edits made elsewhere are never overwritten.
 const chooseConnectionModel = guard(async (connection, model) => {
+  const owner = recipient();
   const hasDefault = Boolean(connection.config.model || connection.default_model);
   await api("/api/workbench/connection", { operation: "activate", id: connection.id,
     ...(hasDefault ? {} : { model }) });
-  closeMenus();
-  const data = await loadOverview();                // the new default's models and scope, before the pick is set
+  if (stillHere(owner)) closeMenus();
+  const data = await loadOverview();
+  if (!stillHere(owner)) return;
   chooseNext("model", model, data.models_scope);    // the pick's own answer: a newer reload cannot take it away
   rememberModel(model, connection.id);
   toast(hasDefault ? `New conversations will use ${connection.name} with ${model}`
@@ -4732,9 +4745,9 @@ const chooseConnectionModel = guard(async (connection, model) => {
 
 const setEffort = guard(async (effort) => {
   if (!view.session) chooseNext("reasoning_effort", effort);
-  else setState((await api(at("config"), { key: "reasoning_effort", value: effort })).state);
+  else if (!(await configureSession("reasoning_effort", effort))) return;
   input.focus();
-});
+}, true);
 const effortNow = () => (view.state ? view.state.pending?.reasoning_effort || view.state.reasoning_effort
   : nextModel().reasoning_effort);
 // The efforts a model takes at this service. The server lists them for the open session's model, the default one
@@ -5203,11 +5216,13 @@ const showChanges = guard(async (commit, to, background = false, testId = null) 
   drawChanges(same);
 });
 async function revertFiles(paths) {
+  const owner = recipient();
   const sure = await confirmDialog(`Revert ${paths.length === 1 ? paths[0] : plural(paths.length, "file")}?`,
     `Back as ${paths.length === 1 ? "it was" : "they were"} ${since(diffData?.data?.label)}. The other files keep `
-    + "their changes; the model is told with your next message.", "Revert", { danger: true });
-  if (!sure) return;
+    + "their changes; the model is told with your next message.", "Revert", { danger: true, scoped: true });
+  if (!sure || !stillHere(owner)) return;
   const done = await api(at("revert-files"), { paths });
+  if (!stillHere(owner)) return;
   toast(done.files.length ? `Reverted ${plural(done.files.length, "file")}` : "Nothing to revert");
   showChanges(null, null, true);
 }
@@ -5350,7 +5365,9 @@ function drawChanges(preserve = true) {
 const undo = guard(async () => {
   if (!view.session || !view.state) { toast("no session yet"); return; }
   if (view.state.busy) { toast("this waits until the model is done"); return; }
+  const owner = recipient();
   const data = await api(at("changes"));
+  if (!stillHere(owner)) return;
   if (data.off) { notice(data.off); return; }
   if (!data.files.length) { toast("no file has changed since your last message"); return; }
   const verbs = { A: "remove ", M: "restore", D: "restore" };
@@ -5359,14 +5376,15 @@ const undo = guard(async () => {
   listing.style.whiteSpace = "pre";
   const about = `The files go back to how they were before “${data.label}”. `
     + "The model is told with your next message.";
-  const sure = await confirmDialog("Undo these changes?", about, "Yes, restore these files", { extra: listing });
-  if (!sure) return;
+  const sure = await confirmDialog("Undo these changes?", about, "Yes, restore these files",
+    { extra: listing, scoped: true });
+  if (!sure || !stillHere(owner)) return;
   const done = await api(at("undo"), {});
+  if (!stillHere(owner)) return;
   setState(done.state);
   toast(`${plural(done.files.length, "file")} restored`);
   await refreshChanged();
-  if (view.drawer === "changes" && !view.drawerCommit) showChanges();   // what is left to undo, if anything
-});
+}, true);
 
 async function rewindPreview(id, n) {
   const base = `/api/sessions/${id}`;
@@ -5532,6 +5550,17 @@ function restoreUserMessage(text) {
   drawThumbs();
 }
 
+// A completed rewind removed the message on disk. Even after a switch its files and pictures need a draft.
+async function restoreRewound(id, text, pictures) {
+  if (text && id === view.session) restoreUserMessage(text);
+  else if (text) {
+    const message = splitMessageFiles(text);
+    const existing = draftFiles[id] || [];
+    returnSubmission(id, message.text, message.files.filter(f => !existing.some(item => item.path === f.path)));
+  }
+  if (pictures?.length) await attachStored(pictures, id);
+}
+
 const rewind = guard(async (n, text) => {
   if (!view.state) return;
   const id = view.session, load = sessionLoad;
@@ -5548,11 +5577,11 @@ const rewind = guard(async (n, text) => {
   const choice = await confirmRewind(id, n);
   if (!choice || !current()) return;
   const done = await api(`/api/sessions/${id}/rewind`, { n, what: choice.what, force: choice.force });
-  if (!current()) return;
-  if (done.conversation) drawHistory(done.history);
-  setState(done.state);
-  if (done.text) restoreUserMessage(done.text);
-  if (done.pictures && done.pictures.length) await attachStored(done.pictures);   // its images, back with it
+  if (current()) {
+    if (done.conversation) drawHistory(done.history);
+    setState(done.state);
+  }
+  await restoreRewound(id, done.text, done.pictures);
   if (!current()) return;
   keepDraft();
   const overwritten = done.overwritten || [];
@@ -5582,7 +5611,7 @@ const tryAgain = guard(async (n, text) => {
   const id = view.session, load = sessionLoad;
   const current = () => view.session === id && sessionLoad === load;
   const done = await api(at("rewind"), { n, what: "conversation" });
-  if (!current()) return;
+  if (!current()) return restoreRewound(id, text, done.pictures);
   drawHistory(done.history);
   setState(done.state);
   const pictures = done.pictures || [];
@@ -5591,25 +5620,24 @@ const tryAgain = guard(async (n, text) => {
   try {
     await api(at("message"), { text, pictures });
   } catch (err) {
-    if (!current()) return;
-    view.sentPics = null;
-    restoreUserMessage(text);                        // rewound but not sent: keep its files out of the editable text
-    await attachStored(pictures);
+    if (current()) view.sentPics = null;
+    await restoreRewound(id, text, pictures);
     throw err;
   }
   if (!current()) return;
   view.turnStart = Date.now();
   if (view.state === sentState) setState({ ...view.state, busy: true, stopping: false });
   input.focus();
-});
+}, true);
 
 const branch = guard(async (n) => {
   if (view.state && view.state.busy) { toast("this waits until the model is done"); return; }
+  const owner = recipient();
   const done = await api(at("branch"), { n });
-  await openSession(done.id);
-  loadOverview();
+  if (!stillHere(owner) || !(await openSession(done.id))) return;
+  loadOverview().catch(() => {});
   toast("branched into a new chat");
-});
+}, true);
 
 function pickRewind() {
   const mine = [...log.querySelectorAll(".you .back")];
@@ -6414,6 +6442,7 @@ $("title").addEventListener("keydown", (event) => {
 $("title").addEventListener("click", () => {
   const title = $("title");
   if (!view.session || title.isContentEditable) return;
+  const owner = recipient();
   title.contentEditable = "true";
   title.focus();
   document.getSelection().selectAllChildren(title);
@@ -6422,10 +6451,14 @@ $("title").addEventListener("click", () => {
     title.removeEventListener("keydown", keys);
     const cur = view.state?.title || "";
     const name = title.textContent.trim();
-    if (!save || !view.session || !name || name === cur) { title.textContent = cur || "New conversation"; return; }
-    setState((await api(at("title"), { title: name })).state);
-    loadOverview();
-  });
+    if (!save || !stillHere(owner) || !name || name === cur) {
+      title.textContent = cur || "New conversation";
+      return;
+    }
+    const data = await api(at("title"), { title: name });
+    if (stillHere(owner)) setState(data.state);
+    loadOverview().catch(() => {});
+  }, true);
   const keys = (event) => {
     if (composing(event)) return;
     if (event.key === "Enter") { event.preventDefault(); title.blur(); }
