@@ -874,13 +874,15 @@ class Hub:
             return {"id": c.dir.name, "title": record.get("title") or "", "project": session.project_path(record),
                     "revision": before}
 
-    def remove(self, sid: str, expected: str | None = None) -> dict[str, str]:
+    def remove(self, sid: str, expected: str | None = None, *, preserve_id: bool = False) -> dict[str, str]:
         """Take a session out of the list. Its directory is moved to trash/ under Freehand's home, not deleted."""
         c = self.controller(sid)
         with c.lock:
             owned = self.removable(c)
             try:
-                target, revision = session.trash_with_receipt(c.dir, expected)
+                target, revision = session.trash_with_receipt(c.dir, expected, preserve_id=preserve_id)
+            except session.TrashCollision as exc:
+                raise ApiError(409, str(exc), "trash_collision") from None
             except session.RemovalChanged as exc:
                 raise ApiError(409, str(exc), "session_changed") from None
             except (OSError, RuntimeError) as exc:
@@ -1507,7 +1509,7 @@ class Handler(BaseHTTPRequestHandler):
                 revision = data.get("revision")
                 if "revision" in data and (not isinstance(revision, str) or not revision):
                     raise ApiError(400, "Review this conversation before moving it to Trash.")
-                receipt = hub.remove(parts[2], revision)
+                receipt = hub.remove(parts[2], revision, preserve_id=data.get("preserve_id") is True)
                 return {"ok": True, "trash": receipt} if data.get("receipt") is True else {"ok": True}
             if action == "interrupt":
                 c.interrupt()

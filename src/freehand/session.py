@@ -871,6 +871,10 @@ def trash_lock() -> Iterator[None]:
         yield
 
 
+class TrashCollision(RuntimeError):
+    pass
+
+
 class RemovalChanged(RuntimeError):
     def __init__(self) -> None:
         super().__init__("This conversation changed. Review it before moving it to Trash.")
@@ -900,7 +904,7 @@ def trash(d: Path) -> Path:
     return trash_with_receipt(d)[0]
 
 
-def trash_with_receipt(d: Path, expected: str | None = None) -> tuple[Path, str]:
+def trash_with_receipt(d: Path, expected: str | None = None, *, preserve_id: bool = False) -> tuple[Path, str]:
     """Identify this exact move for Undo before another client can restore or replace it."""
     import shutil
     with trash_lock(), removal_lock(d):
@@ -913,6 +917,8 @@ def trash_with_receipt(d: Path, expected: str | None = None) -> tuple[Path, str]
         stamp = int(time.time())
         # shutil.move would silently nest a conversation inside an existing directory.
         while target.exists() or target.is_symlink():
+            if preserve_id:
+                raise TrashCollision("A conversation with this ID is already in Trash. No entries were changed.")
             target = target.with_name(f"{d.name}-{stamp}")
             stamp += 1
         # A fresh file identity distinguishes successive deletions even on coarse filesystem clocks.

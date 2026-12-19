@@ -864,3 +864,17 @@ def test_trash_confirmation_also_checks_the_history_and_stops_for_live_shells(cl
     finally:
         controller.shell_proc = None
     assert (controller.dir / "session.json").exists()
+
+
+def test_client_with_drafts_keyed_by_session_can_require_the_same_id_after_restore(client):
+    import shutil
+    sid = create(client)
+    path = f"/api/sessions/{sid}"
+    older = session.sessions_dir().parent / "trash" / sid
+    shutil.copytree(session.sessions_dir() / sid, older)
+    session.set_title(older, "previous")
+    review = client.request(path + "/removal")[1]
+    status, error = client.request(path + "/delete", {"revision": review["revision"], "preserve_id": True})
+    assert status == 409 and error["code"] == "trash_collision"
+    assert client.request(path + "/removal")[1]["revision"] == review["revision"]
+    assert [row["title"] for row in get(client, "trash")[1]["items"]] == ["previous"]
