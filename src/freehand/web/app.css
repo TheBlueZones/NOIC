@@ -119,7 +119,7 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 .grow { flex: 1; }
 
 /* ---- layout ---- */
-#app { display: grid; grid-template-columns: 264px minmax(0, 1fr); height: 100%; }
+#app { display: grid; grid-template-columns: 264px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); height: 100%; }
 #app.drawer { grid-template-columns: 264px minmax(0, 1fr) minmax(380px, 42%); }
 #side { background: var(--side); border-right: 1px solid var(--hair); padding: 16px 12px 12px; display: flex;
         flex-direction: column; gap: 8px; min-height: 0; }
@@ -211,6 +211,9 @@ section.folded > :not(.side-head, .side-mark) { display: none; }
 .proj .all:hover:not(:disabled), #conversation-list .all:hover:not(:disabled) { color: var(--ink); }
 #sessions .row { position: relative; display: flex; align-items: baseline; gap: 8px; padding: 5px 8px 5px 24px;
                  border-radius: 8px; cursor: pointer; }
+/* Only single-line rows have a predictable height while out of view. Search snippets can wrap. */
+#sessions .row:not(.hit) { content-visibility: auto; contain-intrinsic-block-size: auto 21px; }
+#sessions .all[aria-disabled] { opacity: .7; cursor: progress; }
 /* a conversation's row keeps room on its left for its dot (working, finished), as a project's rows do: the dot
    sat on the first letters of the title */
 #session-search > .row:not(.project), #conversation-list .row { padding-left: 24px; }
@@ -226,7 +229,9 @@ section.folded > :not(.side-head, .side-mark) { display: none; }
 #sessions .row .x { position: absolute; right: 3px; top: 3px; width: 24px; height: 24px; display: none; }
 #sessions .row:hover .x, #sessions .row:focus-within .x, #sessions .row .x.open { display: inline-flex; }
 @media (hover: none) {                                 /* a phone: the menu of a session not open is in reach */
-  #sessions .row .x { display: inline-flex; position: static; flex: none; }
+  #sessions .row { padding-block: 3px; align-items: center; }
+  #sessions .row:not(.hit) { contain-intrinsic-block-size: auto 32px; }
+  #sessions .row .x { display: inline-flex; position: static; flex: none; width: 32px; height: 32px; }
   #sessions .row .meta { display: none; }
 }
 #sessions .row:hover .meta, #sessions .row:focus-within .meta, #sessions .row:has(.x.open) .meta { visibility: hidden; }
@@ -268,6 +273,27 @@ section.folded > :not(.side-head, .side-mark) { display: none; }
 #service-card .left { font-variant-numeric: tabular-nums; font-weight: 500; }
 #service-card .when { grid-column: 2 / -1; margin-bottom: 6px; font-size: 11.5px; color: var(--muted); }
 .side-foot #about { padding-right: 8px; }
+
+/* In a short window the usual three actions and three pinned headings can consume the entire list. */
+@media (max-height: 500px), (max-width: 1000px) and (max-height: 600px) {
+  #side { padding-block: 7px; gap: 5px; }
+  .brand { padding-block: 0; }
+  .logo img { height: 22px; }
+  .primary-nav { flex-direction: row; align-items: center; margin-bottom: 4px; gap: 2px; }
+  .primary-nav button { flex: none; padding: 6px 9px; gap: 6px; }
+  .primary-nav .new { flex: 1; min-width: 0; }
+  .primary-nav .new span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .primary-nav kbd, #quick span, #inbox span:not(.badge) { display: none; }
+  .side-foot { padding-top: 0; }
+}
+@media (max-height: 420px) {
+  .side-head { position: static; }
+  #sessions > section:not([hidden]) ~ section > .side-mark { height: 6px; }
+}
+@media (max-height: 310px) {
+  #side { overflow-y: auto; }
+  #sessions { min-height: 110px; }
+}
 
 main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%;
        background: var(--bg); }

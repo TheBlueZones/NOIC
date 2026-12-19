@@ -3103,9 +3103,7 @@ function orderSessions(sessions) {
   return [...sessions].sort((a, b) => rank(a) - rank(b) || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
 }
 
-function sessionRow(s, meta) {
-  const unread = unreadRow(s);
-  const drafted = !s.busy && !unread && hasDraft(s.id);
+function sessionRow(s, meta, unread, drafted) {
   const row = el("div", "row" + (s.id === view.session ? " current" : "") + (s.busy ? " busy" : "")
     + (s.pinned ? " pinned" : ""));
   row.setAttribute("role", "button");
@@ -3133,7 +3131,7 @@ function sessionRow(s, meta) {
   more.type = "button";
   more.setAttribute("aria-label", `Menu of ${s.title || "this session"}`);
   more.dataset.menu = `session:${s.id}`;
-  if (document.querySelector(".pop") && view.menuFrom?.dataset.menu === more.dataset.menu) more.classList.add("open");
+  if (view.menuFrom?.dataset.menu === more.dataset.menu && document.querySelector(".pop")) more.classList.add("open");
   more.append(icon("more"));
   more.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -3162,17 +3160,19 @@ function sessionRow(s, meta) {
     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {    // through the list, as in a menu
       event.preventDefault();
-      const rows = [...$("sessions").querySelectorAll(".row")];
+      const rows = [...$("sessions").querySelectorAll(".row")].filter((r) => !r.closest("section.folded, [hidden]"));
       const next = rows[rows.indexOf(row) + (event.key === "ArrowDown" ? 1 : -1)];
-      if (next) next.focus(); else if (event.key === "ArrowUp" && !find.parentNode.hidden) find.focus();
+      if (next) focusSidebarRow(next);
+      else if (event.key === "ArrowUp" && !find.parentNode.hidden) find.focus();
     }
   });
   return row;
 }
 
-function projectHead(p, open) {
+function projectHead(p, open, working, fresh) {
   const head = el("div", "proj-head");
   head.setAttribute("role", "button");
+  head.setAttribute("aria-expanded", String(open));
   head.tabIndex = 0;
   head.title = short(p.path) + (p.missing ? " (this folder is gone)" : "");
   const tools = el("span", "tools");
@@ -3199,18 +3199,14 @@ function projectHead(p, open) {
   head.append(mark, el("span", "name", p.name), tools);
   // folded, a project still says that a conversation in it is working, or has finished since it was looked at:
   // its rows, which say so, are out of sight
-  if (!open) {
-    const working = p.sessions.filter((s) => s.busy).length;
-    const fresh = p.sessions.filter(unreadRow).length;
-    if (working || fresh) {
-      const dot = el("span", "dot " + (working ? "working" : "unread"));
-      if (working) dot.style.animationDelay = `-${(Date.now() % 5200) / 1000}s`;
-      dot.title = working ? `${plural(working, "conversation")} working`
-        : `${plural(fresh, "conversation")} finished since you last looked`;
-      dot.setAttribute("role", "img");
-      dot.setAttribute("aria-label", dot.title);
-      head.querySelector(".name").after(dot);
-    }
+  if (working || fresh) {
+    const dot = el("span", "dot " + (working ? "working" : "unread"));
+    if (working) dot.style.animationDelay = `-${(Date.now() % 5200) / 1000}s`;
+    dot.title = working ? `${plural(working, "conversation")} working`
+      : `${plural(fresh, "conversation")} finished since you last looked`;
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", dot.title);
+    head.querySelector(".name").after(dot);
   }
   const fold = () => {
     if (open) view.folded.add(p.path); else view.folded.delete(p.path);
@@ -3224,35 +3220,113 @@ function projectHead(p, open) {
     tools.querySelector("button").click();
   });
   head.addEventListener("keydown", (event) => {
-    if ((event.key === "Enter" || event.key === " ") && event.target === head) { event.preventDefault(); fold(); }
+    if (event.target !== head) return;
+    if (event.key === "Enter" || event.key === " " || event.key === (open ? "ArrowLeft" : "ArrowRight")) {
+      event.preventDefault();
+      fold();
+    }
   });
   return head;
 }
 
-function appendSessions(box, group) {
+// Keep unchanged rows attached across polls, including between pointer-down and pointer-up. Scope identity to
+// the parent list: a pinned copy of a conversation and the same conversation in its folder are separate controls.
+const sidebarEntries = new WeakMap();
+function updateRows(parent, build) {
+  const previous = sidebarEntries.get(parent) || new Map(), next = new Map();
+  build((key, properties, create) => {
+    const signature = JSON.stringify(properties);
+    let entry = previous.get(key);
+    if (!entry || entry.signature !== signature) entry = { signature, node: create() };
+    next.set(key, entry);
+    return entry.node;
+  });
+  for (const [key, entry] of previous) if (next.get(key) !== entry) entry.node.remove();
+  let cursor = parent.firstChild;
+  for (const { node } of next.values()) {
+    if (node === cursor) cursor = node.nextSibling;
+    else if (node.parentNode === parent && parent.moveBefore) parent.moveBefore(node, cursor);
+    else parent.insertBefore(node, cursor);
+  }
+  sidebarEntries.set(parent, next);
+}
+
+function placeSession(place, s, meta, query = "") {
+  const unread = unreadRow(s), drafted = !s.busy && !unread && hasDraft(s.id);
+  const props = [s.title, s.busy, s.pinned, s.archived, s.id === view.session, unread, drafted, meta, s.line, query];
+  place(`session:${s.id}`, props, () => {
+    const row = sessionRow(s, meta, unread, drafted);
+    if (query && s.line) {
+      row.classList.add("hit");
+      row.querySelector(".name").after(hitLine(s.line, query, 12));
+    }
+    return row;
+  });
+}
+
+function focusSidebarRow(row) {
+  row.focus({ preventScroll: true });
+  revealSidebarRow(row);
+}
+
+function revealSidebarRow(row) {
+  const root = $("sessions"), bounds = root.getBoundingClientRect(), box = row.getBoundingClientRect();
+  // Native scrolling treats rows under the sticky section headings as visible.
+  const sections = SECTIONS.map($).filter((section) => !section.hidden);
+  const at = sections.findIndex((section) => section.contains(row));
+  let top = bounds.top, bottom = bounds.bottom;
+  sections.forEach((section, i) => {
+    const head = section.querySelector(".side-head");
+    const height = getComputedStyle(head).position === "sticky" ? head.offsetHeight : 0;
+    if (i <= at) top += height;
+    else bottom -= height;
+  });
+  if (box.top < top) root.scrollTop += box.top - top;
+  else if (box.bottom > bottom) root.scrollTop += box.bottom - bottom;
+}
+
+function moreButton(label, expand) {
+  const all = el("button", "all", label);
+  all.type = "button";
+  all.addEventListener("click", guard(async () => {
+    // Keep keyboard focus on the button during the request, including when retrying a failed load.
+    if (all.getAttribute("aria-disabled") === "true") return;
+    all.setAttribute("aria-disabled", "true");
+    try { await expand(); }
+    finally { all.removeAttribute("aria-disabled"); }
+  }));
+  return all;
+}
+
+function appendSessions(place, group) {
   const sessions = orderSessions(group.sessions);
   const at = sessions.findIndex((s) => s.id === view.session);
   const count = view.unfolded.has(group.path) ? sessions.length : Math.max(SHOWN, at + 1);
-  for (const s of sessions.slice(0, count)) box.append(sessionRow(s, when(s.updated)));
+  for (const s of sessions.slice(0, count)) placeSession(place, s, when(s.updated));
   if (!group.sessions.length) {
     const kind = group.path === null ? "conversations" : "sessions";
-    box.append(el("div", "none", group.archived ? `Only archived ${kind}` : `No ${kind} yet`));
+    const label = group.archived ? `Only archived ${kind}` : `No ${kind} yet`;
+    place("empty", label, () => el("div", "none", label));
   }
   if (group.count > count) {
-    const all = el("button", "all", `Show ${group.count - count} more`);
-    all.type = "button";
-    all.addEventListener("click", guard(async () => {
-      const had = view.unfolded.has(group.path);
-      view.unfolded.add(group.path);
-      if (had || group.sessions.length >= group.count) drawSessions();
-      else { all.disabled = true; await loadOverview(); }      // the rest of them, from the server
-    }));
-    box.append(all);
+    place("more", [group.count, count, sessions.length], () => {
+      return moreButton(`Show ${group.count - count} more`, async () => {
+        const had = view.unfolded.has(group.path);
+        view.unfolded.add(group.path);
+        if (had || sessions.length >= group.count) drawSessions();
+        else {
+          try { await loadOverview(); }
+          catch (err) { view.unfolded.delete(group.path); throw err; }
+        }
+      });
+    });
   } else if (view.unfolded.has(group.path) && group.count > SHOWN) {
-    const fewer = el("button", "all", "Show fewer");
-    fewer.type = "button";
-    fewer.addEventListener("click", () => { view.unfolded.delete(group.path); drawSessions(); });
-    box.append(fewer);
+    place("fewer", null, () => {
+      const fewer = el("button", "all", "Show fewer");
+      fewer.type = "button";
+      fewer.addEventListener("click", () => { view.unfolded.delete(group.path); drawSessions(); });
+      return fewer;
+    });
   }
 }
 
@@ -3261,12 +3335,22 @@ function drawSessions() {
   if (view.filter && view.found?.hits) rows.push(...view.found.hits);
   observeSessions(rows);
   const active = document.activeElement, root = $("sessions"), scroll = root.scrollTop;
-  const focused = root.contains(active) ? active.closest?.(".row") : null;
+  const focused = root.contains(active) ? active.closest?.(".row, .proj-head") : null;
   const menu = focused?.querySelector("[data-menu]")?.dataset.menu;
+  const list = focused?.closest("#pinned-list, #conversation-list, #project-list, #session-search");
+  const index = focused ? [...focused.querySelectorAll("button")].indexOf(active) : -1;
+  const pager = root.contains(active) && active.matches(".all") ? active.parentElement : null;
+  const selector = ":scope > .row, :scope > .proj > .proj-head";
+  const count = pager?.querySelectorAll(selector).length;
   drawSessionLists();
-  if (menu) {
-    const button = [...root.querySelectorAll("[data-menu]")].find((b) => b.dataset.menu === menu);
-    const target = active.tagName === "BUTTON" ? button : button?.closest(".row");
+  if (pager?.isConnected && !active.isConnected) {
+    const visible = pager.querySelectorAll(selector);
+    const next = visible[count] || pager.querySelector(":scope > .all") || visible[visible.length - 1];
+    if (next) focusSidebarRow(next);
+  } else if (menu && list && document.activeElement !== active) {
+    const button = [...list.querySelectorAll("[data-menu]")].find((b) => b.dataset.menu === menu);
+    const row = button?.closest(".row, .proj-head");
+    const target = row?.querySelectorAll("button")[index] || row;
     target?.focus({ preventScroll: true });
     root.scrollTop = scroll;
   }
@@ -3275,10 +3359,6 @@ function drawSessions() {
 function drawSessionLists() {
   const conversations = $("conversation-list"), list = $("project-list"), results = $("session-search");
   const pinnedList = $("pinned-list");
-  pinnedList.replaceChildren();
-  conversations.replaceChildren();
-  list.replaceChildren();
-  results.replaceChildren();
   const q = view.filter.trim().toLowerCase();
   // conversations outside a project are listed once there are some: an empty heading is not worth its room
   const loose = view.overview?.no_project;
@@ -3291,52 +3371,63 @@ function drawSessionLists() {
   stackHeads();
   const projects = view.overview?.projects || [];
   if (q) {                                            // search spans both lists, including their archived sessions
+    for (const hidden of [pinnedList, conversations, list]) updateRows(hidden, () => {});
     const found = view.found && view.found.q === q ? view.found : null;
     const named = found ? found.projects : projects.filter((p) => p.name.toLowerCase().includes(q) && !p.missing);
-    for (const p of named) {
-      const row = el("div", "row project");
-      row.setAttribute("role", "button");
-      row.tabIndex = 0;
-      row.title = short(p.path);
-      row.append(icon("chev"), el("span", "name", p.name), el("span", "meta", plural(p.count || 0, "session")));
-      const go = () => { search(false); openFolder(p.path); };
-      row.addEventListener("click", go);
-      row.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); go(); } });
-      results.append(row);
-    }
     const hits = found ? found.hits.map((s) => [s, s.project])
       : sessionGroups(view.overview).flatMap((p) => p.sessions.filter((s) => (s.title || "").toLowerCase().includes(q)
         || p.name.toLowerCase().includes(q)).map((s) => [s, p.name])).sort((a, b) => b[0].asked - a[0].asked);
-    for (const [s, name] of hits) {
-      const row = results.appendChild(sessionRow(s, name));
-      if (s.line) { row.classList.add("hit"); row.querySelector(".name").after(hitLine(s.line, q, 12)); }
-    }
-    if (!hits.length && !named.length) results.append(el("div", "empty", found ? "No session matches." : "Searching…"));
+    updateRows(results, (place) => {
+      for (const p of named) place(`project:${p.path}`, [p.name, p.count], () => {
+        const row = el("div", "row project");
+        row.setAttribute("role", "button");
+        row.tabIndex = 0;
+        row.title = short(p.path);
+        row.append(icon("chev"), el("span", "name", p.name), el("span", "meta", plural(p.count || 0, "session")));
+        const go = () => { search(false); openFolder(p.path); };
+        row.addEventListener("click", go);
+        row.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); go(); } });
+        return row;
+      });
+      for (const [s, name] of hits) placeSession(place, s, name, q);
+      if (!hits.length && !named.length) {
+        place("empty", !!found, () => el("div", "empty", found ? "No session matches." : "Searching…"));
+      }
+    });
     drawActivity();
     drawTitle();
     return;
   }
-  for (const s of orderSessions(pinned)) pinnedList.append(sessionRow(s, s.project));
-  if (!none) appendSessions(conversations, loose);
-  for (const p of projects) {
-    const open = !view.folded.has(p.path);
-    const box = el("section", "proj" + (open ? " open" : "") + (p.path === view.cwd ? " here" : ""));
-    box.append(projectHead(p, open));
-    if (open) appendSessions(box, p);
-    list.append(box);
-  }
-  if (!projects.length) list.append(el("div", "none", "No projects yet"));
-  const more = (view.overview?.projects_total || 0) - projects.length;
-  if (more > 0) {                                     // the projects past the first ones
-    const all = el("button", "all projects", `Show ${plural(more, "more project")}`);
-    all.type = "button";
-    all.addEventListener("click", guard(async () => {
-      all.disabled = true;
-      view.projectsShown = projects.length + 60;
-      await loadOverview();
-    }));
-    list.append(all);
-  }
+  updateRows(results, () => {});
+  updateRows(pinnedList, (place) => {
+    for (const s of orderSessions(pinned)) placeSession(place, s, s.project);
+  });
+  updateRows(conversations, (place) => { if (!none) appendSessions(place, loose); });
+  updateRows(list, (place) => {
+    for (const p of projects) {
+      const open = !view.folded.has(p.path);
+      const box = place(`project:${p.path}`, null, () => el("section", "proj"));
+      box.classList.toggle("open", open);
+      box.classList.toggle("here", p.path === view.cwd);
+      updateRows(box, (child) => {
+        const working = open ? 0 : p.sessions.filter((s) => s.busy).length;
+        const fresh = open ? 0 : p.sessions.filter(unreadRow).length;
+        const props = [open, p.name, p.missing, p.archived, working, fresh];
+        child("head", props, () => projectHead(p, open, working, fresh));
+        if (open) appendSessions(child, p);
+      });
+    }
+    if (!projects.length) place("empty", null, () => el("div", "none", "No projects yet"));
+    const more = (view.overview?.projects_total || 0) - projects.length;
+    if (more > 0) place("more", [more, projects.length], () => {
+      const all = moreButton(`Show ${plural(more, "more project")}`, async () => {
+        view.projectsShown = projects.length + 60;
+        await loadOverview();
+      });
+      all.classList.add("projects");
+      return all;
+    });
+  });
   drawActivity();
   drawTitle();
   markStuck();
@@ -3413,7 +3504,8 @@ function drawActivity() {
   const link = $("inbox");
   let badge = link.querySelector(".badge");
   if (!badge) { badge = el("span", "badge"); link.append(badge); }
-  badge.textContent = ids.size > 99 ? "99+" : String(ids.size || "");
+  const count = ids.size > 99 ? "99+" : String(ids.size || "");
+  if (badge.textContent !== count) badge.textContent = count;
   badge.hidden = !ids.size;
   link.classList.toggle("quiet-nav", !ids.size);
   // something working: the logo's colours flow along the trace and round the count; only finished ones waiting to
@@ -6311,6 +6403,13 @@ $("add-project").append(icon("plus"));
 $("new-conversation").append(icon("plus"));
 for (const id of SECTIONS) setupSection(id);
 $("sessions").addEventListener("scroll", markStuck, { passive: true });
+// Tab or a screen reader may enter the list directly. The browser scrolls before the row's final layout.
+$("sessions").addEventListener("focusin", ({ target }) => {
+  const row = target.closest(".row, .proj-head, .all");
+  if (row) requestAnimationFrame(() => {
+    if (target === document.activeElement && target.matches(":focus-visible")) revealSidebarRow(row);
+  });
+});
 new ResizeObserver(markStuck).observe($("sessions"));
 $("drawer-close").append(icon("close"));
 $("hide-side").append(icon("side"));
@@ -6839,7 +6938,7 @@ window.addEventListener("hashchange", () => {
   setInterval(() => {
     const working = sessionGroups(view.overview).some((p) => p.sessions.some((s) => s.busy));
     if (document.hidden && !working) return;
-    if (!document.hidden && ($("sessions").contains(document.activeElement) || document.querySelector(".pop"))) return;
+    if (!document.hidden && document.querySelector(".pop, #sessions .all[aria-disabled]")) return;
     if (!working && Date.now() - last < 20000) return;
     last = Date.now();
     loadOverview().catch(() => {});
