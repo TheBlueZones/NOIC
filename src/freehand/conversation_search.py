@@ -7,19 +7,13 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from freehand import export
-
-
-def _revision(path: Path) -> tuple[int, ...]:
-    stat = path.stat()
-    # Atomic replacement can preserve size and modification time.
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+from freehand import export, session
 
 
 def _version(folder: Path) -> tuple[int, ...]:
-    journal = _revision(folder / "log" / "journal.jsonl")
+    journal = session.file_revision(folder / "log" / "journal.jsonl")
     try:
-        return journal + _revision(folder / "transcript.json")
+        return journal + session.file_revision(folder / "transcript.json")
     except FileNotFoundError:
         return journal
 

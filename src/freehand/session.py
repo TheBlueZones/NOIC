@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import platform
 import re
@@ -624,29 +625,46 @@ def project_path(info: dict[str, Any]) -> str | None:
 
 
 def info(d: Path) -> dict[str, Any]:
+    details = d / "session.json"
+    runtime = d / ".state" / "meta.json"
     try:
-        data = json.loads((d / "session.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+        data = json.loads(details.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         return {}
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not isinstance(data.get("cwd"), str):
         return {}
+    # The directory is the identifier used by open, rename and trash. A damaged or copied record
+    # must never make those actions target a different conversation.
+    data["id"] = d.name
+    if data.get("project") is not None and not isinstance(data["project"], str):
+        return {}
+    tree = data.get("worktree")
+    if tree and (not isinstance(tree, dict) or not isinstance(tree.get("branch"), str)):
+        data.pop("worktree", None)
     try:
-        meta = json.loads((d / ".state" / "meta.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+        meta = json.loads(runtime.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
         meta = {}
     if not isinstance(meta, dict):
         meta = {}
-    data["turns"] = meta.get("turn", 0)
-    data["updated"] = (d / ".state" / "meta.json").stat().st_mtime if meta else (d / "session.json").stat().st_mtime
-    # when the person last sent a message: what lists are ordered by, so a session does not move while it works
+    data["turns"] = meta.get("turn") if type(meta.get("turn")) is int else 0
+    try:
+        data["updated"] = (runtime if meta else details).stat().st_mtime
+    except OSError:                # another window moved this session to trash during the scan
+        return {}
+    # When the person last sent a message: so a session does not move while it works.
     try:
         records = json.loads((d / "messages.json").read_text(encoding="utf-8"))
-        data["asked"] = float(records[-1]["time"]) if records else 0.0
-        data["has_messages"] = bool(records)
-    except (FileNotFoundError, ValueError, KeyError, TypeError, IndexError):
-        data["asked"], data["has_messages"] = 0.0, False
-    data["asked"] = data["asked"] or data["updated"]
-    data["title"] = data.get("title") or first_user_text(d)
+    except (OSError, ValueError, RecursionError):
+        records = []
+    data["has_messages"] = isinstance(records, list) and bool(records)
+    try:
+        asked = float(records[-1]["time"]) if data["has_messages"] else 0.0
+    except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+        asked = 0.0
+    data["asked"] = asked if asked > 0 and math.isfinite(asked) else data["updated"]
+    if not isinstance(data.get("title"), str) or not data["title"]:
+        data["title"] = first_user_text(d)
     data["path"] = d
     data["meta"] = meta
     return data
@@ -656,7 +674,7 @@ def _transcript_items(d: Path) -> list[dict[str, Any]]:
     """Read transcript.json whether wrapped in {"items": [...]} or edited as a bare list."""
     try:
         data = json.loads((d / "transcript.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError, OSError):
+    except (OSError, ValueError, RecursionError):
         return []
     items = data.get("items") if isinstance(data, dict) else data
     if not isinstance(items, list):
@@ -692,13 +710,70 @@ def clip_title(line: str, limit: int = 80) -> str:
     return cut.rstrip(" ,;:-") + "…"
 
 
-def all_sessions() -> list[dict[str, Any]]:
+def file_revision(path: Path | str) -> tuple[int, ...]:
+    stat = os.stat(path)
+    # Atomic replacement can preserve size and modification time. Ignore access time.
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _index_revision(directory: str) -> tuple[tuple[int, ...], ...]:
+    files = [file_revision(directory + "/session.json")]
+    for name in ("/.state/meta.json", "/messages.json", "/transcript.json"):
+        try:
+            files.append(file_revision(directory + name))
+        except FileNotFoundError:
+            files.append(())
+    return tuple(files)
+
+
+_IndexEntry = tuple[tuple[tuple[int, ...], ...], dict[str, Any]]
+
+
+class SessionIndex:
+    """A service's read-only snapshots. Recheck file identities on every scan, even in idle sessions."""
+
+    def __init__(self, limit: int = 4096) -> None:
+        self.limit = limit
+        self._rows: dict[str, _IndexEntry] = {}
+
+    def scan(self, root: Path) -> list[dict[str, Any]]:
+        # Concurrent readers use independent snapshots. Do not hold a lock over I/O.
+        previous = self._rows
+        current = {}
+        rows = []
+        with os.scandir(root) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_dir():
+                        continue
+                    revision = _index_revision(entry.path)
+                except OSError:
+                    continue
+                saved = previous.get(entry.path)
+                if saved and saved[0] == revision:
+                    row = saved[1]
+                else:
+                    row = info(Path(entry.path))
+                if not row:
+                    continue
+                # Never retain message lists or transcripts, or unusually large metadata.
+                if len(current) < self.limit and sum(r[2] for r in revision[:2] if r) <= 16 * 1024:
+                    current[entry.path] = (revision, row)
+                rows.append(row)
+        self._rows = current
+        return rows
+
+
+def all_sessions(index: SessionIndex | None = None) -> list[dict[str, Any]]:
     """Every session the person has sent a message in, or that has run a model call; the one they wrote to last
     first."""
     root = sessions_dir()
     if not root.is_dir():
         return []
-    found = [info(d) for d in root.iterdir() if d.is_dir() and (d / "session.json").exists()]
+    try:
+        found = index.scan(root) if index else [info(d) for d in root.iterdir() if d.is_dir()]
+    except FileNotFoundError:
+        return []
     return sorted((s for s in found if s.get("turns") or s.get("has_messages")), key=lambda s: s["asked"],
                   reverse=True)
 

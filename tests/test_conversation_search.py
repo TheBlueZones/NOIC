@@ -121,9 +121,9 @@ def test_one_folder_walk_per_api_query_includes_project_and_conversation(tmp_pat
     calls = []
     original = session.all_sessions
 
-    def counted():
+    def counted(index=None):
         calls.append(1)
-        return original()
+        return original(index)
 
     monkeypatch.setattr(session, "all_sessions", counted)
     try:

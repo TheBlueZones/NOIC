@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -249,6 +250,7 @@ class Hub:
         self.workbench = workbench.Workbench(self)
         self.html_previews = HTMLPreviews()
         self._search_cache = SearchCache()
+        self._session_index = session.SessionIndex()
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
 
     def issue_ticket(self, scope: str, held: str = "") -> str:
@@ -315,7 +317,7 @@ class Hub:
             return self.controllers[sid]
 
     def listed_sessions(self) -> list[dict[str, Any]]:
-        found = session.all_sessions()
+        found = session.all_sessions(self._session_index)
         known = {s["id"] for s in found}
         with self.lock:                     # a first message being set up (snapshot, files) is not on disk yet
             starting = [c for c in self.controllers.values() if c.busy and c.dir.name not in known]
@@ -355,8 +357,8 @@ class Hub:
         shown = [p for p in list(rows) + fresh if p not in hidden]
         # two folders of one name (~/a/proj, ~/b/proj) read as two "proj": the one above tells them apart
         names = [Path(p).name or p for p in shown]
-        twice = {n for n in names if names.count(n) > 1}
-        return [{"path": p, "name": f"{Path(p).parent.name}/{n}" if n in twice and Path(p).parent.name else n,
+        counts = Counter(names)
+        return [{"path": p, "name": f"{Path(p).parent.name}/{n}" if counts[n] > 1 and Path(p).parent.name else n,
                  "missing": not Path(p).is_dir(),
                  "sessions": rows.get(p, []) if p in every else rows.get(p, [])[:MAX_LISTED],
                  "count": len(rows.get(p, [])), "archived": archived.get(p, 0)}
@@ -393,7 +395,7 @@ class Hub:
         if not needle or limit <= 0:
             return []
         hits: list[dict[str, Any]] = []
-        for s in session.all_sessions() if found is None else found:
+        for s in self.listed_sessions() if found is None else found:
             if not (s.get("interactive") and s.get("cwd")):
                 continue
             row = self.row(s)
@@ -937,7 +939,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(502, message, code="discovery_" + code) from None
         elif parts == ["api", "archived"]:            # a project's archived sessions, which the list leaves out
             project = None if query.get("no_project") == "1" else str(query.get("path") or "")
-            self.json({"hits": [hub.row(s) for s in session.all_sessions()
+            self.json({"hits": [hub.row(s) for s in hub.listed_sessions()
                                 if s.get("archived") and s.get("interactive") and session.project_path(s) == project]})
         elif parts == ["api", "commands"]:
             sid = str(query.get("session") or "")
