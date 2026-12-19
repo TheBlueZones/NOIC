@@ -284,11 +284,25 @@ class _Callback:
                 pass
 
             def _page(self, status: int, text: str) -> None:
-                body = (f"<!doctype html><meta charset=utf-8><title>NOIC</title>"
-                        f"<body style='font-family:system-ui;padding:3em'><p>{text}</p></body>").encode()
+                body = f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOIC · ChatGPT</title>
+<style>
+:root {{color-scheme: light dark; font: 16px/1.6 system-ui, sans-serif}}
+body {{margin: 0; min-height: 100vh; display: grid; place-content: center; text-align: center}}
+main {{max-width: 32rem; padding: 2rem}}
+strong {{letter-spacing: .12em; font-size: 1.2rem}}
+h1 {{font-size: 1.25rem; line-height: 1.5; margin: 1.5rem 0 .75rem}}
+p {{opacity: .72; margin: 0}}
+@media (prefers-color-scheme: dark) {{body {{background: #0f0f11; color: #f4f4f5}} strong {{color: #9edbd9}}}}
+</style><main><strong>NOIC</strong><h1>{text}</h1>
+<p lang="zh-CN">请回到 NOIC 查看登录结果，可以关闭此页面。</p></main></html>""".encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -307,7 +321,7 @@ class _Callback:
                     self._page(400, "The callback did not contain an authorization code.")
                     q = {"error": "missing_code"}
                 else:
-                    self._page(200, "Signed in. You can close this window and return to the terminal.")
+                    self._page(200, "Authorization received. Return to NOIC to check your sign-in.")
                 cb.result = q
                 cb.done.set()
 
@@ -350,8 +364,13 @@ def check_id_token(id_token: str, client_id: str, nonce: str) -> dict[str, Any]:
 
 def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
-          timeout: float = 600) -> tuple[dict[str, Any], bool]:
+          timeout: float = 600, cancel: threading.Event | None = None) -> tuple[dict[str, Any], bool]:
     """Run the browser sign-in. Returns (account record, first_sign_in)."""
+    def check_cancelled() -> None:
+        if cancel is not None and cancel.is_set():
+            raise AuthError("ChatGPT sign-in cancelled")
+
+    check_cancelled()
     host_id = store.host_id()
     existing = None if new_account else store.active()
     reauth = bool(existing and existing.get("client_id"))
@@ -375,11 +394,17 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
             import webbrowser
             open_browser = webbrowser.open
         open_browser(url)
-        if not cb.done.wait(timeout):
-            raise AuthError("timed out waiting for the browser sign-in")
+        deadline = time.monotonic() + timeout
+        while not cb.done.wait(timeout if cancel is None else min(timeout, 0.25)):
+            check_cancelled()
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise AuthError("timed out waiting for the browser sign-in")
+        check_cancelled()
         result = cb.result
     finally:
         cb.close()
+    check_cancelled()
     if result.get("error"):
         raise AuthError(f"ChatGPT sign-in was not completed ({result['error']})")
     issued = result.get("client_id")
@@ -410,6 +435,7 @@ def login(store: Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
     _apply_token_response(acct, token)
     data["accounts"][claims["sub"]] = acct
     data["active"] = claims["sub"]
+    check_cancelled()
     store.save(data)
     return acct, first
 

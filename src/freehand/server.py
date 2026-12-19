@@ -244,6 +244,8 @@ class Hub:
         self.controllers: dict[str, Controller] = {}
         self.lock = threading.Lock()
         self._signin_lock = threading.Lock()
+        self._signin_sequence = 0
+        self._signin_cancel = threading.Event()
         self.signin: dict[str, Any] = {}             # the ChatGPT sign-in under way, if any: its address, how it ended
         self.build = ""                              # set by a background server (daemon.py), for its client
         self.active = time.time()                    # the last request: a background server ends once idle
@@ -288,7 +290,7 @@ class Hub:
         """How long nothing has run and no page has been open (0 while either)."""
         with self.lock:
             watched = any(c.listeners for c in self.controllers.values())
-        if self.busy() or watched or self.workbench.terminals_running():
+        if self.busy() or watched or self.workbench.terminals_running() or self._signing_in():
             self.active = time.time()
             return 0.0
         return time.time() - self.active
@@ -633,35 +635,82 @@ class Hub:
             finally:
                 ready.set()
         with self._signin_lock:
-            if self.signin.get("service") == "copilot" and not (self.signin.get("done") or self.signin.get("error")):
+            if self._signing_in():
+                if self.signin.get("service") != "copilot":
+                    raise ApiError(409, "Finish the pending sign-in first.", code="signin_in_progress")
                 return dict(self.signin)
             self.signin = state
         threading.Thread(target=run, name="freehand-copilot-signin", daemon=True).start()
         ready.wait(1)
         return dict(state)
 
+    def _signing_in(self) -> bool:
+        return bool(self.signin) and not (self.signin.get("done") or self.signin.get("error"))
+
+    def signin_status(self) -> dict[str, Any]:
+        """Poll the attempt without transmitting a browser link, device code, account or credential."""
+        with self._signin_lock:
+            if not self.signin:
+                return {"phase": "idle"}
+            if self.signin.get("service") == "copilot":
+                phase = "pending" if self._signing_in() else "done" if self.signin.get("done") else "failed"
+                return {"service": "copilot", "phase": phase}
+            return {key: self.signin.get(key) for key in ("attempt", "service", "phase", "error_code")}
+
+    def cancel_signin(self, attempt: Any) -> dict[str, Any]:
+        with self._signin_lock:
+            if (type(attempt) is not int or not self._signing_in() or self.signin.get("service") != "chatgpt"
+                    or self.signin.get("attempt") != attempt):
+                raise ApiError(409, "This sign-in is no longer pending.", code="signin_changed")
+            self._signin_cancel.set()
+            self.signin.update(phase="cancelling", url=None)
+            return {"attempt": attempt, "phase": "cancelling", "service": "chatgpt"}
+
     def sign_in(self) -> dict[str, Any]:
-        """Start the ChatGPT sign-in: the browser part happens at the address returned, and settings() says when
-        it is done."""
-        state: dict[str, Any] = {"url": None, "error": None, "done": False}
+        """Start the ChatGPT browser flow once. Separate windows may share its pending callback."""
         ready = threading.Event()
+        cancel = threading.Event()
+        with self._signin_lock:
+            if self._signing_in():
+                if self.signin.get("service") != "chatgpt":
+                    raise ApiError(409, "Finish the pending sign-in first.", code="signin_in_progress")
+                return dict(self.signin)
+            self._signin_sequence += 1
+            state: dict[str, Any] = {"url": None, "error": None, "done": False, "phase": "pending",
+                                     "attempt": self._signin_sequence, "service": "chatgpt"}
+            self.signin = state
+            self._signin_cancel = cancel
 
         def opened(url: str) -> None:
-            state["url"] = url
+            with self._signin_lock:
+                if not cancel.is_set():
+                    state["url"] = url
             ready.set()
 
         def run() -> None:
             try:
-                auth.login(auth.Store(), open_browser=opened, notify=lambda text: None)
-                state["done"] = True
-            except Exception as exc:  # noqa: BLE001  (AuthError, a port in use, no network: all are told to the person)
-                state["error"] = str(exc) or exc.__class__.__name__
-            ready.set()
+                auth.login(auth.Store(), open_browser=opened, notify=lambda text: None, cancel=cancel)
+            except Exception as exc:  # Do not expose callback parameters or the body of a provider error.
+                error, code = "Could not sign in with ChatGPT. Please try again.", "sign_in_failed"
+                if isinstance(exc, auth.AuthError) and "timed out" in str(exc):
+                    error, code = "ChatGPT sign-in timed out.", "timeout"
+                elif isinstance(exc, auth.AuthError) and "different account" in str(exc):
+                    error, code = "Use the same account or run noic login --new-account.", "different_account"
+                with self._signin_lock:
+                    if cancel.is_set():
+                        state.update(phase="cancelled", error="Sign-in cancelled.", error_code="cancelled", url=None)
+                    else:
+                        state.update(phase="failed", error=error, error_code=code, url=None)
+            else:
+                with self._signin_lock:
+                    state.update(phase="done", done=True, url=None)
+            finally:
+                ready.set()
 
-        self.signin = state
         threading.Thread(target=run, name="freehand-signin", daemon=True).start()
-        ready.wait(20)
-        return {k: state.get(k) for k in ("url", "error", "done", "code", "service")}
+        ready.wait(2)
+        with self._signin_lock:
+            return dict(state)
 
     def remove(self, sid: str) -> None:
         """Take a session out of the list. Its directory is moved to trash/ under Freehand's home, not deleted."""
@@ -944,6 +993,8 @@ class Handler(BaseHTTPRequestHandler):
         elif parts == ["api", "commands"]:
             sid = str(query.get("session") or "")
             self.json({"commands": hub.commands(hub.location(query), hub.controller(sid) if sid else None)})
+        elif parts == ["api", "login"]:
+            self.json({"signin": hub.signin_status()})
         elif parts == ["api", "settings"]:
             self.json(hub.settings(hub.location(query)))
         elif parts == ["api", "search"]:
@@ -1171,6 +1222,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 session.save_setting(key, value)
             return hub.settings(hub.location(data))
+        if parts == ["api", "login", "cancel"]:
+            return {"signin": hub.cancel_signin(data.get("attempt"))}
         if parts == ["api", "login"]:
             if data.get("service") == "chatgpt":
                 return {"signin": hub.sign_in()}
