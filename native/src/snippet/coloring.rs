@@ -83,6 +83,7 @@ fn worker(ctx: egui::Context) -> Option<mpsc::Sender<Weak<Paint>>> {
 
 #[derive(Default)]
 pub struct Coloring {
+    pub(super) blocks: super::blocks::Blocks,
     channel: Option<mpsc::Sender<Weak<Paint>>>,
     current: Option<Arc<Paint>>,
 }

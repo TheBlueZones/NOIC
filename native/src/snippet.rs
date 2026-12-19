@@ -1,3 +1,4 @@
+mod blocks;
 mod coloring;
 pub use coloring::Coloring;
 
@@ -149,7 +150,7 @@ impl Coloring {
         let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, _width: f32| {
             let mut job = self.layout(ui, buffer.as_str(), lang);
             job.wrap.max_width = f32::INFINITY;
-            ui.fonts_mut(|fonts| fonts.layout_job(job))
+            self.blocks.layout(ui, job)
         };
         let mut changed = false;
         egui::ScrollArea::both()

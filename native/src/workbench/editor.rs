@@ -264,6 +264,26 @@ mod tests {
     }
 
     #[test]
+    fn select_all_paste_and_undo_cross_every_layout_block_in_one_edit() {
+        let ctx = egui::Context::default();
+        let source = "\n甲乙丙 🌊\tvalue\n".repeat(8400);
+        let mut editor = Editor::load(&json!({"text":source,"revision":"1","path":"/repo/note"})).unwrap();
+        frame(&ctx, &mut editor, vec![]);
+        frame(
+            &ctx,
+            &mut editor,
+            vec![shortcut(Key::A), egui::Event::Paste("你好\n".into())],
+        );
+        assert!(editor.dirty() && editor.body == "你好\n");
+        frame(&ctx, &mut editor, vec![undo()]);
+        assert!(!editor.dirty() && editor.save().body["text"] == source);
+        frame(&ctx, &mut editor, vec![egui::Event::Paste(" end".into())]);
+        assert!(editor.dirty());
+        frame(&ctx, &mut editor, vec![undo()]);
+        assert!(!editor.dirty() && editor.body == source);
+    }
+
+    #[test]
     fn save_shortcut_includes_input_from_the_same_frame() {
         let ctx = egui::Context::default();
         let mut editor = Editor::new_file("notes.md".into());
