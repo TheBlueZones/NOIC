@@ -28,6 +28,27 @@ fn resources() -> std::path::PathBuf {
     base.join("Resources")
 }
 
+fn check_service() -> Result<(), String> {
+    // --version does not import the session server, which can have additional runtime dependencies.
+    let home = tempfile::tempdir().map_err(|_| "无法创建自检临时目录")?;
+    let mut cli = api::core_command();
+    cli.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home.path())
+        .env("NOIC_HOME", home.path())
+        .env("NOIC_WEB_IDLE_S", "10")
+        .current_dir(home.path());
+    let service = api::Api::start(cli)?;
+    let state = service.get("state?no_project=1");
+    let stopped = service.post("shutdown", &serde_json::json!({}));
+    let state = state.map_err(|_| "随包服务无法读取空白配置")?;
+    if state["version"] != env!("CARGO_PKG_VERSION") || !state["projects"].is_array() {
+        return Err("随包服务版本或项目列表异常".into());
+    }
+    stopped.map_err(|_| "随包服务未能正常关闭")?;
+    Ok(())
+}
+
 fn check_install() -> Result<(), String> {
     let core = api::core_command()
         .arg("--version")
@@ -37,6 +58,7 @@ fn check_install() -> Result<(), String> {
     if !core.status.success() || String::from_utf8_lossy(&core.stdout).trim() != expected {
         return Err("随包的 Python 核心未能启动或版本不一致".into());
     }
+    check_service()?;
     let mut service = None;
     for &(label, engine, source) in drawings::SAMPLES {
         let image = kroki::render(
@@ -51,10 +73,17 @@ fn check_install() -> Result<(), String> {
         }
     }
     println!(
-        "{expected}: bundled core and {} offline diagrams OK",
+        "{expected}: bundled core, local service and {} offline diagrams OK",
         drawings::SAMPLES.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "needs packaged core, uses an empty temporary home"]
+fn bundled_service_roundtrip() {
+    check_service().unwrap();
 }
 
 fn main() -> eframe::Result {
