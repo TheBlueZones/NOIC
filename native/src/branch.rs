@@ -46,7 +46,7 @@ impl App {
         if close || cancel || create {
             self.branch = None;
         }
-        if create && !close && !self.workbench.prevent_leave() && self.cards.leave() {
+        if create && !close && !self.workbench.prevent_leave() && self.cards.close() {
             self.error.clear();
             self.sending = self.dispatch(Action::Branch(n));
         }

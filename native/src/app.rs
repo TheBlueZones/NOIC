@@ -1,6 +1,6 @@
 use crate::attachments::{self, Attachment, Content, Input, Loader};
 use crate::bridge::{Action, Bridge, Update};
-use crate::cards::{Cards, Key as BlockKey};
+use crate::cards::Cards;
 use crate::chat::{Conversation, Message, UserMessage, rows, text};
 use crate::diagram::{self, Part};
 use crate::drawings::Drawings;
@@ -26,6 +26,8 @@ mod queue;
 mod quote;
 #[path = "sidebar.rs"]
 mod sidebar;
+#[path = "transcript.rs"]
+mod transcript;
 #[path = "turn_result.rs"]
 mod turn_result;
 use sidebar::{History, Projects};
@@ -565,6 +567,7 @@ impl App {
                 }
             }
         }
+        self.cards.index(&self.chat);
     }
 
     fn toggle_theme(&mut self) {
@@ -1103,23 +1106,38 @@ impl App {
                     self.welcome(ui);
                     return;
                 }
-                let target = self.navigation.jump.take();
+                let resume = self.navigation.layout.sync(ctx, &self.chat);
+                let latest = std::mem::take(&mut self.navigation.latest);
+                let target = self
+                    .navigation
+                    .jump
+                    .take()
+                    .filter(|i| *i < self.chat.messages.len())
+                    .map(|i| (i, self.navigation.layout.jump(i)))
+                    .or(if latest { None } else { resume });
                 let mut scroll = ScrollArea::vertical()
                     .id_salt(self.chat.state["id"].as_str())
                     .animated(false)
                     .stick_to_bottom(target.is_none());
-                if self.navigation.latest {
-                    scroll = scroll.vertical_scroll_offset(1e8);
-                    self.navigation.latest = false;
+                if let Some((_, y)) = target {
+                    scroll = scroll.vertical_scroll_offset(y);
+                } else if latest {
+                    scroll = scroll.vertical_scroll_offset(self.navigation.layout.height());
                 }
-                let log = scroll.auto_shrink([false, false]).show(ui, |ui| {
+                let log = scroll.auto_shrink([false, false]).show_viewport(ui, |ui, viewport| {
                     centered(ui, COLUMN, |ui| {
                         ui.spacing_mut().item_spacing.y = 8.;
-                        let session = text(&self.chat.state["id"]);
-                        let mut ordinal = 0;
-                        let mut turn = 0;
+                        let mut window = self.navigation.layout.begin(ui, viewport, target.map(|(i, _)| i));
+                        let mut turn = self
+                            .chat
+                            .turns
+                            .partition_point(|t| t.start <= window.first)
+                            .saturating_sub(1);
                         let mut last_answer = branch::last_answer(&self.chat, turn);
-                        for (i, item) in self.chat.messages.iter().enumerate() {
+                        for (i, item) in self.chat.messages.iter().enumerate().skip(window.first) {
+                            if !window.includes(ui, i) {
+                                break;
+                            }
                             let row = ui.push_id(i, |ui| match item {
                                 Message::User(body) => {
                                     let gap = if ui.available_width() >= 480. { 14. } else { 6. };
@@ -1153,19 +1171,8 @@ impl App {
                                                             .rect;
                                                         regions.push(rect);
                                                     }
-                                                    block => {
-                                                        let (language, source) = match block {
-                                                            Part::Code { source, language } => {
-                                                                (language.as_str(), source.as_str())
-                                                            }
-                                                            Part::Drawing(d) => {
-                                                                (d.engine.label(), d.source.as_str())
-                                                            }
-                                                            _ => unreachable!(),
-                                                        };
-                                                        let key =
-                                                            BlockKey::new(session, ordinal, n, language, source);
-                                                        self.cards.register(key, language, source);
+                                                    _ => {
+                                                        let key = self.cards.block(i, n);
                                                         self.cards.inline(ui, &mut self.drawings, key);
                                                     }
                                                 });
@@ -1186,7 +1193,6 @@ impl App {
                                             self.branch = Some(turn);
                                         }
                                     });
-                                    ordinal += 1;
                                 }
                                 Message::Tools(group) => {
                                     let (paragraph, header_end) = group.show(ui);
@@ -1196,18 +1202,7 @@ impl App {
                                     ui.weak(message);
                                 }
                             });
-                            let rect = row.response.rect;
-                            if turn < self.chat.turns.len()
-                                && self.chat.turns[turn].start == i
-                                && rect.top() < ui.clip_rect().top() + 40.
-                            {
-                                self.navigation.current = turn;
-                            }
-                            self.navigation.mark(ui, i, rect);
-                            if target == Some(i) {
-                                ui.scroll_to_rect(rect, Some(egui::Align::Min));
-                                ctx.request_repaint();
-                            }
+                            self.navigation.mark(ui, i, row.response.rect);
                             if turn < self.chat.turns.len() && i + 1 == self.chat.end(turn) {
                                 ui.push_id(("result", self.chat.turns[turn].number, turn), |ui| {
                                     turn_result::show(ui, &self.chat, turn, &mut self.bridge, &mut self.workbench);
@@ -1223,13 +1218,31 @@ impl App {
                                 last_answer = branch::last_answer(&self.chat, turn);
                             }
                             ui.add_space(6.);
+                            window.measure(ui, &mut self.navigation.layout, i);
                         }
+                        window.finish(ui, &mut self.navigation.layout);
                         if self.chat.busy() && !self.disconnected {
                             turn_status(ui, &self.chat, &mut self.queue_open);
                         }
+                        if latest {
+                            ui.scroll_to_cursor(Some(egui::Align::Max));
+                        }
                     });
+                    viewport
                 });
+                if (log.state.offset.y - log.inner.min.y).abs() > log.inner.height() || latest {
+                    ctx.request_discard("land on the destination before painting the transcript");
+                }
+                let first = self.navigation.layout.at(log.state.offset.y + 40.);
+                self.navigation.current = self
+                    .chat
+                    .turns
+                    .partition_point(|turn| turn.start <= first)
+                    .saturating_sub(1);
                 let away = log.content_size.y - log.inner_rect.height() - log.state.offset.y > 48.;
+                self.navigation
+                    .layout
+                    .remember(ctx, &self.chat, log.state.offset.y, away);
                 if self.navigation.away != away {
                     self.navigation.away = away;
                     ctx.request_repaint();
@@ -1559,7 +1572,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.leave())
+        if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.close())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }

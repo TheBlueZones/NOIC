@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub(super) layout: transcript::Layout,
     open: bool,
     query: String,
     found: Option<usize>,

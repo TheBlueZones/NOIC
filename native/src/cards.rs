@@ -1,5 +1,6 @@
 //! A reply is immutable. Only a user-edited working copy gets a file under the NOIC profile.
-use crate::diagram::{Drawing, Engine};
+use crate::chat::{Conversation, Message, text};
+use crate::diagram::{Drawing, Engine, Part};
 use crate::drawings::{Drawings, SAMPLES};
 use crate::flow::{Graph, Layout};
 use crate::ripple::{self, bar, caption, palette, tool};
@@ -227,6 +228,10 @@ struct Card {
     render_at: Option<Instant>,
 }
 
+fn renderer(lang: &str) -> Option<Engine> {
+    Engine::parse(&lang.to_ascii_lowercase()).filter(|e| *e == Engine::Mermaid || e.kroki_path().is_some())
+}
+
 impl Card {
     fn load(dir: &Path, key: Key, lang: &str, original: &str) -> Self {
         let path = dir.join(format!("{:x}.json", sha2::digest::Output::<Sha256>::from(key.0)));
@@ -244,8 +249,7 @@ impl Card {
             redo: vec![],
             path,
             lang: lang.into(),
-            engine: Engine::parse(&lang.to_ascii_lowercase())
-                .filter(|e| *e == Engine::Mermaid || e.kroki_path().is_some()),
+            engine: renderer(lang),
             show_source: false,
             wrap: true,
             error,
@@ -340,7 +344,17 @@ struct Editor {
     diff: String,
 }
 
+#[derive(Default)]
+struct Catalog {
+    generation: u64,
+    indexed: usize,
+    replies: usize,
+    blocks: HashMap<(usize, usize), Key>,
+    deferred: HashMap<Key, (String, String)>,
+}
+
 pub struct Cards {
+    catalog: Catalog,
     dir: PathBuf,
     items: HashMap<Key, Card>,
     order: Vec<Key>,
@@ -355,6 +369,7 @@ impl Cards {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
+            catalog: Catalog::default(),
             items: Default::default(),
             order: vec![],
             active: None,
@@ -376,10 +391,11 @@ impl Cards {
         }
         self.items.clear();
         self.order.clear();
+        self.catalog = Catalog::default();
         true
     }
 
-    fn close(&mut self) -> bool {
+    pub fn close(&mut self) -> bool {
         if let Some(editor) = self.active.as_ref() {
             let card = self.items.get_mut(&editor.key).unwrap();
             if let Err(e) = card.save() {
@@ -395,6 +411,7 @@ impl Cards {
         if !self.close() {
             return;
         }
+        self.load(key);
         let card = &self.items[&key];
         let mode = if card.engine.is_none() {
             Mode::Source
@@ -438,12 +455,10 @@ impl Cards {
         let mut selected = None;
         ui.indent("blocks", |ui| {
             for (i, key) in self.order.iter().enumerate().skip(self.order.len().saturating_sub(5)) {
-                let card = &self.items[key];
+                let lang = self.language(key);
                 let active = self.active.as_ref().is_some_and(|e| e.key == *key);
-                let icon = if card.engine.is_some() { "flow" } else { "code" };
-                let text = RichText::new(format!("{:02}   {}", i + 1, card.lang))
-                    .monospace()
-                    .size(12.);
+                let icon = if renderer(lang).is_some() { "flow" } else { "code" };
+                let text = RichText::new(format!("{:02}   {}", i + 1, lang)).monospace().size(12.);
                 let button = egui::Button::image_and_text(ripple::icon(ui, icon, p.accent, 15.), text)
                     .frame_when_inactive(false)
                     .selected(active)
@@ -458,14 +473,67 @@ impl Cards {
         }
     }
 
-    pub fn register(&mut self, key: Key, language: &str, source: &str) {
-        self.items.entry(key).or_insert_with(|| {
-            self.order.push(key);
-            Card::load(&self.dir, key, language, source)
-        });
+    pub fn index(&mut self, chat: &Conversation) {
+        if self.catalog.generation != chat.generation || self.catalog.indexed > chat.settled_len() {
+            // A reconnect can replace history while the user is editing a working copy.
+            self.order.clear();
+            self.items
+                .retain(|key, _| self.active.as_ref().is_some_and(|editor| editor.key == *key));
+            self.catalog = Catalog {
+                generation: chat.generation,
+                ..Default::default()
+            };
+        }
+        // Editing and sidebar order rely on the ordinal among replies, not the order of scrolling.
+        let session = text(&chat.state["id"]);
+        while self.catalog.indexed < chat.settled_len() {
+            let message = self.catalog.indexed;
+            self.catalog.indexed += 1;
+            if let Message::Assistant(_, parts) = &chat.messages[message] {
+                for (n, part) in parts.iter().enumerate() {
+                    let (language, source) = match part {
+                        Part::Code { source, language } => (language.as_str(), source.as_str()),
+                        Part::Drawing(d) => (d.engine.label(), d.source.as_str()),
+                        Part::Markdown(_) => continue,
+                    };
+                    let key = Key::new(session, self.catalog.replies, n, language, source);
+                    self.register(key, language, source);
+                    self.catalog.blocks.insert((message, n), key);
+                }
+                self.catalog.replies += 1;
+            }
+        }
+    }
+
+    pub fn block(&self, message: usize, part: usize) -> Key {
+        self.catalog.blocks[&(message, part)]
+    }
+
+    fn register(&mut self, key: Key, language: &str, source: &str) {
+        self.order.push(key);
+        if !self.items.contains_key(&key) {
+            self.catalog
+                .deferred
+                .insert(key, (language.to_owned(), source.to_owned()));
+        }
+    }
+
+    fn language(&self, key: &Key) -> &str {
+        if let Some((language, _)) = self.catalog.deferred.get(key) {
+            language
+        } else {
+            &self.items[key].lang
+        }
+    }
+
+    fn load(&mut self, key: Key) {
+        if let Some((language, source)) = self.catalog.deferred.remove(&key) {
+            self.items.insert(key, Card::load(&self.dir, key, &language, &source));
+        }
     }
 
     pub fn inline(&mut self, ui: &mut Ui, drawings: &mut Drawings, key: Key) {
+        self.load(key);
         let card = self.items.get_mut(&key).unwrap();
         let p = palette(ui);
         let mut open = None;
@@ -568,13 +636,13 @@ impl Cards {
 
     // Geometry is based on the remaining viewport. Never let an inspector push the composer out of view.
     pub fn show(&mut self, ctx: &egui::Context, drawings: &mut Drawings) -> bool {
-        let Some(editor) = &mut self.active else {
+        let Some(active) = &self.active else {
             return false;
         };
-        let key = editor.key;
+        let key = active.key;
         let diagram = self.items[&key].engine.is_some();
         let available = ctx.available_rect().width();
-        let full = editor.full || available < 940.;
+        let full = active.full || available < 940.;
         let mut close = false;
         let mut switch = None;
         let mut sample = None;
@@ -582,8 +650,9 @@ impl Cards {
             .order
             .iter()
             .enumerate()
-            .map(|(i, k)| (*k, format!("{} · {}", i + 1, self.items[k].lang)))
+            .map(|(i, k)| (*k, format!("{} · {}", i + 1, self.language(k))))
             .collect();
+        let editor = self.active.as_mut().unwrap();
         let card = self.items.get_mut(&key).unwrap();
         let mut panel = |ui: &mut Ui| {
             ui.push_id(key, |ui| {
@@ -988,6 +1057,24 @@ mod tests {
             assert_eq!(text("status: ok").pos.x, text("After").pos.x + 16.);
             assert!(text("details").pos.y < text("After").pos.y);
         }
+    }
+
+    #[test]
+    fn indexing_a_working_copy_waits_for_open_and_preserves_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cards = Cards::new(dir.path().to_owned());
+        let key = Key::new("chat", 1, 0, "python", "n = 0");
+        cards.register(key, "python", "n = 0");
+        assert_eq!(cards.order, vec![key]);
+        assert!(
+            cards.items.is_empty(),
+            "indexing should not load a working copy from disk"
+        );
+        cards.open(key, false);
+        assert_eq!(cards.items[&key].original, "n = 0");
+        cards.close();
+        cards.open(key, false);
+        assert_eq!(cards.order, vec![key]);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 pub struct Conversation {
     pub state: Value,
     pub messages: Vec<Message>,
+    pub generation: u64,
     pub turns: Vec<Turn>,
     pub activity: String,
     streaming: bool,
@@ -118,6 +119,11 @@ fn finish_reply(previous: &[Message], body: &mut String) -> Vec<Part> {
 }
 
 impl Conversation {
+    // Only the last streaming reply can still disappear on a retry or acquire parsed blocks.
+    pub fn settled_len(&self) -> usize {
+        self.messages.len().saturating_sub(usize::from(self.streaming))
+    }
+
     pub fn busy(&self) -> bool {
         self.state["busy"] == true || self.state["elsewhere"] == true
     }
@@ -127,7 +133,10 @@ impl Conversation {
     }
 
     pub fn restore(&mut self, snapshot: &Value) {
-        *self = Self::default();
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            ..Self::default()
+        };
         for item in rows(&snapshot["history"]) {
             self.apply(item);
         }

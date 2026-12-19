@@ -29,11 +29,13 @@ fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) -> View {
         if app.sidebar {
             app.sidebar(ctx);
         }
-        app.header(ctx);
-        if !app.chat.messages.is_empty() || app.chat.busy() {
-            app.footer(ctx);
+        if !app.cards.show(ctx, &mut app.drawings) {
+            app.header(ctx);
+            if !app.chat.messages.is_empty() || app.chat.busy() {
+                app.footer(ctx);
+            }
+            app.content(ctx);
         }
-        app.content(ctx);
         app.panels(ctx);
     });
     let textures = ctx.tex_manager();
@@ -679,4 +681,208 @@ fn number_shortcuts_follow_the_visible_order_once_per_session_and_park_the_draft
     assert!(app.draft.is_empty());
     assert_eq!(app.drafts.get("old").unwrap().text, "not sent");
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn long_transcript_only_lays_out_nearby_text_and_jumps_to_exact_turns() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.state = json!({"id":"reading"});
+    for n in 0..400 {
+        app.chat
+            .apply(&json!({"type":"user","text":format!("Question {n:04}"),"n":n}));
+        let description = "A much longer reply with **markup** and `values`. ".repeat(n % 19);
+        let text = format!("Answer {n:04}\n\n{description}");
+        app.chat.apply(&json!({"type":"assistant","text":text}));
+    }
+    for _ in 0..4 {
+        frame(&ctx, &mut app, vec![]);
+        // Count actual text layouts instead of depending on the speed of the CI machine.
+        let cached = ctx.fonts(|f| f.num_galleys_in_cache());
+        assert!(cached < 240, "laid out {cached} strings for one screen");
+    }
+    let last = frame(&ctx, &mut app, vec![]);
+    assert!(last.has("Answer 0399") && !last.has("回到最新 ↓"));
+    for target in [73, 300, 1, 184, 0, 396] {
+        app.navigation.jump = Some(target * 2);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let label = format!("Question {target:04}");
+        let location = frame(&ctx, &mut app, vec![]).get(&label);
+        assert!((60.0..180.0).contains(&location.top()), "{target} at {location:?}");
+        assert_eq!(app.navigation.current, target);
+        app.chat
+            .apply(&json!({"type":"text","delta":"Another update ".repeat(100)}));
+        let later = frame(&ctx, &mut app, vec![]).get(&label);
+        assert!((location.top() - later.top()).abs() < 1., "scrolled away from {target}");
+    }
+    app.navigation.latest = true;
+    for _ in 0..3 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("回到最新 ↓") && view.has("Another update"));
+}
+
+#[test]
+fn old_code_stays_accessible_in_the_sidebar_after_releasing_the_editor_and_refreshing() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    let source = "fn initial() { }";
+    let make_history = |text: &str| {
+        let mut history = vec![
+            json!({"type":"user","n":0,"text":"Old question"}),
+            json!({"type":"assistant","text":format!("```rust\n{text}\n```")}),
+        ];
+        for n in 1..80 {
+            history.push(json!({"type":"user","n":n,"text":format!("Question {n}")}));
+            history.push(json!({"type":"assistant","text":format!("Line {n}")}));
+        }
+        demo(json!(history))
+    };
+    tx.send((0, Update::Snapshot(make_history(source)))).unwrap();
+    for _ in 0..4 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has(source));
+    let link = view.get("01   rust");
+    let opened = click(&ctx, &mut app, link.center());
+    assert!(opened.has(source));
+    // Releasing the editor's working copies doesn't release the underlying transcript.
+    assert!(app.cards.leave());
+    app.navigation.jump = Some(0);
+    let earlier = frame(&ctx, &mut app, vec![]);
+    assert!(earlier.has(source));
+    let updated = "fn replacement() { }";
+    tx.send((0, Update::Snapshot(make_history(updated)))).unwrap();
+    app.navigation.jump = Some(0);
+    let reloaded = frame(&ctx, &mut app, vec![]);
+    assert!(reloaded.has(updated) && !reloaded.has(source));
+    let latest = frame(&ctx, &mut app, vec![]);
+    assert!(latest.has("01   rust") && !latest.has("02   rust"));
+}
+
+#[test]
+fn reading_in_both_directions_reaches_every_turn_in_order_despite_variable_heights() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.state = json!({"id":"reading"});
+    for n in 0..28 {
+        app.chat.apply(&json!({"type":"user","text":format!("Q{n:02}"),"n":n}));
+        let paragraph = "A line on its own.\n\n";
+        let count = if n == 7 || n == 22 { 42 } else { n % 4 + 1 };
+        app.chat
+            .apply(&json!({"type":"assistant","text":paragraph.repeat(count)}));
+    }
+    for _ in 0..4 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let center = Pos2::new(550., 485.);
+    for sign in [1., -1.] {
+        let mut visited = std::collections::BTreeSet::new();
+        for _ in 0..185 {
+            let scroll = Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., sign * 125.),
+                modifiers: Modifiers::NONE,
+            };
+            let view = frame(&ctx, &mut app, vec![Event::PointerMoved(center), scroll]);
+            for (s, pos) in view.0 {
+                if let Some(q) = s.strip_prefix('Q').and_then(|s| s.parse::<usize>().ok())
+                    && (80.0..810.0).contains(&pos.center().y)
+                {
+                    visited.insert(q);
+                }
+            }
+            if visited.len() == 28 {
+                break;
+            }
+        }
+        assert_eq!(visited, (0..28).collect(), "lost questions scrolling with sign {sign}");
+    }
+}
+
+#[test]
+fn latest_shows_the_last_screen_of_a_long_replacement_without_an_empty_frame() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.state = json!({"id":"latest"});
+    for n in 0..60 {
+        app.chat
+            .apply(&json!({"type":"user","text":format!("Question {n}"),"n":n}));
+        app.chat
+            .apply(&json!({"type":"assistant","text":format!("Answer {n}")}));
+    }
+    for _ in 0..3 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    app.navigation.jump = Some(4);
+    for _ in 0..3 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let answer = format!("{}End of report", "One more paragraph.\n\n".repeat(230));
+    app.chat.apply(&json!({"type":"assistant","text":answer}));
+    app.navigation.latest = true;
+    let view = frame(&ctx, &mut app, vec![]);
+    let y = view.get("End of report").bottom();
+    assert!((555.0..915.0).contains(&y), "end of report at {y}");
+    assert!(!app.navigation.away);
+}
+
+#[test]
+fn resuming_an_older_reading_position_survives_session_switch_and_external_reload() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    let mut history = vec![];
+    for n in 0..100 {
+        history.push(json!({"type":"user","text":format!("Question {n}"),"n":n}));
+        let report = format!("Report {n}\n\n{}", "Another paragraph.\n\n".repeat(14));
+        history.push(json!({"type":"assistant","text":report}));
+    }
+    let data = demo(json!(history));
+    tx.send((0, Update::Snapshot(data.clone()))).unwrap();
+    for _ in 0..4 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    // Reading several different tall reports changes the estimates for earlier rows.
+    for n in [4, 15, 27, 39, 41, 65] {
+        app.navigation.jump = Some(2 * n + 1);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+    }
+    let at = frame(&ctx, &mut app, vec![]).get("Report 65").top();
+    assert!(app.navigate(Action::Open("other".into())));
+    tx.send((
+        1,
+        Update::Snapshot(json!({"state":{"id":"other"}, "history":[{"type":"user","text":"Next"}]})),
+    ))
+    .unwrap();
+    let other = frame(&ctx, &mut app, vec![]);
+    assert!(other.has("Next") && !other.has("Report 65"));
+    assert!(app.navigate(Action::Open("s1".into())));
+    tx.send((2, Update::Snapshot(data.clone()))).unwrap();
+    for state in ["reopen", "external"] {
+        if state == "external" {
+            let mut event = data.clone();
+            event["type"] = json!("external");
+            event["history"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"user","text":"New question","n":100}));
+            tx.send((2, Update::Event(event))).unwrap();
+        }
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let returned = frame(&ctx, &mut app, vec![]);
+        let y = returned.get("Report 65").top();
+        assert!((y - at).abs() < 2., "lost position after {state}: {at} -> {y}");
+    }
 }
