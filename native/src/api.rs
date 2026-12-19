@@ -177,7 +177,9 @@ impl Api {
     fn read_picture(&self, id: &str, source: &str, name: &str) -> Result<Vec<u8>, &'static str> {
         const ERROR: &str = "历史图片不可用";
         let (index, ext) = name.split_once('.').ok_or(ERROR)?;
-        if index.len() != 4
+        if !(4..=12).contains(&index.len())
+            || index == "0000"
+            || (index.len() > 4 && index.starts_with('0'))
             || !index.bytes().all(|b| b.is_ascii_digit())
             || !matches!(ext, "png" | "jpg" | "webp" | "gif")
         {
@@ -377,6 +379,11 @@ mod tests {
         let path = format!("sessions/{id}");
         let snapshot = api.snapshot(id).unwrap();
         assert!(snapshot["history"].is_array());
+        let pictures = home.path().join("sessions").join(id).join("images");
+        std::fs::create_dir_all(&pictures).unwrap();
+        std::fs::write(pictures.join("10000.png"), b"numbered picture").unwrap();
+        assert_eq!(api.picture(id, "10000.png").unwrap(), b"numbered picture");
+        assert!(api.picture(id, "non-picture.png").is_err());
         let (mut stream, _abort) = api.events(id).unwrap();
         api.post(&format!("{path}/title"), &json!({"title":"本地工作区"}))
             .unwrap();

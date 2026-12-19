@@ -1795,3 +1795,28 @@ def test_live_command_preview_survives_reopening_and_is_replaced_by_the_result(p
     finally:
         gate.touch()
         srv.close()
+
+
+@pytest.mark.parametrize("route", ["images", "queued-images"])
+def test_saved_image_routes_accept_large_numbers_but_never_follow_links(client, tmp_path, route):
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    directory = client.hub.controller(sid).dir
+    folder = (directory if route == "images" else directory / ".state" / "queue") / "images"
+    folder.mkdir(parents=True, exist_ok=True)
+    prefix = f"/api/sessions/{sid}/{route}/"
+    (folder / "10000.webp").write_bytes(b"sample")
+    headers, data = client.raw(prefix + "10000.webp")
+    assert data == b"sample" and headers["Content-Type"] == "image/webp"
+    for name in ("0.png", "0000.png", "00305.png", "0001.txt"):
+        (folder / name).write_bytes(b"invalid")
+        assert client.request(prefix + name)[0] == 404
+    other = tmp_path / "elsewhere.png"
+    other.write_bytes(b"unrelated")
+    try:
+        (folder / "0001.png").symlink_to(other)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    assert client.request(prefix + "0001.png")[0] == 404
+    if route == "images":
+        res = client.request(f"/api/sessions/{sid}/message", {"text": "look", "pictures": ["0001.png"]})
+        assert res[0] == 404

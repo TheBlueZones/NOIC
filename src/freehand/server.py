@@ -93,7 +93,6 @@ IMAGE_MAX = attachments.OUTPUT_MAX       # prepared attachments and local file p
 FILES_MAX = 20000              # files looked through for an @ mention
 # what the page may change in config.json, and the values each takes (None: back to the default)
 MAX_LISTED = 60                                   # projects in the sidebar, and sessions sent for each, at first
-PICTURE = re.compile(r"\d{4}\.(png|jpg|gif|webp)")    # an image kept with a session (export.store_image)
 # the page's own slash commands: a command file or skill of the same name does not take their place
 PAGE_COMMANDS = ("new", "model", "effort", "diff", "undo", "rewind", "context", "rename", "export", "copy", "mcp",
                  "skills", "login", "settings", "help", "pin", "archive")
@@ -804,8 +803,8 @@ class Hub:
         """Images kept with the session, by name, to send again (a message tried again or edited)."""
         found = []
         for name in (names if isinstance(names, list) else [])[:IMAGES_MAX]:
-            path = c.dir / "images" / str(name)
-            if not PICTURE.fullmatch(str(name)) or not path.is_file():
+            path = export.stored_image(c.dir, str(name))
+            if path is None:
                 raise ApiError(404, "An image of that message is no longer there.")
             found.append((str(name), path.read_bytes()))
         return found
@@ -1046,13 +1045,11 @@ class Handler(BaseHTTPRequestHandler):
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
-            if not PICTURE.fullmatch(parts[4]):
-                raise ApiError(404, "No such image.")
             folder = hub.controller(parts[2]).dir
             if parts[3] == "queued-images":
                 folder = folder / ".state" / "queue"
-            path = folder / "images" / parts[4]
-            if not path.is_file():
+            path = export.stored_image(folder, parts[4])
+            if path is None:
                 raise ApiError(404, "No such image.")
             kind = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
             self.reply(200, path.read_bytes(), kind[path.suffix[1:]], {"Cache-Control": "private, max-age=86400"})

@@ -18,6 +18,7 @@ from freehand import __version__, session
 from freehand.runtime.agent import image_mime
 
 MAX_OUTPUT_LINES = 400
+PICTURE = re.compile(r"(?!0000\.)(?:[0-9]{4}|[1-9][0-9]{4,11})\.(?:png|jpg|gif|webp)")
 
 
 # Large tool results are common. Only skip a record with an unambiguous, canonical non-message
@@ -109,18 +110,33 @@ def _count(value: Any) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def timeline(d: Path, *, messages_only: bool = False) -> Iterator[dict[str, Any]]:
+def timeline(d: Path, *, messages_only: bool = False, with_pictures: bool = False) -> Iterator[dict[str, Any]]:
     """Entries: user, shared, assistant, reasoning, bash, apply_patch, view_image, finish, edit, interrupt, refusal,
     changes, checks, step, turn_end. A rewind (Esc Esc) takes back everything from the message it went back before."""
     out: list[dict[str, Any]] = []
+    starts: list[int] = []
+    pictures = iter(stored_images(d) if with_pictures else [])
+    photo = next(pictures, None)
+    slot = 0
     for e in _timeline(d, messages_only):
-        if e["kind"] != "rewind":
-            out.append(e)
+        if e["kind"] == "rewind":
+            n = _count(e.get("users"))
+            if n is not None and n < len(starts):
+                del out[starts[n]:]
+                del starts[n:]
             continue
-        starts = [i for i, x in enumerate(out) if x["kind"] == "user" and not x.get("queued")]
-        n = _count(e.get("users"))
-        if n is not None and n < len(starts):
-            del out[starts[n]:]
+        if e["kind"] == "user":
+            if not e.get("queued"):
+                starts.append(len(out))
+            if with_pictures:
+                # Rewinding removes messages but keeps their files. Assign slots before applying any rewind.
+                # Timestamps can coincide, and missing files must leave gaps instead of shifting later photos.
+                slot += e["images"]
+                e["pictures"] = []
+                while photo is not None and int(photo.stem) <= slot:
+                    e["pictures"].append(photo.name)
+                    photo = next(pictures, None)
+        out.append(e)
     yield from out
 
 
@@ -204,9 +220,25 @@ def bash_output(entry: dict[str, Any]) -> str:
     return text[len(prefix):] if prefix and text.startswith(prefix) else text.split("\n", 1)[-1]
 
 
+def stored_image(d: Path, name: str) -> Path | None:
+    if not PICTURE.fullmatch(name):
+        return None
+    folder = d / "images"
+    path = folder / name
+    return path if not folder.is_symlink() and not path.is_symlink() and path.is_file() else None
+
+
 def stored_images(d: Path) -> list[Path]:
     folder = d / "images"
-    return sorted(folder.iterdir()) if folder.is_dir() else []
+    if folder.is_symlink() or not folder.is_dir():
+        return []
+    slots: dict[int, Path | None] = {}
+    for path in folder.iterdir():
+        if PICTURE.fullmatch(path.name) and not path.is_symlink() and path.is_file():
+            number = int(path.stem)
+            # A damaged session with two files for the same slot cannot identify the original.
+            slots[number] = None if number in slots else path
+    return [p for _, p in sorted(slots.items()) if p is not None]
 
 
 def store_image(d: Path, data: bytes) -> Path:
@@ -311,7 +343,6 @@ def export_html(d: Path) -> str:
     except (OSError, ValueError):
         cfg = {}
     title = s.get("title") or d.name
-    images = iter(stored_images(d))
     cwd = Path(str(s.get("cwd") or "/"))
 
     def rel(path: str) -> str:
@@ -319,10 +350,10 @@ def export_html(d: Path) -> str:
         return str(p.relative_to(cwd)) if p.is_absolute() and p.is_relative_to(cwd) else path
 
     out: list[str] = []
-    for e in timeline(d):
+    for e in timeline(d, with_pictures=True):
         k = e["kind"]
         if k == "user":
-            pics = "".join(_img(p) for p in [next(images, None) for _ in range(e["images"])] if p)
+            pics = "".join(_img(d / "images" / name) for name in e["pictures"])
             label = "You" + (" · sent while the model worked" if e.get("queued") else "")
             out.append(f'<div class="entry"><div class="label">{label}</div><div class="you">{html.escape(e["text"])}'
                        f'</div>{pics}</div>')
