@@ -83,9 +83,13 @@ pub(super) fn error_label(ui: &mut Ui, error: &str) {
         .on_hover_text(error);
 }
 
+#[path = "trash.rs"]
+mod trash;
+
 #[derive(Default)]
 pub(super) struct Archive {
     pub open: bool,
+    pub trash: trash::View,
     pub list: List,
     filter: Filter,
 }
@@ -93,6 +97,7 @@ pub(super) struct Archive {
 impl Archive {
     pub(super) fn begin(&mut self) -> bool {
         self.open = true;
+        self.trash.visible = false;
         self.filter = Filter::default();
         if matches!(self.list, List::Loading) {
             return false;
@@ -138,7 +143,7 @@ impl Archive {
         // The modal remembers the spinner's height. Reserve a stable viewport across filters
         // so both the search field and the first result stay within reach.
         let row_height = 30. + ui.spacing().item_spacing.y;
-        let height = (self.items().len() as f32 * row_height).min(ui.ctx().content_rect().height() * 0.52);
+        let height = (self.items().len() as f32 * row_height).min(list_height(ui));
         if count == 0 {
             ui.add_sized(
                 vec2(ui.available_width(), height),
@@ -168,21 +173,42 @@ impl Archive {
     }
 }
 
+fn list_height(ui: &Ui) -> f32 {
+    (ui.ctx().content_rect().height() - 238.).clamp(60., 470.)
+}
+
 impl App {
     pub(super) fn archive_panel(&mut self, ctx: &Context) {
         if !self.archive.open {
             return;
         }
         let mut action = None;
-        let close = ripple::dialog(ctx, "inbox", "已归档会话", 470., |ui| {
-            action = self.archive.content(ui, &self.chat.state);
+        let close = ripple::dialog(ctx, "inbox", "会话管理", 510., |ui| {
+            ui.horizontal(|ui| {
+                let trash = self.archive.trash.visible;
+                if ui.selectable_label(!trash, "归档会话").clicked() && trash && self.archive.begin() {
+                    action = Some(Action::Archived);
+                }
+                if ui.selectable_label(trash, "废纸篓").clicked() && !trash {
+                    action = self.archive.trash.begin();
+                }
+            });
+            ui.separator();
+            let clicked = if self.archive.trash.visible {
+                self.archive.trash.content(ui)
+            } else {
+                self.archive.content(ui, &self.chat.state)
+            };
+            if clicked.is_some() {
+                action = clicked;
+            }
         });
         if close {
             self.archive.open = false;
         }
         match action {
-            Some(Action::Archived) => {
-                self.dispatch(Action::Archived);
+            Some(request @ (Action::Archived | Action::Trash(_))) => {
+                self.dispatch(request);
             }
             Some(action) => {
                 self.navigate(action);

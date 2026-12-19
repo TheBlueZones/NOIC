@@ -538,6 +538,11 @@ impl App {
                 #[cfg(feature = "window-test")]
                 Update::Settings(data) => self.probe.settings = data,
                 Update::Archived(reply) => self.archive.receive(reply),
+                Update::Trash(op, reply) => {
+                    if self.archive.trash.receive(op, reply) {
+                        self.next_poll = Instant::now();
+                    }
+                }
                 Update::Models(reply) => self.models.receive(reply),
                 Update::Inspection(generation, result) => self.workbench.receive(generation, result),
                 Update::PreviewImage(ticket, picture) => self.workbench.picture(ticket, picture),

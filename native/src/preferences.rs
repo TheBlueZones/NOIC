@@ -171,6 +171,7 @@ impl App {
             && !self.workbench.is_open()
             && !matches!(self.models.list, List::Loading)
             && !matches!(self.archive.list, List::Loading)
+            && !self.archive.trash.busy()
     }
 
     fn service_controls(&mut self, ui: &mut Ui) {

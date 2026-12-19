@@ -766,6 +766,7 @@ def test_restore_and_purge_recheck_the_exact_trash_entry_a_window_saw(client):
     assert client.request(path + "/delete", {})[0] == 200
     first, = get(client, "trash")[1]["items"]
     assert first["title"] == "订单 ①" and first["deleted_at"] > 0 and first["revision"]
+    assert first["project"] is None and first["cwd"]
     seen = {"id": sid, "revision": first["revision"]}
     assert post(client, "restore", **seen) == (200, {"id": sid})
     assert client.request(path + "/title", {"title": "订单 ②"})[0] == 200
@@ -786,6 +787,7 @@ def test_trash_restoration_never_merges_two_session_folders_and_accepts_legacy_e
     source = auth.home() / "trash" / sid
     (source / session.TRASHED_AT).unlink()
     row, = get(client, "trash")[1]["items"]
+    assert row["project"] == str(client.hub.cwd.resolve())
     target = session.sessions_dir() / sid
     target.mkdir()
     saved = target / "existing.txt"

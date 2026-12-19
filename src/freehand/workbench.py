@@ -274,7 +274,8 @@ def trash_list() -> list[dict]:
             except OSError:
                 continue
             items.append({**stamp, "id": record["id"], "title": record.get("title"), "cwd": record.get("cwd"),
-                          "updated": record.get("updated"), "archived": bool(record.get("archived"))})
+                          "project": session.project_path(record), "updated": record.get("updated"),
+                          "archived": bool(record.get("archived"))})
     return sorted(items, key=lambda item: item["deleted_at"], reverse=True)
 
 

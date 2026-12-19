@@ -43,6 +43,21 @@ impl Login {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub enum Trash {
+    List,
+    Restore(String, String),
+}
+
+impl Trash {
+    fn perform(&self, api: &Api) -> Reply {
+        match self {
+            Self::List => api.get("workbench/trash"),
+            Self::Restore(id, revision) => api.post("workbench/restore", &json!({"id":id,"revision":revision})),
+        }
+    }
+}
+
 pub enum Action {
     Home(Option<String>),
     Open(String),
@@ -56,6 +71,7 @@ pub enum Action {
     Global(&'static str, Value),
     Search(u64, String),
     Archived,
+    Trash(Trash),
     Tasks,
     #[cfg(feature = "window-test")]
     Settings,
@@ -83,6 +99,7 @@ pub enum Update {
     Written(u64, Reply),
     Search(u64, Reply),
     Archived(Reply),
+    Trash(Trash, Reply),
     Tasks(Reply),
     SignIn(Login, Reply),
     Activated(String, Activation),
@@ -145,6 +162,7 @@ enum BackgroundJob {
     SignIn(Login),
     Tasks,
     Archived,
+    Trash(Trash),
     Picture(String),
 }
 
@@ -222,6 +240,10 @@ fn spawn_background_worker(
             match job {
                 BackgroundJob::SignIn(op) => sink.send_global(Update::SignIn(op, op.perform(&api))),
                 BackgroundJob::Tasks => sink.send(Update::Tasks(api.get("workbench/tasks").map(idea::include))),
+                BackgroundJob::Trash(op) => {
+                    let result = op.perform(&api);
+                    sink.send(Update::Trash(op, result));
+                }
                 BackgroundJob::Archived => {
                     let reply = api.get("workbench/tasks").and_then(|mut data| {
                         let mut items = data
@@ -511,6 +533,13 @@ impl Worker {
                     self.sink.send(Update::Tasks(Err("无法读取会话列表".into())));
                 }
             }
+            Action::Trash(op) => {
+                let job = (self.sink.clone(), None, BackgroundJob::Trash(op.clone()));
+                if self.background.send(job).is_err() {
+                    self.sink
+                        .send(Update::Trash(op, Err("无法访问废纸篓，请重新连接".into())));
+                }
+            }
             Action::Archived => {
                 let job = (self.sink.clone(), self.id.clone(), BackgroundJob::Archived);
                 if self.background.send(job).is_err() {
@@ -653,9 +682,11 @@ mod tests {
     fn closed_background_workers_do_not_leave_folders_or_models_loading_forever() {
         let (mut worker, rx) = without_workers();
         worker.handle(Action::Archived).unwrap();
+        worker.handle(Action::Trash(Trash::List)).unwrap();
         worker.handle(Action::Tasks).unwrap();
         worker.handle(Action::Models).unwrap();
         assert!(matches!(rx.try_recv(), Ok((1, Update::Archived(Err(_))))));
+        assert!(matches!(rx.try_recv(), Ok((1, Update::Trash(Trash::List, Err(_))))));
         assert!(matches!(rx.try_recv(), Ok((1, Update::Tasks(Err(_))))));
         assert!(matches!(rx.try_recv(), Ok((1, Update::Models(Err(_))))));
     }

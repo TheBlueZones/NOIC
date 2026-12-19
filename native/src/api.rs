@@ -14,6 +14,7 @@ pub type Reply = Result<Value, String>;
 
 fn service_error(data: &Value) -> String {
     match data["code"].as_str() {
+        Some("trash_changed") => "这条记录已被其他窗口改动，请刷新废纸篓。".into(),
         Some("connection_changed") => "默认连接已更改，消息未发送。请检查当前连接。".into(),
         Some("git_push_pending") => {
             let revision = data["revision"].as_str().unwrap_or("HEAD");

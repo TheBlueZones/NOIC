@@ -3168,3 +3168,122 @@ fn offline_walkthrough_stays_optional_and_works_in_a_compact_window() {
     assert!(app.accepts_composer_input(&ctx));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn restoring_a_filtered_trash_entry_waits_for_the_matching_receipt_and_a_separate_open() {
+    use crate::bridge::Trash;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "keep this unsent draft".into();
+    let first = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, first.get("已归档").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
+    tx.send((0, Update::Archived(Ok(json!({"hits":[]}))))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("废纸篓").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Trash(Trash::List)))));
+    let items: Vec<_> = (0..1500)
+        .map(
+            |i| json!({"title":format!("Project {i}"),"cwd":"/work","id":i.to_string(),"revision":format!("v{i}")}),
+        )
+        .collect();
+    tx.send((0, Update::Trash(Trash::List, Ok(json!({"items":items})))))
+        .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("Project 0") && !view.has("Project 90"));
+    assert!(view.0.iter().filter(|(s, _)| s.starts_with("Project")).count() < 20);
+    click(&ctx, &mut app, view.get("筛选标题或路径").center());
+    frame(&ctx, &mut app, vec![Event::Text("project 1499".into())]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("Project 1499") && !view.has("Project 0"));
+    click(&ctx, &mut app, view.get("恢复").center());
+    let expected = Trash::Restore("1499".into(), "v1499".into());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Trash(op))) if op == expected));
+    tx.send((
+        0,
+        Update::Trash(Trash::Restore("1499".into(), "old".into()), Ok(json!({"id":"1499"}))),
+    ))
+    .unwrap();
+    let waiting = frame(&ctx, &mut app, vec![]);
+    assert!(waiting.has("恢复中") && !waiting.has("已恢复"));
+    tx.send((0, Update::Trash(expected, Ok(json!({"id":"1499"}))))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let restored = frame(&ctx, &mut app, vec![]);
+    assert!(restored.has("已恢复"));
+    assert_eq!(app.draft.text, "keep this unsent draft");
+    assert!(rx.try_recv().is_err());
+    click(&ctx, &mut app, restored.get("打开").center());
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Open(id))) if id == "1499"));
+    assert!(!app.archive.open);
+}
+
+#[test]
+fn a_stale_restore_can_be_refreshed_at_maximum_zoom_without_leaving_the_open_draft() {
+    use crate::bridge::Trash;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "unsent".into();
+    app.archive.open = true;
+    let size = vec2(534., 354.);
+    let render = |app: &mut App| frame_at(&ctx, app, vec![], size);
+    render(&mut app);
+    let first = render(&mut app);
+    click_at(&ctx, &mut app, first.get("废纸篓").center(), size);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Trash(Trash::List)))));
+    let items: Vec<_> = (0..80)
+        .map(|i| {
+            let title = if i == 1 {
+                "very long ".repeat(60)
+            } else {
+                format!("记录{i}")
+            };
+            json!({"title":title,"cwd":"/work","id":i.to_string(),"revision":"original"})
+        })
+        .collect();
+    tx.send((0, Update::Trash(Trash::List, Ok(json!({"items":items})))))
+        .unwrap();
+    render(&mut app);
+    let view = render(&mut app);
+    let first = view.get("恢复").center();
+    let buttons: Vec<_> = view.0.iter().filter(|(s, _)| s == "恢复").collect();
+    assert!(buttons.len() >= 2);
+    assert!(buttons.iter().all(|(_, rect)| (rect.center().x - first.x).abs() < 1.));
+    assert!(first.x > size.x * 0.7);
+    let end = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0., -8000.),
+        modifiers: Modifiers::NONE,
+    };
+    frame_at(&ctx, &mut app, vec![Event::PointerMoved(first), end], size);
+    for _ in 0..28 {
+        render(&mut app);
+    }
+    let scrolled = render(&mut app);
+    assert!(scrolled.has("记录79") && !scrolled.has("记录0"));
+    let last = scrolled.0.iter().rev().find(|(s, _)| s == "恢复").unwrap().1;
+    assert!(last.bottom() < size.y && (last.center().x - first.x).abs() < 1.);
+    click_at(&ctx, &mut app, last.center(), size);
+    let Ok((0, Action::Trash(op @ Trash::Restore(..)))) = rx.try_recv() else {
+        panic!("no restore");
+    };
+    assert!(op == Trash::Restore("79".into(), "original".into()));
+    tx.send((0, Update::Trash(op, Err("废纸篓已变化".into())))).unwrap();
+    render(&mut app);
+    let failed = render(&mut app);
+    for label in ["刷新列表", "废纸篓已变化", "筛选标题或路径", "恢复"] {
+        let rect = failed.get(label);
+        assert!(rect.top() >= 0. && rect.bottom() <= size.y, "{label} {rect:?}");
+    }
+    assert_eq!(app.draft.text, "unsent");
+    click_at(&ctx, &mut app, failed.get("刷新列表").center(), size);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Trash(Trash::List)))));
+    tx.send((0, Update::Trash(Trash::List, Ok(json!({"items":[]})))))
+        .unwrap();
+    render(&mut app);
+    let view = render(&mut app);
+    assert!(view.has("废纸篓是空的") && !view.has("废纸篓已变化"));
+}
