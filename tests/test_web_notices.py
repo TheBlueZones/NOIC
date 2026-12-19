@@ -153,3 +153,29 @@ def test_failed_connection_probe_does_not_pretend_running_turn_is_idle(stopped):
     stopped.eval("held[0].reject(Object.assign(new Error('Connection interrupted'), {code:'gone'}))")
     stopped.wait_for("!$('notice').hidden")
     assert stopped.eval("view.state.busy && view.state.stopping")
+
+
+def test_manual_save_reports_the_failure_and_only_confirms_a_successful_retry(client, chrome_page):
+    page = chrome_page
+    sid = wb.create(client)
+    start(page, client, sid)
+    assert page.eval("freehandStorage.flush()")
+    page.eval("""setInput('Still writing'); keepDraft();
+      window.realFetch = fetch; window.failSave = true;
+      fetch = (path, opts) => path === '/api/workbench/state' && failSave
+        ? Promise.reject(new TypeError('Failed to fetch')) : realFetch(path, opts);
+      void freehandWorkbench.open('health')""")
+    page.wait_for("Boolean(dialog.open && dialog.textContent.includes('Flush drafts'))")
+    page.eval("""window.flushButton = Array.from(dialog.querySelectorAll('button'))
+      .find(b => b.textContent === 'Flush drafts'); flushButton.click()""")
+    page.wait_for("!flushButton.disabled && !!freehandStorage.error")
+    assert not page.eval("toastHost.textContent.includes('Drafts saved')")
+    assert page.eval("toastHost.textContent.includes('Drafts not saved')")
+    assert page.eval("input.value") == "Still writing"
+    assert page.eval("dialog.querySelector('.draft-warning').checkVisibility()")
+    page.eval("failSave = false; flushButton.click()")
+    page.wait_for("!flushButton.disabled && !freehandStorage.error && toastHost.textContent.includes('Drafts saved')")
+    assert not page.eval("toastHost.textContent.includes('Drafts not saved')")
+    assert page.eval("dialog.querySelector('.draft-warning').hidden")
+    assert json.loads(wb.get(client, "state")[1]["noic.drafts"])[sid] == "Still writing"
+    assert not page.exceptions

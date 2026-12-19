@@ -2724,7 +2724,9 @@
     async health(body) {
       const data = await request("health");
       if (!active(body)) return;
-      const draftError = window.freehandStorage?.error;
+      let saveNotice;
+      const draftError = text("", "lede warn draft-warning");
+      showDraftError(draftError, window.freehandStorage?.error);
       const help = [];
       help.push(card(tr("Diagnostics", "诊断信息"), tr("The service's state for a bug report, without your files or "
         + "keys", "用于反馈问题的服务状态，不含文件与密钥"), button(tr("Copy diagnostics", "复制诊断信息"),
@@ -2732,11 +2734,19 @@
           draft_error: window.freehandStorage?.error || null }, null, 2)))));
       help.push(card(tr("The message box", "输入框"), tr("What you are writing is saved as you type",
         "输入的内容会随时保存"), button(tr("Flush drafts", "立即保存草稿"), async () => {
-        keepDraft(); saveDrafts(); await window.freehandStorage.flush(); toast(tr("Drafts saved", "草稿已保存"));
+        saveNotice?.remove();
+        keepDraft(); saveDrafts();
+        if (attachmentReads.some((read) => !read.error)) {
+          saveNotice = toast(tr("Attachments are still loading. Try again when they finish.", "附件仍在读取，请稍后再试。"));
+          return;
+        }
+        saveNotice = await window.freehandStorage.flush() ? toast(tr("Drafts saved", "草稿已保存"))
+          : toast(tr("Drafts not saved. Keep this window open and retry.", "草稿未保存。请保留此窗口并重试。"));
       }), button(tr("Export current draft", "导出当前草稿"), () => {
-        const blob = new Blob([JSON.stringify({ text: input.value, files: view.files, images: view.images },
-          null, 2)], { type: "application/json" });
-        const link = el("a"); link.href = URL.createObjectURL(blob); link.download = "freehand-draft.json";
+        const images = view.images.map(({ url, ...image }) => image);
+        const draft = { text: input.value, files: view.files, images };
+        const blob = new Blob([JSON.stringify(draft, null, 2)], { type: "application/json" });
+        const link = el("a"); link.href = URL.createObjectURL(blob); link.download = "noic-draft.json";
         link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 5000);
       })));
       if (desktop?.restartService) help.push(card(tr("Restart the service", "重启服务"), tr("Running turns stop a "
@@ -2767,7 +2777,7 @@
           `界面数据 ${size(data.ui_bytes)} · ${data.terminals} 个终端`), value(tr(`${size(data.disk_free)} free`,
           `剩余 ${size(data.disk_free)}`))),
         config,
-        ...(draftError ? [text(draftError, "lede warn")] : []),
+        draftError,
         el("h3", "", tr("Help", "帮助")), ...help);
     },
   };
@@ -2810,9 +2820,12 @@
   const inbox = $("inbox");
   inbox.prepend(activityGlyph());
   inbox.addEventListener("click", () => open("tasks"));
+  function showDraftError(node, error) {
+    node.textContent = error || "";
+    node.hidden = !error;
+  }
   const storageStatus = el("button", "draft-storage-status");
-  storageStatus.textContent = window.freehandStorage?.error || "";
-  storageStatus.hidden = !storageStatus.textContent;
+  showDraftError(storageStatus, window.freehandStorage?.error);
   storageStatus.setAttribute("role", "status");
   storageStatus.addEventListener("click", async () => {
     if (await window.freehandStorage.flush()) return;
@@ -2820,7 +2833,8 @@
   });
   $("dock").prepend(storageStatus);
   addEventListener("freehand-storage", (event) => {
-    storageStatus.textContent = event.detail; storageStatus.hidden = !event.detail;
+    showDraftError(storageStatus, event.detail);
+    dialog.querySelectorAll(".draft-warning").forEach((node) => showDraftError(node, event.detail));
   });
   // Settings opening anew: Models starts from its overview, or from adding *adding* when a page asked for that
   const resetModels = (adding = null) => {

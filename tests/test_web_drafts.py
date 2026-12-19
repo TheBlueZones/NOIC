@@ -107,3 +107,26 @@ def test_attachment_from_another_window_never_joins_the_active_composer_silently
         assert page.eval("input.value") == "typing here too"
     finally:
         page.eval("peer?.close()")
+
+
+def test_manual_export_can_recover_the_current_draft_with_no_browser_only_links(page):
+    data = base64.b64encode(PNG).decode()
+    page.eval(f"""input.value = "recover this";
+      view.images = [{{name:"image.png",data:"{data}",url:"data:image/png;base64,{data}"}}];
+      view.files = [{{name:"notes.txt",text:"context"}}]; drawThumbs(); void freehandWorkbench.open("health")""")
+    page.wait_for("dialog.open && dialog.textContent.includes('Export current draft')")
+    exported = page.eval("""(async () => {
+      const original = HTMLAnchorElement.prototype.click;
+      const create = URL.createObjectURL;
+      let name, file;
+      URL.createObjectURL = (blob) => { file = blob; return create.call(URL, blob); };
+      HTMLAnchorElement.prototype.click = function() { name = this.download; };
+      try {
+        Array.from(dialog.querySelectorAll("button")).find(n => n.textContent === "Export current draft").click();
+        return [name, JSON.parse(await file.text())];
+      } finally { HTMLAnchorElement.prototype.click = original; URL.createObjectURL = create; }
+    })()""")
+    assert exported == ["noic-draft.json", {
+        "text": "recover this", "files": [{"name": "notes.txt", "text": "context"}],
+        "images": [{"name": "image.png", "data": data}],
+    }]
