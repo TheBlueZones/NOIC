@@ -595,12 +595,15 @@ def test_the_conversation_is_not_read_out_word_by_word_and_every_button_has_a_na
     srv = FakeResponses([[call("bash", 1, command="echo hi")], [say("All done.")]])
     httpd, hub = serve(tmp_path, srv.url, page)
     try:
-        page.eval("view.images.push({name: 'a.png', data: '', url: 'data:,'}); drawThumbs()")
+        data = base64.b64encode(PNG).decode()
+        page.eval(f"view.images.push({{name: 'a.png', data: '{data}', url: 'data:image/png;base64,{data}'}}); "
+                  "drawThumbs()")
         send(page, "do it")
         page.wait_for(f"{IDLE} && document.body.innerText.includes('All done.')")
         assert page.eval("$('log').getAttribute('aria-live')") is None
         page.wait_for("$('announce').textContent === 'The model is done.'")
-        page.eval("view.images.push({name: 'b.png', data: '', url: 'data:,'}); drawThumbs()")
+        page.eval(f"view.images.push({{name: 'b.png', data: '{data}', url: 'data:image/png;base64,{data}'}}); "
+                  "drawThumbs()")
         nameless = page.eval("""[...document.querySelectorAll('button')]
             .filter(b => b.getClientRects().length
                          && !(b.textContent.trim() || b.getAttribute('aria-label') || b.title))
