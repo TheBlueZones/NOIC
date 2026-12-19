@@ -387,6 +387,7 @@ struct Editor {
     full: bool,
     mode: Mode,
     canvas: Canvas,
+    colors: snippet::Coloring,
     original: bool,
     diff: String,
 }
@@ -473,6 +474,7 @@ impl Cards {
             full,
             mode,
             canvas: Canvas::default(),
+            colors: snippet::Coloring::default(),
             original: false,
             diff: snippet::changes(&card.original, &card.copy.source),
         });
@@ -848,7 +850,7 @@ impl Cards {
                 let height = ui.available_height();
                 let bottom = ui.available_rect_before_wrap().bottom();
                 let language = card.lang.clone();
-                let draw_source = |ui: &mut Ui, source: &mut String, height: f32| {
+                let mut draw_source = |ui: &mut Ui, source: &mut String, height: f32| {
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), height),
                         egui::Layout::top_down(egui::Align::Min),
@@ -856,7 +858,9 @@ impl Cards {
                             ui.set_min_size(ui.available_size());
                             Frame::new().fill(p.code).inner_margin(12).show(ui, |ui| {
                                 ui.set_min_size(ui.available_size());
-                                snippet::edit(ui, source, &language, egui::Id::new((key, "source")));
+                                editor
+                                    .colors
+                                    .edit(ui, source, &language, egui::Id::new((key, "source")), None);
                             });
                         },
                     );

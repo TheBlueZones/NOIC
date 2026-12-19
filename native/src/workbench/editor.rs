@@ -10,6 +10,7 @@ pub(super) struct Editor {
     revision: Option<String>,
     fresh: bool,
     find: Find,
+    colors: crate::snippet::Coloring,
 }
 
 fn field() -> egui::Id {
@@ -25,6 +26,7 @@ impl Editor {
             revision: None,
             fresh: true,
             find: Find::default(),
+            colors: Default::default(),
         }
     }
 
@@ -35,6 +37,7 @@ impl Editor {
             base: body.clone(),
             fresh: true,
             find: Find::default(),
+            colors: Default::default(),
             body,
             revision: Some(data["revision"].as_str().ok_or("未收到文件版本")?.to_owned()),
         })
@@ -140,7 +143,8 @@ impl Editor {
                 ui.set_min_size(ui.available_size());
                 let changed = ui
                     .push_id(("document", &self.path), |ui| {
-                        crate::snippet::edit_marked(ui, &mut self.body, language, field(), self.find.spot())
+                        self.colors
+                            .edit(ui, &mut self.body, language, field(), self.find.spot())
                     })
                     .inner;
                 if changed {

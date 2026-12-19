@@ -1,3 +1,6 @@
+mod coloring;
+pub use coloring::Coloring;
+
 use crate::ripple::{Palette, rgb};
 use eframe::egui::{self, Color32, FontId, TextFormat, Ui, text::LayoutJob};
 use std::sync::LazyLock;
@@ -133,67 +136,66 @@ pub fn read_marked(ui: &mut Ui, text: &str, lang: &str, wrap: bool, spot: Option
         });
 }
 
-pub fn edit(ui: &mut Ui, text: &mut String, lang: &str, id: egui::Id) {
-    edit_marked(ui, text, lang, id, None);
-}
-
-pub fn edit_marked(
-    ui: &mut Ui,
-    text: &mut String,
-    lang: &str,
-    id: egui::Id,
-    spot: Option<crate::highlight::Spot<'_>>,
-) -> bool {
-    // Keep one visual row per line. A large file must not allocate a second galley of millions of numbers.
-    let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, _width: f32| {
-        let mut job = job(ui, buffer.as_str(), lang);
-        job.wrap.max_width = f32::INFINITY;
-        ui.fonts_mut(|fonts| fonts.layout_job(job))
-    };
-    let mut changed = false;
-    egui::ScrollArea::both()
-        .id_salt(id)
-        .min_scrolled_height(35.)
-        .auto_shrink([false, false])
-        .animated(false)
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                if text.len() <= 128 * 1024 {
-                    let count = text.split('\n').count();
-                    if count <= 4096 {
-                        let mut lines = LayoutJob::default();
-                        let numbers = (1..=count).map(|i| format!("{i:>3}")).collect::<Vec<_>>().join("\n");
-                        append(
-                            &mut lines,
-                            &numbers,
-                            ui.visuals().weak_text_color(),
-                            Color32::TRANSPARENT,
-                        );
-                        ui.add(egui::Label::new(lines).selectable(false).extend());
-                        ui.add_space(9.);
+impl Coloring {
+    pub fn edit(
+        &mut self,
+        ui: &mut Ui,
+        text: &mut String,
+        lang: &str,
+        id: egui::Id,
+        spot: Option<crate::highlight::Spot<'_>>,
+    ) -> bool {
+        // Keep one visual row per line. A large file must not allocate a second galley of millions of numbers.
+        let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, _width: f32| {
+            let mut job = self.layout(ui, buffer.as_str(), lang);
+            job.wrap.max_width = f32::INFINITY;
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        };
+        let mut changed = false;
+        egui::ScrollArea::both()
+            .id_salt(id)
+            .min_scrolled_height(35.)
+            .auto_shrink([false, false])
+            .animated(false)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    if text.len() <= 128 * 1024 {
+                        let count = text.split('\n').count();
+                        if count <= 4096 {
+                            let mut lines = LayoutJob::default();
+                            let numbers = (1..=count).map(|i| format!("{i:>3}")).collect::<Vec<_>>().join("\n");
+                            append(
+                                &mut lines,
+                                &numbers,
+                                ui.visuals().weak_text_color(),
+                                Color32::TRANSPARENT,
+                            );
+                            ui.add(egui::Label::new(lines).selectable(false).extend());
+                            ui.add_space(9.);
+                        }
                     }
-                }
-                let rows = (ui.available_height() / 21.).clamp(2., 100.).floor() as usize;
-                let output = egui::TextEdit::multiline(text)
-                    .code_editor()
-                    .frame(false)
-                    .margin(0)
-                    .id(id)
-                    .layouter(&mut layouter)
-                    .desired_rows(rows)
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
-                changed = output.response.changed();
-                if !changed
-                    && let Some(spot) = spot
-                    && let Some(rect) = spot.paint(ui, &output.galley, output.galley_pos)
-                    && spot.reveal
-                {
-                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                }
+                    let rows = (ui.available_height() / 21.).clamp(2., 100.).floor() as usize;
+                    let output = egui::TextEdit::multiline(text)
+                        .code_editor()
+                        .frame(false)
+                        .margin(0)
+                        .id(id)
+                        .layouter(&mut layouter)
+                        .desired_rows(rows)
+                        .desired_width(f32::INFINITY)
+                        .show(ui);
+                    changed = output.response.changed();
+                    if !changed
+                        && let Some(spot) = spot
+                        && let Some(rect) = spot.paint(ui, &output.galley, output.galley_pos)
+                        && spot.reveal
+                    {
+                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                    }
+                });
             });
-        });
-    changed
+        changed
+    }
 }
 
 pub fn changes(original: &str, current: &str) -> String {
@@ -255,7 +257,7 @@ mod tests {
             },
             |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    edit(ui, &mut source, "rust", egui::Id::new("gutter-align"));
+                    Coloring::default().edit(ui, &mut source, "rust", egui::Id::new("gutter-align"), None);
                 });
             },
         );
