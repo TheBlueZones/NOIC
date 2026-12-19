@@ -25,3 +25,18 @@ def test_measure_stored_bytes_and_roll_back_the_entire_save_at_the_combined_limi
     assert storage.read()["noic.first"] == "草"
     storage.patch({"noic.second": None, "noic.first": text}, "one", 3)
     assert storage.read() == {"noic.first": text, "noic.extra": "12345678"}
+
+
+def test_only_an_undo_of_the_current_read_marker_can_move_backwards(isolated_home):
+    storage.patch({"noic.seen": {"a": 111, "b": 102}}, "first", 1)
+    storage.patch({"noic.seen": {"a": 110, "b": 104}}, "late", 6)
+    assert storage.read_seen() == {"a": 111, "b": 104}
+    storage.patch({"noic.seen": {"a": 101, "b": 0}}, "late", 7, seen_before={"a": 110, "b": 104})
+    assert storage.read_seen() == {"a": 111, "b": 0}
+    storage.patch({"noic.seen": {"b": 120}}, "late", 6)
+    assert storage.read_seen() == {"a": 111, "b": 0}
+    with pytest.raises(ValueError):
+        storage.patch({"noic.seen": {"a": 0}}, "late", 8, seen_before=[])
+    with pytest.raises(ValueError):
+        storage.patch({"noic.seen": {"a": 112}}, "late", 2 ** 80)
+    assert storage.read_seen() == {"a": 111, "b": 0}

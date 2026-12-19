@@ -183,3 +183,41 @@ def test_smooth_return_follows_incoming_text_but_does_not_acknowledge_before_arr
       return view.stuck && fromBottom() > 150 && seen.a === 100.25;
     })()""")
     page.wait_for("fromBottom() < 2 && seen.a === 120", timeout=5)
+
+
+def test_a_delayed_save_cannot_reopen_a_newer_review_and_undo_is_conditional(page):
+    populate(page)
+    assert page.eval("freehandStorage.flush()")
+    page.call("Runtime.evaluate", {"expression": "window.peer = window.open(location.href)", "userGesture": True})
+    try:
+        page.wait_for("!!peer && !!peer.drawSessions && !!peer.document.querySelector('.welcome')")
+        page.eval("""window.realFetch = fetch;
+          window.savedMarker = () => api('/api/workbench/state').then(s => JSON.parse(s['noic.seen']).a);
+          window.delay = (version, undo) => {
+            fetch = (path, options) => {
+              if (path !== '/api/workbench/state' || !options?.body) return realFetch(path, options);
+              return new Promise(resolve => {
+                window.resume = () => { fetch = realFetch; resolve(realFetch(path, options)); };
+              });
+            };
+            if (undo) unmarkSeen("a", version); else markSeen("a", version);
+            drawSessions();
+            window.saving = freehandStorage.flush();
+          }""")
+        page.eval("delay(106,false)")
+        page.wait_for("typeof resume === 'function'")
+        assert page.eval("peer.markSeen('a',107); peer.drawSessions(); peer.freehandStorage.flush()")
+        assert page.eval("savedMarker()") == 107
+        assert page.eval("resume(); saving")
+        assert page.eval("savedMarker()") == 107
+        page.wait_for("seen.a === 107")
+        page.eval("resume = null; delay(101,true)")
+        page.wait_for("typeof resume === 'function'")
+        assert page.eval("peer.markSeen('a',110); peer.drawSessions(); peer.freehandStorage.flush()")
+        assert page.eval("resume(); saving")
+        assert page.eval("savedMarker()") == 110
+        page.wait_for("seen.a === 110")
+        assert page.eval("unmarkSeen('a',102); drawSessions(); freehandStorage.flush()")
+        assert page.eval("savedMarker()") == 102
+    finally:
+        page.eval("peer?.close()")

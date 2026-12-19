@@ -762,7 +762,8 @@ class Workbench:
             require(data.get("confirm") is True, "Confirm the installation first.")
             return limits.install(str(data.get("service") or ""))
         if action == "state":
-            return workbench_state.patch(data.get("changes"), data.get("client", ""), data.get("seq", 0))
+            return workbench_state.patch(data.get("changes"), data.get("client", ""), data.get("seq", 0),
+                                         seen_before=data.get("seen_before"))
         if action == "restore":
             name = data.get("id")
             source = trash_entry(name)

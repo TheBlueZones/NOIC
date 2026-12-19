@@ -9,6 +9,7 @@
   const values = { ...saved };
   let pending = {}, timer = 0, flight = null, sending = null, lastError = "", seq = 0;
   let refused = false;
+  const seenUndo = new Map();
   const client = crypto.randomUUID();
   const report = () => window.dispatchEvent(new CustomEvent("freehand-storage", { detail: lastError }));
   const enqueue = (key, value, old) => {
@@ -18,7 +19,13 @@
         const before = JSON.parse(old || "{}"), after = JSON.parse(value || "{}");
         const delta = pending[key] || {};
         for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
-          if (JSON.stringify(before[name]) !== JSON.stringify(after[name])) delta[name] = after[name] ?? null;
+          if (JSON.stringify(before[name]) === JSON.stringify(after[name])) continue;
+          delta[name] = after[name] ?? null;
+          if (key === "noic.seen") {
+            if (Number.isFinite(before[name]) && Number.isFinite(after[name]) && before[name] > after[name]) {
+              seenUndo.set(name, before[name]);
+            } else seenUndo.delete(name);
+          }
         }
         if (!Object.keys(delta).length) return;
         pending[key] = delta;
@@ -82,7 +89,9 @@
       const abort = new AbortController();
       const timeout = setTimeout(() => abort.abort(), 15000);
       try {
-        const body = JSON.stringify({ changes, client, seq: sent });
+        const previous = [...seenUndo].filter(([id]) => Object.hasOwn(changes["noic.seen"] || {}, id));
+        const body = JSON.stringify({ changes, client, seq: sent,
+          seen_before: previous.length ? Object.fromEntries(previous) : undefined });
         const response = await fetch("/api/workbench/state", { method: "POST",
           headers: { "Content-Type": "application/json", ...window.freehandAuthHeaders() }, body,
           signal: abort.signal,
@@ -95,7 +104,10 @@
           throw error;
         }
         await window.freehandDesktop?.ackUIState?.(changes);
-        if (sent === seq) { lastError = ""; refused = false; }
+        if (sent === seq) {
+          lastError = ""; refused = false;
+          for (const [id] of previous) if (!Object.hasOwn(pending["noic.seen"] || {}, id)) seenUndo.delete(id);
+        }
       } catch (error) {
         // A pagehide save supersedes the older one; its late failure must not resurrect stale drafts or warnings.
         if (sent === seq) {

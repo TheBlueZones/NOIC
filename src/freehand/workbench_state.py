@@ -43,18 +43,27 @@ def _dictionary(db: sqlite3.Connection, key: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _marker(value: Any) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 2**53 - 1
+
+
 def read_seen() -> dict[str, float]:
     # Polling the inbox should not hydrate every draft attachment. Retain valid entries in an older, damaged map.
     with connect() as db:
         values = _dictionary(db, "noic.seen")
-    return {key: at for key, at in values.items() if type(at) in (int, float) and 0 <= at <= 2**53 - 1}
+    return {key: at for key, at in values.items() if _marker(at)}
 
 
-def patch(changes: dict[str, Any], client: str = "", seq: int = 0) -> dict[str, bool]:
+def patch(changes: dict[str, Any], client: str = "", seq: int = 0, *,
+          seen_before: dict[str, float] | None = None) -> dict[str, bool]:
     if not isinstance(changes, dict) or len(changes) > 100:
         raise ValueError("Invalid UI state patch.")
-    if not isinstance(client, str) or len(client) > 80 or type(seq) is not int or seq < 0:
+    if not isinstance(client, str) or len(client) > 80 or type(seq) is not int or not 0 <= seq < 2**63:
         raise ValueError("Invalid draft revision.")
+    if seen_before is None:
+        seen_before = {}
+    if not isinstance(seen_before, dict) or not all(_marker(v) for v in seen_before.values()):
+        raise ValueError("Invalid previous read markers.")
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
 
@@ -75,6 +84,14 @@ def patch(changes: dict[str, Any], client: str = "", seq: int = 0) -> dict[str, 
                 for name, item in value.items():
                     if not newer(key + "\x1f" + name):
                         continue
+                    if key == "noic.seen" and client and item is not None:
+                        if not _marker(item):
+                            raise ValueError("Invalid read marker.")
+                        # Sequence numbers order writes from a single tab. A delayed save from a second tab
+                        # can only lower the marker if it undoes the exact version still in the database.
+                        current = merged.get(name)
+                        if _marker(current) and item < current and seen_before.get(name) != current:
+                            continue
                     if item is None:
                         merged.pop(name, None)
                     else:
