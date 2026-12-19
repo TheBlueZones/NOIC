@@ -12,7 +12,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Iterator, TextIO
+from typing import Any, Callable, Iterator, TextIO
 
 from freehand import __version__, session
 from freehand.runtime.agent import image_mime
@@ -327,54 +327,35 @@ def store_image(d: Path, data: bytes) -> Path:
 
 
 # ---- HTML -------------------------------------------------------------------------------------------------------- #
-CSS = """
-:root { --bg:#ffffff; --fg:#1f2328; --dim:#6e7781; --card:#f6f8fa; --line:#d8dee4; --accent:#0e8a7e; --ok:#1a7f37;
-  --err:#cf222e; --add:#dafbe1; --del:#ffebe9; --code:#eff1f3; --you:#eef6f5; }
-@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3; --dim:#8b949e; --card:#161b22; --line:#30363d;
-  --accent:#4fd1c5; --ok:#4eba65; --err:#ff6b6b; --add:#12301d; --del:#3d1a20; --code:#1f242c; --you:#122624; } }
-* { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",
-  Helvetica,Arial,sans-serif; }
-main { max-width:880px; margin:0 auto; padding:40px 20px 80px; }
-header h1 { font-size:24px; line-height:1.3; margin:0 0 8px; }
-.meta { color:var(--dim); font-size:13px; }
-.stats { display:flex; flex-wrap:wrap; gap:8px; margin:16px 0 32px; }
-.stat { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 12px; font-size:13px; }
-.stat b { display:block; font-size:16px; }
-.entry { margin:18px 0; }
-.you { background:var(--you); border-left:3px solid var(--accent); border-radius:6px; padding:10px 14px;
-  white-space:pre-wrap; overflow-wrap:anywhere; }
-.label { font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.04em; margin-bottom:4px; }
-.reply > :first-child { margin-top:0; } .reply > :last-child { margin-bottom:0; }
-.reply pre, pre.out { background:var(--code); border-radius:6px; padding:10px 12px; overflow-x:auto; font-size:13px;
-  line-height:1.45; }
-code { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:.92em; }
-.reply :not(pre) > code { background:var(--code); padding:1px 5px; border-radius:4px; }
-.reply table { border-collapse:collapse; } .reply td, .reply th { border:1px solid var(--line); padding:4px 10px; }
-details.tool { border:1px solid var(--line); border-radius:8px; background:var(--card); }
-details.tool > summary { cursor:pointer; padding:8px 12px; list-style:none; display:flex; gap:8px; align-items:baseline;
-  font-size:14px; }
-details.tool > summary::-webkit-details-marker { display:none; }
-details.tool[open] > summary { border-bottom:1px solid var(--line); }
-.dot { color:var(--ok); } .bad .dot { color:var(--err); }
-.name { font-weight:600; } .arg { font-family:ui-monospace,Menlo,monospace; font-size:13px; overflow:hidden;
-  text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; } .side { color:var(--dim); font-size:12px; white-space:nowrap; }
-details.tool .body { padding:4px 12px 12px; }
-pre.out { margin:8px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
-.diff { font-family:ui-monospace,Menlo,monospace; font-size:13px; line-height:1.45; overflow-x:auto; margin-top:8px; }
-.diff div { white-space:pre; padding:0 8px; } .diff .a { background:var(--add); } .diff .d { background:var(--del); }
-.diff .f { color:var(--dim); padding-top:6px; }
-.note { color:var(--dim); font-size:13px; text-align:center; margin:22px 0; }
-.note::before, .note::after { content:"—"; margin:0 8px; color:var(--line); }
-.done { border-left:3px solid var(--ok); padding:2px 14px; }
-img.att { max-width:100%; border-radius:6px; border:1px solid var(--line); margin-top:8px; display:block; }
-footer { color:var(--dim); font-size:12px; margin-top:48px; text-align:center; }
-"""
+WEB = Path(__file__).with_name("web")
 
 
-def _md(text: str) -> str:
+def _markdown() -> Callable[[str], str]:
     from markdown_it import MarkdownIt
-    return MarkdownIt("commonmark", {"html": False, "linkify": False}).enable("table").enable("strikethrough").render(text)
+
+    def image(renderer, tokens, index, options, env):
+        # Reading an offline conversation must not contact image hosts or load arbitrary local files.
+        token = tokens[index]
+        alt = renderer.renderInlineAsText(token.children or [], options, env)
+        label = html.escape(alt or "Image")
+        url = token.attrGet("src") or ""
+        if url.lower().startswith(("https://", "http://")):
+            return f'<a href="{html.escape(url)}" rel="noreferrer">{label}</a>'
+        return label
+
+    md = MarkdownIt("commonmark", {"html": False, "linkify": False}).enable("table").enable("strikethrough")
+    md.add_render_rule("image", image)
+    return md.render
+
+
+def _brand() -> str:
+    def logo(theme: str) -> str:
+        data = (WEB / f"logo-on-{theme}.svg").read_bytes()
+        return "data:image/svg+xml;base64," + base64.b64encode(data).decode("ascii")
+
+    return ('<picture>'
+            f'<source media="screen and (prefers-color-scheme:dark)" srcset="{logo("dark")}">'
+            f'<img class="brand" src="{logo("light")}" alt="NOIC" width="72" height="21"></picture>')
 
 
 def _img(path: Path) -> str:
@@ -433,19 +414,25 @@ def export_html(d: Path) -> str:
         p = Path(path)
         return str(p.relative_to(cwd)) if p.is_absolute() and p.is_relative_to(cwd) else path
 
+    render = _markdown()
+    questions: list[str] = []
     out: list[str] = []
     for e in timeline(d, with_pictures=True):
         k = e["kind"]
         if k == "user":
             pics = "".join(_img(d / "images" / name) for name in e["pictures"])
             label = "You" + (" · sent while the model worked" if e.get("queued") else "")
-            out.append(f'<div class="entry"><div class="label">{label}</div><div class="you">{html.escape(e["text"])}'
-                       f'</div>{pics}</div>')
+            index = len(questions) + 1
+            caption = session.clip_title(" ".join(e["text"][:120].split())) or "Attachment"
+            questions.append(f'<li><a href="#question-{index}">{html.escape(caption)}</a></li>')
+            out.append(f'<div class="entry question" id="question-{index}">'
+                       f'<div class="label"><a href="#top" title="Back to top">{label}</a></div>'
+                       f'<div class="you" dir="auto">{html.escape(e["text"])}</div>{pics}</div>')
         elif k == "shared":
             out.append(f'<div class="entry"><div class="label">You · shared output</div><pre class="out">'
                        f'{html.escape(e["text"])}</pre></div>')
         elif k == "assistant":
-            out.append(f'<div class="entry reply">{_md(e["text"])}</div>')
+            out.append(f'<div class="entry reply">{render(e["text"])}</div>')
         elif k == "bash":
             r = e.get("result") or {}
             command = str(e["args"].get("command") or e["args"].get("_truncated") or "")    # _truncated: unreadable
@@ -477,7 +464,7 @@ def export_html(d: Path) -> str:
                        + "</div>")
         elif k == "finish":
             cut = '<p class="note">… the rest of this reply was not kept in the log</p>' if e.get("partial") else ""
-            out.append(f'<div class="entry done reply">{_md(e["summary"])}{cut}</div>')
+            out.append(f'<div class="entry done reply">{render(e["summary"])}{cut}</div>')
         elif k == "edit" and e.get("viewed"):
             from freehand.ui import viewed_note
             out.append('<div class="entry">' + _tool("", "View", viewed_note(e["viewed"]), "", "") + "</div>")
@@ -503,14 +490,25 @@ def export_html(d: Path) -> str:
                  ("Cost at API prices" if meta.get("auth") == "chatgpt" else "Cost", cost),
                  ("Context edits", str(meta.get("transcript_edits", 0)))]
     started = str(s.get("created") or "").replace("T", " ")[:16]
-    head = (f'<header><h1>{html.escape(title)}</h1><div class="meta">{html.escape(str(cfg.get("model") or ""))} · '
-            f'{html.escape(str(cfg.get("reasoning_effort") or ""))} · {html.escape(project_name(s))} · '
-            f'started {html.escape(str(started))}</div></header>'
-            + '<div class="stats">' + "".join(f'<div class="stat"><b>{html.escape(v)}</b>{html.escape(k)}</div>'
-                                              for k, v in stats) + "</div>")
-    return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            f"<title>{html.escape(title)} · Freehand</title><style>{CSS}</style></head><body><main>{head}"
+    info = [project_name(s), cfg.get("model"), cfg.get("reasoning_effort"), started]
+    metadata = html.escape(" · ".join(str(value) for value in info if value))
+    index = ""
+    if len(questions) > 1:
+        index = (f'<nav aria-label="Questions"><details><summary>{len(questions)} questions</summary>'
+                 f'<ol>{"".join(questions)}</ol></details></nav>')
+    if stats:
+        items = "".join(f'<div class="stat"><b>{html.escape(v)}</b>{html.escape(k)}</div>' for k, v in stats)
+        index += f'<details><summary>Usage</summary><div class="stats">{items}</div></details>'
+    head = (f'<header>{_brand()}<h1 dir="auto">{html.escape(title)}</h1>'
+            f'<div class="meta">{metadata}</div><div class="index">{index}</div></header>')
+    policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    css = (WEB / "export.css").read_text(encoding="utf-8")
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+            f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
+            '<meta name="referrer" content="no-referrer"><link rel="icon" href="data:,">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f'<title>{html.escape(title)} · NOIC</title><style>{css}</style></head><body><main id="top">{head}'
             + "\n".join(out)
-            + f"<footer>Exported from Freehand {__version__} on {time.strftime('%Y-%m-%d %H:%M')} · session "
-              f"{html.escape(d.name)}</footer></main></body></html>\n")
+            + f'<footer>Exported from NOIC {__version__} on {time.strftime("%Y-%m-%d %H:%M")} · '
+              f'{html.escape(d.name)} · <a href="#top">Back to top ↑</a>'
+              "</footer></main></body></html>\n")
