@@ -76,6 +76,21 @@ def ping(state: dict[str, Any]) -> dict[str, Any] | None:
 def ensure(cwd: Path) -> dict[str, Any]:
     """The address of a background server of this build, started when there is none. {"url", "version", "reused",
     "stale"}: stale when an older build is kept because something is running in it."""
+    # Two simultaneous windows can both see an empty web.json. Keep the lock through publication,
+    # and let the kernel release it if the launcher stops before the new service is ready.
+    home = auth.home()
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (home / "web-start.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        return _ensure(cwd)
+
+
+def _ensure(cwd: Path) -> dict[str, Any]:
     from freehand import __version__
     build = build_id()
     state = read_state()
@@ -95,10 +110,11 @@ def ensure(cwd: Path) -> dict[str, Any]:
             return {"url": state["url"], "version": answer.get("version"), "reused": True, "stale": True}
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             pass
-        end = time.time() + 10
-        while time.time() < end and ping(state) is not None:
+        end = time.monotonic() + 10
+        while ping(state) is not None:
+            if time.monotonic() >= end:
+                raise RuntimeError("the previous local service is still running; try again when it has stopped")
             time.sleep(0.1)
-    auth.home().mkdir(parents=True, exist_ok=True, mode=0o700)
     log_path = auth.home() / "web.log"
     try:
         if log_path.exists() and log_path.stat().st_size > 5_000_000:
@@ -110,8 +126,8 @@ def ensure(cwd: Path) -> dict[str, Any]:
         prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
         subprocess.Popen([*prefix, "web", "--daemon"], cwd=str(cwd), stdin=subprocess.DEVNULL,
                          stdout=log, stderr=log, start_new_session=True)   # its own session: it outlives the app
-    end = time.time() + START_TIMEOUT_S
-    while time.time() < end:
+    end = time.monotonic() + START_TIMEOUT_S
+    while time.monotonic() < end:
         state = read_state()
         if state and state.get("build") == build and ping(state) is not None:
             return {"url": state["url"], "version": __version__, "reused": False, "stale": False}

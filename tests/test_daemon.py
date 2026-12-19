@@ -97,3 +97,50 @@ def test_a_refused_shutdown_never_starts_a_second_server(tmp_path, monkeypatch, 
         with pytest.raises(urllib.error.HTTPError) as error:
             daemon.ensure(tmp_path)
         assert error.value.code == status
+
+
+def test_simultaneous_launches_share_the_first_service(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    state = {}
+    launched = []
+    duplicate = threading.Event()
+    ready = threading.Barrier(5)
+    monkeypatch.setenv("NOIC_WEB_BUILD", "same-build")
+    monkeypatch.setattr(daemon, "read_state", lambda: state.copy() or None)
+    monkeypatch.setattr(daemon, "ping", lambda _: {"build": "same-build", "busy": False})
+
+    def delayed_launch(*args, **kwargs):
+        launched.append(True)
+        if len(launched) > 1:
+            duplicate.set()
+        duplicate.wait(0.25)
+        state.update(build="same-build", url="local")
+
+    def launch(_):
+        ready.wait(5)
+        return daemon.ensure(tmp_path)["reused"]
+
+    monkeypatch.setattr(daemon.subprocess, "Popen", delayed_launch)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(launch, range(5)))
+    assert len(launched) == 1
+    assert results.count(False) == 1
+
+
+def test_stop_timeout_does_not_leave_two_live_servers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    def no_start(*args, **kwargs):
+        pytest.fail("started a second service while the first was still responding")
+
+    clock = iter(range(100))
+    monkeypatch.setattr(daemon, "time", SimpleNamespace(time=clock.__next__, monotonic=clock.__next__,
+                                                        sleep=lambda _: None))
+    monkeypatch.setattr(daemon, "read_state", lambda: {"url": "local"})
+    monkeypatch.setattr(daemon, "ping", lambda _: {"build": "old", "busy": False})
+    monkeypatch.setattr(daemon, "_call", lambda *_: {"ok": True})
+    monkeypatch.setattr(daemon.subprocess, "Popen", no_start)
+    with pytest.raises(RuntimeError, match="still running"):
+        daemon.ensure(tmp_path)
