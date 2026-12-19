@@ -422,6 +422,7 @@ impl App {
                     self.next_poll = Instant::now();
                     if self.loading {
                         self.loading = false;
+                        let navigating = self.opening.is_some();
                         let copy = self.opening.take().and_then(|opening| opening.copy);
                         self.restore_draft();
                         if let Some(draft) = copy {
@@ -429,6 +430,8 @@ impl App {
                         }
                         if self.chat.state.is_null() {
                             self.focus_chat();
+                        } else if navigating && !self.navigation.finding() && self.rename.is_none() {
+                            self.focus_after_receipt(ctx);
                         }
                     }
                 }

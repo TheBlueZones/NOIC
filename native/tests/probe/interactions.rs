@@ -3422,3 +3422,45 @@ fn sidebar_trash_does_not_offer_to_remove_a_busy_or_waiting_conversation() {
         assert!(!app.archive.open && rx.try_recv().is_err());
     }
 }
+
+#[test]
+fn a_sidebar_switch_accepts_typing_on_the_first_frame_after_the_session_opens() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"old"});
+    app.draft.text = "保留原草稿".into();
+    let item = json!({"id":"next","title":"继续旧对话","updated":100});
+    tx.send((0, Update::Tasks(Ok(json!({"items":[item]}))))).unwrap();
+    let old = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, old.get("继续旧对话").center());
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Open(id))) if id == "next"));
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"next","title":"继续旧对话"}}))))
+        .unwrap();
+    tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![Event::Text("接着说".into())]);
+    assert_eq!(app.draft.text, "接着说");
+    assert!(app.drafts.values().any(|d| d.draft.text == "保留原草稿"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn an_existing_search_keeps_keyboard_input_when_the_overview_arrives_late() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    assert!(app.navigate(Action::Open("next".into())));
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Open(_)))));
+    app.navigation.find("需要".into());
+    let mut data = demo(json!([{"type":"assistant","text":"需要确认"}]));
+    data["state"]["id"] = json!("next");
+    tx.send((1, Update::Snapshot(data))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![]);
+    tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![Event::Text("确认".into())]);
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new("find-message"))));
+    assert!(app.draft.text.is_empty());
+}

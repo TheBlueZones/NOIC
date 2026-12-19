@@ -35,6 +35,10 @@ pub(super) fn question(user: &UserMessage) -> &str {
 }
 
 impl Navigation {
+    pub(super) fn finding(&self) -> bool {
+        self.open
+    }
+
     pub(super) fn find(&mut self, term: String) {
         self.open = true;
         self.focus = true;
