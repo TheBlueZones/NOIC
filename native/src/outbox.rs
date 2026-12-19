@@ -1,5 +1,80 @@
 //! Only the matching foreground operation can release the composer or discard its contents.
 use super::*;
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+
+type Reply = (String, String);
+
+// A queued message is plain Markdown. Remember answer boundaries in this process, without storing
+// a second copy of the quoted text, so a multi-paragraph answer can be edited again after withdrawal.
+#[derive(Default)]
+pub(super) struct ReplyHistory(VecDeque<([u8; 32], Vec<usize>)>);
+
+fn fingerprint(session: &str, message: &str) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(session)
+        .chain_update([0])
+        .chain_update(message)
+        .finalize()
+        .into()
+}
+
+fn split_quote(message: &str) -> Option<(String, &str)> {
+    let (quoted, rest) = message.split_once("\n\n")?;
+    let lines = quoted
+        .lines()
+        .map(|s| s.strip_prefix("> "))
+        .collect::<Option<Vec<_>>>()?;
+    Some((lines.join("\n"), rest))
+}
+
+fn split_answers<'a>(mut message: &'a str, lengths: &[usize]) -> Option<(Vec<Reply>, &'a str)> {
+    let mut replies = Vec::new();
+    for &size in lengths {
+        let (quote, rest) = split_quote(message)?;
+        let (answer, tail) = rest.split_at_checked(size)?;
+        replies.push((quote, answer.to_owned()));
+        message = if tail.is_empty() {
+            ""
+        } else {
+            tail.strip_prefix("\n\n")?
+        };
+    }
+    Some((replies, message))
+}
+
+impl ReplyHistory {
+    fn remember(&mut self, session: &str, draft: &Draft) {
+        if draft.replies.is_empty() && !draft.text.trim_start().starts_with("> ") {
+            return;
+        }
+        if let Ok(message) = draft.message_text() {
+            let sizes = draft.replies.iter().map(|(_, answer)| answer.trim().len()).collect();
+            self.0.push_back((fingerprint(session, &message), sizes));
+            if self.0.len() > 128 {
+                self.0.pop_front();
+            }
+        }
+    }
+
+    fn restore<'a>(&mut self, session: &str, body: &'a str) -> (Vec<Reply>, &'a str) {
+        let key = fingerprint(session, body);
+        if let Some(i) = self.0.iter().position(|(id, _)| *id == key)
+            && let Some((_, lengths)) = self.0.remove(i)
+            && let Some(parts) = split_answers(body, &lengths)
+        {
+            return parts;
+        }
+        // Another window has no record of the boundaries. Keep everything after the first quote as
+        // a single answer: it round-trips exactly and private quoted content stays out of autosave.
+        if let Some((quote, answer)) = split_quote(body)
+            && !answer.trim().is_empty()
+        {
+            return (vec![(quote, answer.to_owned())], "");
+        }
+        (Vec::new(), body)
+    }
+}
 
 pub(super) enum Pending {
     Message(Vec<Returned>),
@@ -56,6 +131,7 @@ impl App {
         self.next_poll = Instant::now();
         // A newly created session has already replaced the blank view by this point.
         self.local.flush("");
+        self.reply_history.remember(&self.draft_key(), &self.draft);
         self.reset_draft_history();
         self.draft = Draft::default();
         self.restore_draft();
@@ -113,8 +189,14 @@ impl App {
         let mut files = Vec::new();
         for message in texts.iter().filter_map(Value::as_str) {
             // Split before trimming: trailing whitespace belongs to the last length-delimited file.
-            let (body, documents) = attachments::split_text(clean_prompt(message));
-            let body = body.trim();
+            let clean = clean_prompt(message);
+            let (body, documents) = attachments::split_text(clean);
+            let mut body = body.trim();
+            if clean.len() != message.len() && body.starts_with("> ") {
+                let (replies, text) = self.reply_history.restore(&self.draft_key(), body);
+                self.draft.replies.extend(replies);
+                body = text;
+            }
             if !body.is_empty() && (photos.is_empty() || body != "(see the image)") {
                 parts.push(body);
             }
@@ -142,6 +224,82 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::test_app;
+
+    #[test]
+    fn a_quoted_submission_is_recovered_as_distinct_answers_without_autosaving_quotes() {
+        for (withdraw, guide) in [(false, true), (true, false)] {
+            let ctx = Context::default();
+            let (mut app, rx, tx, dir) = test_app(&ctx);
+            app.home = json!({"ready":true,"native_diagram_guide":guide});
+            app.chat.state = json!({"id":"one","busy":true});
+            app.restore_draft();
+            let pairs = vec![
+                ("第一句\n下一行".to_owned(), "批注一\n\n另一段 📎".to_owned()),
+                ("Question".to_owned(), "Answer".to_owned()),
+            ];
+            app.draft.replies = pairs.clone();
+            app.draft.text = "只保存这段".into();
+            app.attach(vec![Input::Text("private document".into())]);
+            app.send(Submit::Queue);
+            let (_, Action::Send(body)) = rx.recv().unwrap() else {
+                panic!("expected send")
+            };
+            if withdraw {
+                tx.send((0, Update::Sent)).unwrap();
+                app.updates(&ctx);
+                app.pending = Some(Pending::Withdraw);
+                tx.send((0, Update::Withdrawn(json!({"text":body["text"],"id":"q1"}), vec![])))
+                    .unwrap();
+            } else {
+                tx.send((0, Update::Event(json!({"type":"returned","texts":[body["text"]]}))))
+                    .unwrap();
+                tx.send((0, Update::Sent)).unwrap();
+            }
+            app.updates(&ctx);
+            assert_eq!(app.draft.replies, pairs);
+            assert_eq!(app.draft.text, "只保存这段");
+            assert_eq!(app.draft.attachments.len(), 1);
+            assert_eq!(app.draft.payload(guide, true).unwrap(), body);
+            app.local.flush(&app.draft.text);
+            let path = std::fs::read_dir(dir.path().join("native-drafts"))
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|ext| ext == "txt"))
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "只保存这段");
+        }
+    }
+
+    #[test]
+    fn reply_boundaries_are_limited_to_this_session_and_do_not_reclassify_typed_markdown() {
+        let mut history = ReplyHistory::default();
+        let markdown = "> reference\n\nnotes\n\nparagraph";
+        let draft = Draft {
+            text: markdown.into(),
+            ..Default::default()
+        };
+        history.remember("one", &draft);
+        let (replies, body) = history.restore("two", markdown);
+        assert_eq!(replies.len(), 1);
+        assert!(body.is_empty());
+        assert_eq!(history.restore("one", markdown), (Vec::new(), markdown));
+    }
+
+    #[test]
+    fn a_native_quote_returned_to_another_window_retains_the_original_wording_without_persisting_it() {
+        let ctx = Context::default();
+        let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+        let prompt = format!("> quoted\n> second line\n\nsome thoughts\n\nmore thoughts\n\n{RESTATE}");
+        app.return_to_composer(&[json!(prompt)], Vec::new());
+        assert_eq!(app.draft.replies.len(), 1);
+        assert!(app.draft.text.is_empty());
+        assert_eq!(app.draft.payload(false, true).unwrap()["text"], prompt);
+        // Ordinary Markdown from another client is kept verbatim.
+        let plain = "> ordinary markdown\n\nan answer";
+        app.return_to_composer(&[json!(plain)], Vec::new());
+        assert_eq!(app.draft.text, plain);
+    }
 
     #[test]
     fn returning_a_document_keeps_the_attachment_body_out_of_the_local_text_file() {

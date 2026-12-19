@@ -100,14 +100,7 @@ impl Draft {
         self.text.is_empty() && self.attachments.is_empty() && self.replies.is_empty()
     }
 
-    fn payload(&self, auto: bool, queue: bool) -> Result<Value, String> {
-        self.check()?;
-        let mut files = Vec::new();
-        for attachment in &self.attachments {
-            if let Some(image) = attachment.image() {
-                files.push(json!({"name":attachment.name,"data":STANDARD.encode(&image.bytes)}));
-            }
-        }
+    fn message_text(&self) -> Result<String, String> {
         let mut parts = Vec::new();
         for (quote, reply) in &self.replies {
             if reply.trim().is_empty() {
@@ -123,7 +116,18 @@ impl Draft {
         if !self.text.trim().is_empty() {
             parts.push(self.text.trim().to_string());
         }
-        let mut prompt = parts.join("\n\n");
+        Ok(parts.join("\n\n"))
+    }
+
+    fn payload(&self, auto: bool, queue: bool) -> Result<Value, String> {
+        self.check()?;
+        let mut prompt = self.message_text()?;
+        let mut files = Vec::new();
+        for attachment in &self.attachments {
+            if let Some(image) = attachment.image() {
+                files.push(json!({"name":attachment.name,"data":STANDARD.encode(&image.bytes)}));
+            }
+        }
         for file in &self.attachments {
             if let Some(Ok(Content::Text(body))) = &file.result {
                 attachments::append_text(&mut prompt, &file.name, body);
@@ -183,6 +187,7 @@ pub struct App {
     title: String,
     loading: bool,
     pending: Option<Pending>,
+    reply_history: outbox::ReplyHistory,
     queue_open: bool,
     branch: Option<usize>,
     disconnected: bool,
@@ -261,6 +266,7 @@ impl App {
             title: String::new(),
             loading: true,
             pending: None,
+            reply_history: Default::default(),
             queue_open: false,
             branch: None,
             disconnected: false,
@@ -2076,6 +2082,7 @@ mod tests {
             title: String::new(),
             loading: false,
             pending: None,
+            reply_history: Default::default(),
             queue_open: false,
             branch: None,
             disconnected: false,
