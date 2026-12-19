@@ -1,6 +1,7 @@
 //! All reads and writes use the active session's workbench. A preview is never an editable buffer.
 mod editor;
 mod files;
+mod find;
 mod git;
 #[cfg(test)]
 #[path = "../tests/probe/git.rs"]
@@ -229,6 +230,24 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    pub fn shortcuts(&mut self, ctx: &egui::Context) {
+        if !self.open
+            || self.writing.is_some()
+            || self.confirm.is_some()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.keys(ctx);
+        } else if matches!(self.result, Some((Page::Folder(_), Ok(_))))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        {
+            self.files.focus = true;
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.open
     }

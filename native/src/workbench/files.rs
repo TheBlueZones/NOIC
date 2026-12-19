@@ -44,6 +44,7 @@ impl Folder {
 pub(super) struct Files {
     location: Folder,
     pub(super) name: String,
+    pub(super) focus: bool,
     filter: String,
     matching: Option<Vec<usize>>,
     reset_scroll: bool,
@@ -183,6 +184,9 @@ impl Files {
                     .char_limit(256)
                     .desired_width(if narrow { 133. } else { 170. }),
             );
+            if std::mem::take(&mut self.focus) {
+                filter.request_focus();
+            }
             submit = filter.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             if filter.changed() {
                 self.matching = None;

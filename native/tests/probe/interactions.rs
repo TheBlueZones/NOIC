@@ -2276,3 +2276,69 @@ fn a_small_workbench_has_room_for_visible_rows_below_the_paging_controls() {
     frame_at(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)], size);
     assert!(matches!(rx.try_recv(), Ok((0, Action::Inspect(_, Page::Folder(_))))));
 }
+
+#[test]
+fn find_in_a_project_file_reveals_the_exact_unicode_match_without_searching_the_chat() {
+    use crate::workbench::Page;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat
+        .restore(&demo(json!([{"type":"user","n":0,"text":"look for a file"}])));
+    app.workbench.open(&mut app.bridge);
+    let (0, Action::Inspect(ticket, Page::Changes)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((0, Update::Inspection(ticket, Ok(json!({"files":[]})))))
+        .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("项目文件").center());
+    let (0, Action::Inspect(ticket, Page::Folder(_))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let listing = json!({"root":"/repo","folder":"/repo","items":[
+        {"name":"main.py","path":"/repo/main.py","bytes":2700}]});
+    tx.send((0, Update::Inspection(ticket, Ok(listing)))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("编辑").center());
+    let (0, Action::Inspect(ticket, Page::Document(_))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let source = format!("# 😀 潮汐 A.1\n{}# 😀 潮汐 a.1 完成\n", "# 潮汐 A_1\n".repeat(180));
+    let data = json!({"path":"/repo/main.py","revision":"1","text":source});
+    tx.send((0, Update::Inspection(ticket, Ok(data)))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)]);
+    let find = frame(&ctx, &mut app, vec![]);
+    assert!(find.has("查找当前文件") && !find.has("查找当前对话"));
+    frame(&ctx, &mut app, vec![Event::Ime(egui::ImeEvent::Enabled)]);
+    frame(&ctx, &mut app, vec![Event::Ime(egui::ImeEvent::Preedit("chao".into()))]);
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            Event::Ime(egui::ImeEvent::Commit("潮汐 A.1".into())),
+            key(Key::Enter, Modifiers::NONE),
+        ],
+    );
+    let first = frame(&ctx, &mut app, vec![]);
+    assert!(first.has("1 / 2") && first.has("@find-match"));
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    for _ in 0..10 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let last = frame(&ctx, &mut app, vec![]);
+    assert!(last.has("2 / 2") && last.has("@find-match") && !last.has("未保存"));
+    let back = frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::SHIFT)]);
+    assert!(back.has("1 / 2"));
+    let again = frame(&ctx, &mut app, vec![key(Key::G, Modifiers::COMMAND)]);
+    assert!(again.has("2 / 2"));
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![Event::Text("已更新".into())]);
+    let changed = frame(&ctx, &mut app, vec![]);
+    assert!(changed.has("未保存") && changed.has("😀 已更新 完成") && changed.has("😀 潮汐 A.1"));
+    assert!(!changed.has("查找当前文件") && app.draft.text.is_empty());
+    assert!(rx.try_recv().is_err());
+}

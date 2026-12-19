@@ -1,6 +1,6 @@
-use super::{ActionUi, Page, Write, parent};
+use super::{ActionUi, Page, Write, find::Find, parent, ripple};
 use crate::chat::text;
-use eframe::egui::{self, Button, Key, Modifiers, TextEdit, Ui};
+use eframe::egui::{self, Button, Key, Modifiers, Ui};
 use serde_json::{Value, json};
 
 pub(super) struct Editor {
@@ -9,6 +9,7 @@ pub(super) struct Editor {
     base: String,
     revision: Option<String>,
     fresh: bool,
+    find: Find,
 }
 
 fn field() -> egui::Id {
@@ -23,6 +24,7 @@ impl Editor {
             base: String::new(),
             revision: None,
             fresh: true,
+            find: Find::default(),
         }
     }
 
@@ -32,6 +34,7 @@ impl Editor {
             path: text(&data["path"]).to_owned(),
             base: body.clone(),
             fresh: true,
+            find: Find::default(),
             body,
             revision: Some(data["revision"].as_str().ok_or("未收到文件版本")?.to_owned()),
         })
@@ -39,6 +42,19 @@ impl Editor {
 
     pub fn dirty(&self) -> bool {
         self.revision.is_none() || self.body != self.base
+    }
+
+    fn checkpoint(&self, ctx: &egui::Context) {
+        // egui groups rapid edits until the user pauses. A save must end that group even when
+        // the user immediately jumps to another match and starts typing.
+        if let Some(mut state) = egui::TextEdit::load_state(ctx, field())
+            && let Some(range) = state.cursor.char_range()
+        {
+            let mut undo = state.undoer();
+            undo.add_undo(&(range, self.body.clone()));
+            state.set_undoer(undo);
+            state.store(ctx, field());
+        }
     }
 
     pub fn save(&self) -> Write {
@@ -57,12 +73,19 @@ impl Editor {
         Ok(())
     }
 
+    pub fn keys(&mut self, ctx: &egui::Context) {
+        self.find.keys(ctx, field(), &self.body);
+    }
+
     pub fn show(&mut self, ui: &mut Ui) -> Option<ActionUi> {
         // A new load owns a new undo stack, even after discarding and reopening the same path.
         // Reuse one slot so inactive files do not each leave a full edit history in egui.
         if std::mem::take(&mut self.fresh) {
-            ui.ctx()
-                .data_mut(|d| d.remove::<egui::text_edit::TextEditState>(field()));
+            ui.ctx().data_mut(|d| {
+                for id in [field(), field().with("find")] {
+                    d.remove::<egui::text_edit::TextEditState>(id);
+                }
+            });
         }
         let mut next = None;
         let dirty = self.dirty();
@@ -70,6 +93,17 @@ impl Editor {
         ui.horizontal_wrapped(|ui| {
             if ui.button("返回目录").clicked() {
                 next = parent(&self.path);
+            }
+            if ripple::tool(
+                ui,
+                "search",
+                if cfg!(target_os = "macos") {
+                    "查找当前文件  ⌘F"
+                } else {
+                    "查找当前文件  Ctrl+F"
+                },
+            ) {
+                self.find.begin(ui.ctx(), field(), &self.body);
             }
             if ui.button("复制全文").clicked() {
                 ui.ctx().copy_text(self.body.clone());
@@ -91,19 +125,32 @@ impl Editor {
             .unwrap_or(&self.path);
         ui.add(egui::Label::new(egui::RichText::new(name).monospace()).truncate())
             .on_hover_text(&self.path);
-        egui::ScrollArea::vertical()
-            .id_salt(("source", &self.path))
+        self.find.bar(ui, field(), &self.body);
+        let language = std::path::Path::new(name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let p = ripple::palette(ui);
+        egui::Frame::new()
+            .fill(p.code)
+            .stroke(egui::Stroke::new(1_f32, p.border))
+            .corner_radius(10)
+            .inner_margin(9)
             .show(ui, |ui| {
-                ui.add(
-                    TextEdit::multiline(&mut self.body)
-                        .code_editor()
-                        .id(field())
-                        .desired_width(ui.available_width())
-                        .desired_rows(20),
-                );
+                ui.set_min_size(ui.available_size());
+                let changed = ui
+                    .push_id(("document", &self.path), |ui| {
+                        crate::snippet::edit_marked(ui, &mut self.body, language, field(), self.find.spot())
+                    })
+                    .inner;
+                if changed {
+                    self.find.invalidate();
+                    ui.ctx().request_repaint();
+                }
             });
         // Apply all typing/IME events before capturing this frame's save request.
         if save && self.dirty() {
+            self.checkpoint(ui.ctx());
             return Some(ActionUi::Write(self.save()));
         }
         next
@@ -123,9 +170,13 @@ mod tests {
     use super::*;
 
     fn frame(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>) {
+        edit_after(ctx, editor, events, 2.);
+    }
+
+    fn edit_after(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Event>, dt: f64) {
         ctx.memory_mut(|m| m.request_focus(field()));
         let input = egui::RawInput {
-            time: Some(ctx.input(|i| i.time) + 2.),
+            time: Some(ctx.input(|i| i.time) + dt),
             events,
             ..Default::default()
         };
@@ -136,14 +187,18 @@ mod tests {
         });
     }
 
-    fn undo() -> egui::Event {
+    fn shortcut(key: Key) -> egui::Event {
         egui::Event::Key {
-            key: Key::Z,
+            key,
             physical_key: None,
             pressed: true,
             repeat: false,
             modifiers: Modifiers::COMMAND,
         }
+    }
+
+    fn undo() -> egui::Event {
+        shortcut(Key::Z)
     }
 
     #[test]
@@ -186,6 +241,22 @@ mod tests {
         assert_eq!(editor.body, "text");
         assert!(editor.dirty());
         assert_eq!(editor.save().body["revision"], "2");
+    }
+
+    #[test]
+    fn undo_after_a_quick_save_stops_at_the_saved_text_even_before_the_idle_timer() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::new_file("notes.md".into());
+        frame(&ctx, &mut editor, vec![]);
+        edit_after(&ctx, &mut editor, vec![egui::Event::Text("first".into())], 0.05);
+        edit_after(&ctx, &mut editor, vec![shortcut(Key::S)], 0.05);
+        editor.saved(&json!({"revision":"1"})).unwrap();
+        edit_after(&ctx, &mut editor, vec![egui::Event::Text(" second".into())], 0.05);
+        edit_after(&ctx, &mut editor, vec![undo()], 0.05);
+        assert_eq!(editor.body, "first");
+        assert!(!editor.dirty());
+        edit_after(&ctx, &mut editor, vec![undo()], 0.05);
+        assert!(editor.body.is_empty() && editor.dirty());
     }
 
     #[test]

@@ -579,6 +579,7 @@ impl App {
             draft_editor::reset_history(ctx, count);
         }
         self.apply_focus(ctx);
+        self.workbench.shortcuts(ctx);
         let narrow = sidebar::narrow(ctx);
         if !narrow || self.cards.editing() {
             self.drawer = false;
