@@ -1,5 +1,6 @@
 //! All reads and writes use the active session's workbench. A preview is never an editable buffer.
 mod editor;
+mod files;
 mod git;
 #[cfg(test)]
 #[path = "../tests/probe/git.rs"]
@@ -12,7 +13,8 @@ use crate::bridge::{Action, Bridge};
 use crate::chat::{rows, text};
 use crate::ripple;
 use editor::Editor;
-use eframe::egui::{self, Button, ScrollArea, Ui};
+use eframe::egui::{self, ScrollArea, Ui};
+use files::{Files, Folder};
 use git::GitPanel;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -22,7 +24,7 @@ pub enum Page {
     Changes,
     Turn(usize, String, String),
     Check(usize, String),
-    Folder(String),
+    Folder(Folder),
     Preview(String),
     Document(String),
     Git,
@@ -43,7 +45,7 @@ impl Page {
                 api.query(&format!("sessions/{id}/changes"), &[("commit", start), ("to", end)])
             }
             Self::Changes => api.get(&format!("sessions/{id}/changes")),
-            Self::Folder(path) => api.query("workbench/files", &[session, ("path", path)]),
+            Self::Folder(folder) => folder.load(api, id),
             Self::Preview(path) => api.query(
                 &format!("sessions/{id}/file-preview"),
                 &[("path", &path.replace('%', "%25"))],
@@ -92,13 +94,14 @@ enum ActionUi {
     Visit(Page),
     NewChat(String),
     Create(String),
+    Parent(String),
     DropDraft,
     Write(Write),
 }
 
 fn parent(path: &str) -> Option<ActionUi> {
     let folder = Path::new(path).parent()?.to_str()?;
-    Some(ActionUi::Visit(Page::Folder(folder.into())))
+    Some(ActionUi::Parent(folder.into()))
 }
 
 fn external(ui: &mut Ui, path: &str) -> Option<ActionUi> {
@@ -122,73 +125,6 @@ fn external(ui: &mut Ui, path: &str) -> Option<ActionUi> {
         }
     });
     next
-}
-
-#[derive(Default)]
-struct Files {
-    name: String,
-    filter: String,
-}
-
-impl Files {
-    fn folder(&mut self, ui: &mut Ui, data: &Value) -> Option<ActionUi> {
-        let folder = text(&data["folder"]);
-        let mut next = None;
-        ui.horizontal_wrapped(|ui| {
-            if folder != text(&data["root"]) && ui.button("上一级").clicked() {
-                next = parent(folder);
-            }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("筛选当前文件夹")
-                    .desired_width(170.),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.name)
-                    .hint_text("新文件名")
-                    .desired_width(145.),
-            );
-            let name = self.name.trim();
-            let valid = !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\\']);
-            if ui.add_enabled(valid, Button::new("新建文本")).clicked() {
-                next = Some(ActionUi::Create(Path::new(folder).join(name).to_string_lossy().into()));
-            }
-            if let Some(action) = external(ui, folder) {
-                next = Some(action);
-            }
-        });
-        ui.weak(folder);
-        let query = self.filter.to_lowercase();
-        ScrollArea::vertical().id_salt(folder).show(ui, |ui| {
-            for item in rows(&data["items"]) {
-                let name = text(&item["name"]);
-                if !name.to_lowercase().contains(&query) {
-                    continue;
-                }
-                let path = text(&item["path"]);
-                let dir = item["directory"] == true;
-                ui.horizontal(|ui| {
-                    if !dir && item["symlink"] != true && ui.small_button("编辑").clicked() {
-                        next = Some(ActionUi::Visit(Page::Document(path.into())));
-                    }
-                    if ui.button(if dir { format!("{name}/") } else { name.into() }).clicked() {
-                        next = Some(ActionUi::Visit(if dir {
-                            Page::Folder(path.into())
-                        } else {
-                            Page::Preview(path.into())
-                        }));
-                    }
-                    if !dir {
-                        ui.weak(format!("{} B", item["bytes"]));
-                    }
-                });
-            }
-            if data["cut"] == true {
-                ui.weak("仅显示前 2000 项");
-            }
-        });
-        next
-    }
 }
 
 fn preview(ui: &mut Ui, path: &str, data: &Value) -> Option<ActionUi> {
@@ -363,7 +299,6 @@ impl Workbench {
         self.result = None;
         self.notice.clear();
         self.error.clear();
-        self.files = Files::default();
         self.inspect(page, bridge);
     }
 
@@ -390,6 +325,9 @@ impl Workbench {
                 self.editor = Some(Editor::load(&data)?);
                 Ok(Value::Null)
             });
+        }
+        if let (Page::Folder(_), Ok(data)) = (&page, &reply) {
+            self.files.loaded(data);
         }
         if let (Page::Git, Ok(data)) = (&page, &reply) {
             self.git.sync(data);
@@ -436,6 +374,7 @@ impl Workbench {
         }
         match action {
             ActionUi::Visit(page) => self.visit(page, bridge),
+            ActionUi::Parent(path) => self.visit(Page::Folder(self.files.resume(path)), bridge),
             ActionUi::NewChat(path) => {
                 let root = Path::new(&path);
                 if root.join(".git").exists() && !root.is_symlink() {
@@ -448,6 +387,7 @@ impl Workbench {
                 self.error.clear();
                 self.notice.clear();
                 self.result = Some((Page::Document(path.clone()), Ok(Value::Null)));
+                self.files.name.clear();
                 self.editor = Some(Editor::new_file(path));
             }
             ActionUi::DropDraft => {
@@ -521,8 +461,9 @@ impl Workbench {
         let mut open = true;
         let mut action = None;
         // A previously dragged window can otherwise snap flush to an edge after the viewport shrinks.
-        let bounds = ctx.content_rect().shrink(15.);
-        let frame = ripple::sheet_frame(ctx);
+        let compact = ctx.content_rect().height() < 500.;
+        let bounds = ctx.content_rect().shrink(if compact { 7. } else { 15. });
+        let frame = ripple::sheet_frame(ctx).inner_margin(if compact { 10 } else { 22 });
         let padding = frame.total_margin().sum();
         let max = bounds.size() - padding;
         let size = egui::vec2(820., 570.).min(max);
@@ -536,6 +477,11 @@ impl Workbench {
             .max_size(max)
             .min_width(400.)
             .show(ctx, |ui| {
+                if compact {
+                    ui.spacing_mut().item_spacing = egui::vec2(5., 4.);
+                    ui.spacing_mut().button_padding = egui::vec2(6., 3.);
+                    ui.spacing_mut().interact_size.y = 24.;
+                }
                 ui.set_min_size(ui.available_size().min(max));
                 if ripple::sheet_header(ui, "panel", "项目工作台") {
                     open = false;

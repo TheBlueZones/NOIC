@@ -2172,3 +2172,107 @@ fn the_model_menu_distinguishes_empty_failed_and_available_choices_before_select
     ));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn browsing_a_filtered_folder_keeps_the_query_when_returning_from_a_preview() {
+    use crate::workbench::Page;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([{"type":"user","n":0,"text":"local"}])));
+    app.workbench.open(&mut app.bridge);
+    let (0, Action::Inspect(ticket, Page::Changes)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((0, Update::Inspection(ticket, Ok(json!({"files":[]})))))
+        .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("项目文件").center());
+    let (0, Action::Inspect(ticket, Page::Folder(_))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let rows: Vec<_> = (0..2000)
+        .map(|i| {
+            json!({"name":format!("记录{i}.rs"),
+        "path":format!("/repo/src/记录{i}.rs"),"bytes":1970})
+        })
+        .collect();
+    let listing = json!({"root":"/repo","folder":"/repo/src","items":rows,"total":2000,"limit":2000});
+    tx.send((0, Update::Inspection(ticket, Ok(listing.clone())))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("筛选当前文件夹").center());
+    let filtered = frame(&ctx, &mut app, vec![Event::Text("1999.RS".into())]);
+    assert!(filtered.has("记录1999.rs") && !filtered.has("记录0.rs"));
+    click(&ctx, &mut app, filtered.get("记录1999.rs").center());
+    let (0, Action::Inspect(ticket, Page::Preview(path))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(path, "/repo/src/记录1999.rs");
+    tx.send((0, Update::Inspection(ticket, Ok(json!({"text":"你好"})))))
+        .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let preview = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, preview.get("返回所在目录").center());
+    let (0, Action::Inspect(ticket, Page::Folder(_))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((0, Update::Inspection(ticket, Ok(listing)))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("1999.RS") && view.has("记录1999.rs") && !view.has("记录0.rs"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_small_workbench_has_room_for_visible_rows_below_the_paging_controls() {
+    use crate::workbench::Page;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    let size = vec2(533., 353.);
+    app.chat.restore(&demo(json!([{"type":"user","n":0,"text":"browse"}])));
+    app.workbench.open(&mut app.bridge);
+    let (0, Action::Inspect(ticket, Page::Changes)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((0, Update::Inspection(ticket, Ok(json!({"files":[]})))))
+        .unwrap();
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    click_at(&ctx, &mut app, view.get("项目文件").center(), size);
+    let (0, Action::Inspect(ticket, Page::Folder(_))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let rows: Vec<_> = (0..2000)
+        .map(|i| json!({"name":format!("File {i}"), "path":format!("/repo/File {i}")}))
+        .collect();
+    let listing = json!({"root":"/repo","folder":"/repo","items":rows,"total":2222,"limit":2000,"cut":true});
+    tx.send((0, Update::Inspection(ticket, Ok(listing)))).unwrap();
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    let visible: Vec<_> = view
+        .0
+        .iter()
+        .filter(|(s, rect)| s.starts_with("File ") && rect.bottom() < size.y - 12.)
+        .collect();
+    assert!((3..=8).contains(&visible.len()), "visible rows: {visible:?}");
+    click_at(&ctx, &mut app, view.get("下一页").center(), size);
+    let (0, Action::Inspect(ticket, Page::Folder(_))) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((
+        0,
+        Update::Inspection(
+            ticket,
+            Ok(json!({"root":"/repo","folder":"/repo","total":2222,"limit":2000,
+        "page":1,"items":[{"name":"File 2000","path":"/repo/File 2000"}]})),
+        ),
+    ))
+    .unwrap();
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    assert!(view.has("File 2000") && view.has("2 / 2 页"));
+    click_at(&ctx, &mut app, view.get("筛选当前文件夹").center(), size);
+    frame_at(&ctx, &mut app, vec![Event::Text("File 1".into())], size);
+    frame_at(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)], size);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Inspect(_, Page::Folder(_))))));
+}
