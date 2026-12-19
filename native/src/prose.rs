@@ -240,6 +240,8 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
             .line_height(Some(height));
         if matches!(event, Event::Code(_)) {
             run = run.monospace().size(12.5).background_color(p.hover);
+        } else if strong > 0 || header || matches!(tag, Tag::Heading { .. }) {
+            run = crate::typography::strong(ui, run);
         }
         if italics > 0 {
             run = run.italics();

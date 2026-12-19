@@ -3013,3 +3013,41 @@ fn git_filters_large_lists_keeps_actions_in_view_and_opens_the_selected_version(
     assert_eq!(path, "FINAL.md");
     assert!(staged && !untracked);
 }
+
+#[test]
+fn heading_and_bold_use_an_emphasis_face_while_inline_code_keeps_its_monospace_face() {
+    let ctx = Context::default();
+    install_fonts(&ctx);
+    for dark in [true, false] {
+        style(&ctx, dark);
+        let output = ctx.run(RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                crate::cards::markdown(
+                    ui,
+                    &mut CommonMarkCache::default(),
+                    "## 核对结果\n\n当前 **状态** 是 `queued`。",
+                    None,
+                );
+            });
+        });
+        let section = |word: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    let egui::Shape::Text(line) = &shape.shape else {
+                        return None;
+                    };
+                    let job = &line.galley.job;
+                    job.sections
+                        .iter()
+                        .find(|part| &job.text[part.byte_range.clone()] == word)
+                        .map(|part| part.format.font_id.clone())
+                })
+                .unwrap_or_else(|| panic!("missing run: {word}"))
+        };
+        assert_ne!(section("状态").family, section("当前 ").family);
+        assert_eq!(section("核对结果").family, section("状态").family);
+        assert_eq!(section("queued").family, egui::FontFamily::Monospace);
+    }
+}

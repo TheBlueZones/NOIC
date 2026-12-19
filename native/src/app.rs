@@ -78,38 +78,7 @@ const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始
 
 use crate::ripple::{self, Palette, caption, centered, style, tool};
 
-fn install_fonts(ctx: &Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    for path in [
-        "/System/Library/Fonts/STHeiti Light.ttc",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("CJK".into(), egui::FontData::from_owned(bytes).into());
-            for fallback in fonts.families.values_mut() {
-                fallback.push("CJK".into());
-            }
-            break;
-        }
-    }
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Menlo.ttc") {
-        fonts
-            .font_data
-            .insert("Menlo".into(), egui::FontData::from_owned(bytes).into());
-        fonts
-            .families
-            .entry(egui::FontFamily::Monospace)
-            .or_default()
-            .insert(0, "Menlo".into());
-    }
-    ctx.set_fonts(fonts);
-}
+use crate::typography::install as install_fonts;
 
 #[derive(Default)]
 struct Draft {
@@ -724,8 +693,8 @@ impl App {
                             )
                             .on_hover_text(&self.group);
                         }
-                        ui.add(egui::Label::new(RichText::new(title).size(14.)).truncate())
-                            .on_hover_text(title);
+                        let label = crate::typography::strong(ui, RichText::new(title).size(14.));
+                        ui.add(egui::Label::new(label).truncate()).on_hover_text(title);
                     });
                     if self.opening.is_some() {
                         return;

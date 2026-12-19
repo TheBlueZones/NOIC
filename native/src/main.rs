@@ -16,6 +16,7 @@ mod kroki;
 mod paste;
 mod ripple;
 mod snippet;
+mod typography;
 mod workbench;
 
 fn resources() -> std::path::PathBuf {
