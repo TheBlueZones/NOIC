@@ -882,6 +882,7 @@ impl App {
                         self.new_chat(form.name.trim().into());
                     } else if form.old == self.group {
                         self.group = form.name.trim().into();
+                        self.move_draft();
                     }
                     return;
                 }

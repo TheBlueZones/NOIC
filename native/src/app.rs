@@ -16,6 +16,8 @@ mod attachment_ui;
 use attachment_ui::{Album, Preview};
 #[path = "branch.rs"]
 mod branch;
+#[path = "drafts.rs"]
+mod drafts;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "queue.rs"]
@@ -144,6 +146,7 @@ pub struct App {
     next_poll: Instant,
     selection: quote::Picker,
     drafts: std::collections::HashMap<String, Draft>,
+    local: drafts::Drafts,
     draft: Draft,
     paste: crate::paste::Paste,
     loader: Loader,
@@ -216,6 +219,7 @@ impl App {
             next_poll: Instant::now(),
             selection: Default::default(),
             drafts: Default::default(),
+            local: drafts::Drafts::new(&home),
             draft: Default::default(),
             paste: crate::paste::Paste::new(ctx),
             loader: Loader::new(ctx),
@@ -251,7 +255,7 @@ impl App {
         self.chat.state["id"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("new:{:?}:{:?}", self.group, self.cwd))
+            .unwrap_or_else(|| format!("new:{:?}:{:?}:{:?}", self.group, self.cwd, self.linked))
     }
 
     fn new_chat(&mut self, group: String) {
@@ -262,6 +266,9 @@ impl App {
     }
 
     fn mark_offline(&mut self, err: String) {
+        if self.sending {
+            self.move_draft();
+        }
         self.disconnected = true;
         self.error = err;
         self.sending = false;
@@ -308,6 +315,7 @@ impl App {
             } else {
                 self.draft.text = format!("{returned}\n\n{}", self.draft.text);
             }
+            self.local.edited();
         }
         let room = attachments::MAX_ITEMS.saturating_sub(self.draft.attachments.len());
         if room == 0 || images.is_empty() {
@@ -339,10 +347,7 @@ impl App {
         if self.sending || self.disconnected || self.workbench.prevent_leave() || !self.cards.leave() {
             return false;
         }
-        let draft = std::mem::take(&mut self.draft);
-        if !draft.is_empty() {
-            self.drafts.insert(self.draft_key(), draft);
-        }
+        self.leave_draft();
         if let Action::Home(folder) = &action {
             self.cwd = folder.clone();
         }
@@ -377,6 +382,7 @@ impl App {
                 self.error.clear();
                 let photos = self.draft.images().cloned().collect::<Vec<_>>();
                 self.album.outgoing = (!photos.is_empty()).then(|| (text(&body["text"]).into(), photos));
+                self.local.flush(&self.draft.text);
                 self.sending = true;
                 self.dispatch(Action::Send(body));
             }
@@ -408,11 +414,7 @@ impl App {
                     self.next_poll = Instant::now();
                     if self.loading {
                         self.loading = false;
-                        if self.draft.is_empty()
-                            && let Some(draft) = self.drafts.remove(&self.draft_key())
-                        {
-                            self.draft = draft;
-                        }
+                        self.restore_draft();
                     }
                 }
                 Update::Tasks(Ok(data)) => {
@@ -425,6 +427,7 @@ impl App {
                         && let Some(name) = self.projects.first_group(&data)
                     {
                         self.group = name.to_owned();
+                        self.restore_draft();
                     }
                     if self.linked.is_some()
                         && !rows(&data["development"])
@@ -500,6 +503,8 @@ impl App {
                             self.restore_returned(rows(&data["texts"]), rows(&data["images"]));
                         }
                         "deleted" => {
+                            self.leave_draft();
+                            self.loading = true;
                             self.chat = Conversation::default();
                             self.navigation = Default::default();
                             self.queue_open = false;
@@ -539,10 +544,16 @@ impl App {
                 Update::Sent => {
                     self.sending = false;
                     self.next_poll = Instant::now();
+                    // A newly created session has already replaced the blank view by this point.
+                    self.local.flush("");
                     self.draft = Draft::default();
+                    self.restore_draft();
                 }
                 Update::Offline(err) => self.mark_offline(err),
                 Update::Error(err) => {
+                    if self.sending {
+                        self.move_draft();
+                    }
                     self.album.outgoing = None;
                     self.error = match err.as_str() {
                         "The model has read it already." => "模型已读取这条消息，无法撤回".into(),
@@ -616,6 +627,7 @@ impl App {
                                 self.choose_files();
                             }
                             self.directory(ui);
+                            self.draft_settings(ui);
                             if ui.add(caption(ui, "flow", "离线画布")).clicked() {
                                 self.cards.open_studio(0);
                                 ui.close();
@@ -701,9 +713,7 @@ impl App {
                     next = None;
                 }
                 if self.cwd != next {
-                    self.cwd = next;
-                    self.loading = true;
-                    self.dispatch(Action::Home(self.cwd.clone()));
+                    self.navigate(Action::Home(next));
                 }
             });
             let folder = self.cwd.as_deref().unwrap_or("独立工作区");
@@ -850,7 +860,7 @@ impl App {
                     .max_height(155.)
                     .id_salt("edit-scroll")
                     .show(ui, |ui| {
-                        ui.add_enabled(
+                        let edit = ui.add_enabled(
                             editable,
                             TextEdit::multiline(&mut self.draft.text)
                                 .id(input_id)
@@ -861,6 +871,9 @@ impl App {
                                 .frame(false)
                                 .hint_text(RichText::new(hint).color(self.palette.faint)),
                         );
+                        if edit.changed() {
+                            self.local.edited();
+                        }
                     });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = vec2(5., 4.);
@@ -908,7 +921,12 @@ impl App {
                     });
                 });
             });
-        ui.add(egui::Label::new(RichText::new(keys).size(11.5).color(self.palette.faint)).truncate());
+        let hint = match self.local.hint(&self.draft.text) {
+            Some(status) => format!("{status}　·　{keys}"),
+            None => keys.to_owned(),
+        };
+        ui.add(egui::Label::new(RichText::new(&hint).size(11.5).color(self.palette.faint)).truncate())
+            .on_hover_text(hint);
         if !self.drawings.note.is_empty() && ui.small_button(format!("{}  ×", self.drawings.note)).clicked() {
             self.drawings.note.clear();
         }
@@ -1461,6 +1479,10 @@ impl eframe::App for App {
         self.files(ctx, input);
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.local.flush(&self.draft.text);
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.leave())
@@ -1503,6 +1525,7 @@ impl eframe::App for App {
             self.content(ctx);
         }
         self.panels(ctx);
+        self.local.tick(ctx, &self.draft.text);
         let input_id = egui::Id::new("input-message");
         self.paste
             .enable(self.accepts_drop(ctx) && ctx.memory(|m| m.has_focus(input_id)));
@@ -1784,7 +1807,18 @@ mod tests {
         crate::bridge::TestUpdates,
         tempfile::TempDir,
     ) {
-        let dir = tempfile::tempdir().unwrap();
+        test_app_in(ctx, tempfile::tempdir().unwrap())
+    }
+
+    fn test_app_in(
+        ctx: &Context,
+        dir: tempfile::TempDir,
+    ) -> (
+        App,
+        crate::bridge::TestRequests,
+        crate::bridge::TestUpdates,
+        tempfile::TempDir,
+    ) {
         let (bridge, requests, replies) = Bridge::fake();
         let mark = [
             include_bytes!("../../src/freehand/web/logo-on-light.svg").as_slice(),
@@ -1816,6 +1850,7 @@ mod tests {
             next_poll: Instant::now(),
             selection: Default::default(),
             drafts: Default::default(),
+            local: drafts::Drafts::new(dir.path()),
             draft: Default::default(),
             paste: crate::paste::Paste::new(ctx),
             loader: Loader::new(ctx),
@@ -1841,6 +1876,109 @@ mod tests {
             mark,
         };
         (app, requests, replies, dir)
+    }
+
+    fn open_draft(app: &mut App, ctx: &Context, tx: &crate::bridge::TestUpdates, view: u64, id: &str) {
+        assert!(app.navigate(Action::Open(id.into())));
+        tx.send((view, Update::Snapshot(json!({"state":{"id":id}})))).unwrap();
+        tx.send((view, Update::Overview(json!({"ready":true})))).unwrap();
+        app.updates(ctx);
+    }
+
+    #[test]
+    fn text_draft_survives_navigation_restart_and_rejected_send_without_auto_submitting() {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, dir) = test_app(&ctx);
+        open_draft(&mut app, &ctx, &tx, 1, "first");
+        app.draft.text = "  还没写完\n/keep  ".into();
+        app.draft.replies.push(("引用".into(), "仅在内存".into()));
+        open_draft(&mut app, &ctx, &tx, 2, "second");
+        assert!(app.draft.is_empty());
+        app.draft.text = "发出失败".into();
+        app.send(Submit::Steer);
+        tx.send((2, Update::Error("offline".into()))).unwrap();
+        app.updates(&ctx);
+        eframe::App::on_exit(&mut app, None);
+        drop(app);
+
+        let (mut app, rx, tx, dir) = test_app_in(&ctx, dir);
+        open_draft(&mut app, &ctx, &tx, 1, "first");
+        assert_eq!(app.draft.text, "  还没写完\n/keep  ");
+        assert!(app.draft.replies.is_empty());
+        open_draft(&mut app, &ctx, &tx, 2, "second");
+        assert_eq!(app.draft.text, "发出失败");
+        assert!(rx.try_iter().all(|(_, request)| matches!(request, Action::Open(_))));
+        app.send(Submit::Queue);
+        tx.send((2, Update::Sent)).unwrap();
+        app.updates(&ctx);
+        drop(app);
+
+        let (mut app, _rx, tx, _dir) = test_app_in(&ctx, dir);
+        open_draft(&mut app, &ctx, &tx, 1, "second");
+        assert!(app.draft.is_empty());
+        open_draft(&mut app, &ctx, &tx, 2, "first");
+        assert_eq!(app.draft.text, "  还没写完\n/keep  ");
+    }
+
+    #[test]
+    fn text_draft_rejected_after_session_creation_moves_to_its_new_key() {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, dir) = test_app(&ctx);
+        app.new_chat("出货".into());
+        tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+        app.updates(&ctx);
+        app.draft.text = "留在这个会话".into();
+        app.send(Submit::Steer);
+        tx.send((1, Update::Snapshot(json!({"state":{"id":"created"}}))))
+            .unwrap();
+        tx.send((1, Update::Error("not ready".into()))).unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.draft.text, "留在这个会话");
+        eframe::App::on_exit(&mut app, None);
+        drop(app);
+        let (mut app, _rx, tx, _dir) = test_app_in(&ctx, dir);
+        open_draft(&mut app, &ctx, &tx, 1, "created");
+        assert_eq!(app.draft.text, "留在这个会话");
+        app.new_chat("出货".into());
+        tx.send((2, Update::Overview(json!({"ready":true})))).unwrap();
+        app.updates(&ctx);
+        assert!(app.draft.is_empty());
+    }
+
+    #[test]
+    fn text_draft_for_a_new_chat_is_scoped_and_cleared_even_when_snapshot_precedes_ack() {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, dir) = test_app(&ctx);
+        app.new_chat("出货".into());
+        tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+        app.updates(&ctx);
+        app.draft.text = "订单边界".into();
+        eframe::App::on_exit(&mut app, None);
+        drop(app);
+
+        let (mut app, _rx, tx, dir) = test_app_in(&ctx, dir);
+        app.new_chat("库存".into());
+        tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+        app.updates(&ctx);
+        assert!(app.draft.is_empty());
+        app.new_chat("出货".into());
+        tx.send((2, Update::Overview(json!({"ready":true})))).unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.draft.text, "订单边界");
+        app.send(Submit::Steer);
+        tx.send((2, Update::Snapshot(json!({"state":{"id":"created"}}))))
+            .unwrap();
+        tx.send((2, Update::Sent)).unwrap();
+        app.updates(&ctx);
+        drop(app);
+
+        let (mut app, _rx, tx, _dir) = test_app_in(&ctx, dir);
+        app.new_chat("出货".into());
+        tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+        app.updates(&ctx);
+        assert!(app.draft.is_empty());
+        open_draft(&mut app, &ctx, &tx, 2, "created");
+        assert!(app.draft.is_empty());
     }
 
     #[test]
