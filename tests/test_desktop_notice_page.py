@@ -1,12 +1,14 @@
 """The desktop notice's own page (desktop/notice.html) in Chrome, with its bridge to the app stubbed."""
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import threading
 
 import pytest
 
 import test_web_e2e as e2e
 
-NOTICE = (Path(__file__).parent.parent / "desktop" / "notice.html").resolve()
+DESKTOP = Path(__file__).resolve().parents[1] / "desktop"
 BRIDGE = """window.__calls = [];
 window.freehandNotice = {
   onNotice: (fn) => { window.__notice = fn; }, onClear: (fn) => { window.__clear = fn; },
@@ -15,14 +17,44 @@ window.freehandNotice = {
 LONG = "把这些论文都下载下来，然后翻译成中文，保持它们原有的 PDF 排版，再把图表里的文字也一起翻译好"
 
 
+@pytest.fixture(scope="module")
+def notice_url():
+    # Managed Chrome may not allow file URLs. Serve just the two shipped files, without exposing the checkout.
+    class Notice(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            content_type = {"/notice.html": "text/html", "/notice-sound.js": "text/javascript"}.get(self.path)
+            if not content_type:
+                self.send_error(404)
+                return
+            data = (DESKTOP / self.path[1:]).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Notice) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/notice.html"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 @pytest.fixture()
-def notice(chrome_binary):
+def notice(chrome_binary, notice_url):
     page = e2e.CDPPage(chrome_binary)
     try:
         page.call("Page.addScriptToEvaluateOnNewDocument", {"source": BRIDGE})
         page.call("Emulation.setDeviceMetricsOverride", {   # the notice window's size (desktop/notice.js)
             "width": 384, "height": 320, "deviceScaleFactor": 1, "mobile": False})
-        page.call("Page.navigate", {"url": NOTICE.as_uri()})
+        result = page.call("Page.navigate", {"url": notice_url})
+        assert not result.get("errorText"), result
         page.wait_for("document.readyState === 'complete' && Boolean(window.__notice)")
         yield page
     finally:
