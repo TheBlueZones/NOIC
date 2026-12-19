@@ -104,6 +104,26 @@ def test_folder_pages_are_ordered_and_filter_all_entries_before_paginating(clien
     assert get(client, "files", sid, q="a" * 300)[0] == 400
 
 
+def test_folder_view_orders_recent_files_and_applies_changes_across_all_pages(client, monkeypatch):
+    import os
+    sid = create(client, True)
+    controller = client.hub.controller(sid)
+    root = controller.cwd
+    for i in range(5):
+        path = root / f"Note {i}.txt"
+        path.write_text(str(i))
+        os.utime(path, (i + 1, i + 1))
+    (root / "notes").mkdir()
+    first = get(client, "files", sid, limit=2, order="modified")[1]
+    assert [f["name"] for f in first["items"]] == ["notes", "Note 4.txt"]
+    assert first["cut"] and first["limit"] == 2 and first["total"] == 6
+    assert get(client, "files", sid, limit=0)[0] == 400
+    monkeypatch.setattr(controller, "changes", lambda: {"files": [{"path": "Note 4.txt"}]})
+    filtered = get(client, "files", sid, limit=2, mode="changed")[1]
+    assert [f["name"] for f in filtered["items"]] == ["notes", "Note 4.txt"]
+    assert filtered["total"] == 2 and not filtered["cut"]
+
+
 def test_folder_view_handles_broken_looping_and_internal_links(client, tmp_path):
     sid = create(client, True)
     root = client.hub.controller(sid).cwd

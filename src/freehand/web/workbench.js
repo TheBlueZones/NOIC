@@ -496,16 +496,23 @@
   const panels = {
     async files(body, sid) {
       // where the list was, per conversation: back from a file, or the tab opened again, it is there still
-      let { folder, root, order, mode } = filesAt.get(sid) || { folder: ".", root: "work", order: "name", mode: "all" };
+      let { folder = ".", root = "work", order = "name", mode = "all", page = 0, query = "" } = filesAt.get(sid) || {};
+      const pager = el("div", "files-pages");
+      pager.hidden = true;
       const tree = el("div", "file-tree"), bread = el("div", "wb-breadcrumb");
       // the filter says what it is in the field itself, as a search field does
       const search = el("input", "wb-filter");
       search.type = "search";
+      search.maxLength = 256;
+      search.disabled = true;
+      search.value = filesAt.get(sid)?.filter || "";
       search.placeholder = tr("Filter this folder", "筛选当前文件夹");
       search.setAttribute("aria-label", search.placeholder);
       search.autocomplete = "off";
       search.spellcheck = false;
-      let items = [];
+      let items = [], pages = 1, serial = 0, timer, remote = false;
+      const remember = () => filesAt.set(sid, { folder, root, order, mode, page, query, filter: search.value });
+      const visit = (target, options = {}) => load({ folder: target, page: 0, query: "", clear: true, ...options });
       const select1 = (row) => {
         tree.querySelectorAll(".file-row.selected").forEach((r) => r.classList.remove("selected"));
         row.classList.add("selected");
@@ -514,7 +521,7 @@
       const rowMenu = (anchor, item, f) => {
         select1(item);
         if (f.directory) {
-          popMenu(anchor, [f.name, ["Open", () => { folder = f.path; guard(load)(); }],
+          popMenu(anchor, [f.name, ["Open", guard(() => visit(f.path))],
             ["Open in editor", () => editor(f.path, 1, sid)], "-", ["Copy path", () => copy(f.path, "path copied")]]);
         } else {
           const extra = [["Save as…", () => saveAs(f.path, sid)], ["Feedback", () => feedback(f.path)]];
@@ -523,14 +530,16 @@
       };
       const render = () => {
         tree.replaceChildren();
-        const found = items.filter((f) => f.name.toLowerCase().includes(search.value.toLowerCase()));
-        found.sort((a, b) => Number(b.directory) - Number(a.directory)
+        pager.hidden = pages <= 1;
+        const term = search.value.toLowerCase();
+        const found = items.filter((f) => f.name.toLowerCase().includes(term));
+        if (pages <= 1) found.sort((a, b) => Number(b.directory) - Number(a.directory)
           || (order === "modified" ? b.modified - a.modified : a.name.localeCompare(b.name)));
         for (const f of found) {
           const item = el("div", "file-row");
           const name = button("", async () => {
             select1(item);
-            if (f.directory) { folder = f.path; await load(); } else previewFile(sid, f.path);
+            if (f.directory) await visit(f.path); else previewFile(sid, f.path);
           }, f.directory ? "file-name folder" : "file-name");
           name.replaceChildren(icon(f.directory ? "folder" : "file"), el("span", "", f.name));
           name.title = f.path;
@@ -548,17 +557,55 @@
             : tr("This folder is empty.", "此文件夹为空。"), "lede empty"));
         }
       };
-      const load = async () => {
-        const data = await request("files", { root, path: folder }, sid);
-        if (!active(body)) return;
-        folder = data.folder;
-        filesAt.set(sid, { folder, root, order, mode });
-        items = data.items;
-        if (mode === "changed") {
-          const changes = await api(`/api/sessions/${sid}/changes`);
-          const paths = new Set(changes.files.map((f) => data.root + "/" + f.path));
-          items = items.filter((f) => f.directory || paths.has(f.path));
+      const load = async (options = {}) => {
+        clearTimeout(timer);
+        const here = ++serial;
+        const target = { folder, root, order, mode, page, query, ...options };
+        let data;
+        try {
+          data = await request("files", { root: target.root, path: target.folder, mode: target.mode,
+            order: target.order, page: target.page, q: target.query, limit: 200 }, sid);
+        } catch (error) {
+          if (!active(body) || here !== serial) return;
+          if (!options.search) throw error;
+          tree.replaceChildren(text(tr("Could not search this folder.", "未能搜索文件夹。"), "wb-error"),
+            button(tr("Retry", "重试"), () => load(options), "files-retry"));
+          return;
         }
+        if (!active(body) || here !== serial) return;
+        // Keep compatibility with a service that was already running when the app was upgraded.
+        if (target.mode === "changed" && !data.limit) {
+          const changes = await api(`/api/sessions/${sid}/changes`);
+          if (!active(body) || here !== serial) return;
+          const paths = new Set(changes.files.map((f) => data.root + "/" + f.path));
+          data.items = data.items.filter((f) => f.directory || paths.has(f.path));
+        }
+        folder = data.folder;
+        ({ root, order, mode } = target);
+        search.disabled = false;
+        if (options.clear) search.value = "";
+        page = data.page || 0;
+        query = data.q || "";
+        items = data.items;
+        pages = data.limit ? Math.ceil(data.total / data.limit) : 1;
+        remote = pages > 1 || Boolean(query);
+        remember();
+        if (pages > 1) {
+          const turn = (step, cls) => async () => {
+            if (!await load({ page: page + step })) return;
+            const target = pager.querySelector("." + cls);
+            if (!pager.hidden && target && !target.disabled) target.focus();
+            else search.focus();
+          };
+          const prev = button(tr("Previous", "上一页"), turn(-1, "files-prev"), "files-prev");
+          const next = button(tr("Next", "下一页"), turn(1, "files-next"), "files-next");
+          const count = el("span", "sub", (page + 1) + " / " + pages);
+          count.setAttribute("role", "status");
+          prev.disabled = page === 0;
+          next.disabled = !data.cut;
+          pager.replaceChildren(prev, count, next);
+        }
+        tree.scrollTop = 0;
         // the folder as the steps from the top one, each a way back up
         const steps = [];
         const inside = folder.startsWith(data.root) ? folder.slice(data.root.length).split("/").filter(Boolean) : [];
@@ -566,7 +613,7 @@
         [top, ...inside].forEach((name, i) => {
           const target = [data.root, ...inside.slice(0, i)].join("/");
           if (i) steps.push(el("span", "crumb-sep", "/"));
-          const step = button(name, () => { folder = target; return load(); }, "crumb");
+          const step = button(name, () => visit(target), "crumb");
           step.title = target;
           step.disabled = i === inside.length;
           steps.push(step);
@@ -574,8 +621,28 @@
         bread.replaceChildren(...steps);
         bread.title = folder;
         render();
+        return true;
       };
-      search.addEventListener("input", render);
+      const filter = () => {
+        clearTimeout(timer);
+        if (!remote || search.value === query) {
+          remember();
+          render();
+          return;
+        }
+        // Directory changes and a new query invalidate any slower page that is already on the wire.
+        pager.hidden = true;
+        tree.replaceChildren(text(tr("Searching…", "正在搜索…"), "lede empty"));
+        timer = setTimeout(guard(async () => {
+          if (active(body)) await load({ page: 0, query: search.value, search: true });
+        }), 180);
+      };
+      search.addEventListener("input", (event) => {
+        ++serial;
+        clearTimeout(timer);
+        if (!event.isComposing) filter();
+      });
+      search.addEventListener("compositionend", filter);
       const promote = async () => {
         const destination = await askText("Move to project", "Choose a new absolute project folder. Files will be "
           + "copied or moved there. You will choose how to preserve the original files next.");
@@ -600,18 +667,18 @@
       const tick = (on, words) => `${on ? "✓ " : ""}${words}`;
       tools.addEventListener("click", () => popMenu(tools, [
         tr("Show", "显示"),
-        [tick(root === "work" && mode === "all", tr("All files", "全部文件")), () => {
-          root = "work"; mode = "all"; folder = "."; guard(load)(); }],
-        [tick(root === "work" && mode === "changed", tr("Changed files", "改动的文件")), () => {
-          root = "work"; mode = "changed"; folder = "."; guard(load)(); }],
-        [tick(root === "session", tr("Conversation data", "会话数据")), () => {
-          root = "session"; mode = "all"; folder = "."; guard(load)(); }],
+        [tick(root === "work" && mode === "all", tr("All files", "全部文件")),
+          guard(() => visit(".", { root: "work", mode: "all" }))],
+        [tick(root === "work" && mode === "changed", tr("Changed files", "改动的文件")),
+          guard(() => visit(".", { root: "work", mode: "changed" }))],
+        [tick(root === "session", tr("Conversation data", "会话数据")),
+          guard(() => visit(".", { root: "session", mode: "all" }))],
         "-",
         tr("Sort by", "排序"),
-        [tick(order === "name", tr("Name", "名称")), () => { order = "name"; filesAt.set(sid, { folder, root, order,
-          mode }); render(); }],
-        [tick(order === "modified", tr("Recently modified", "最近修改")), () => { order = "modified";
-          filesAt.set(sid, { folder, root, order, mode }); render(); }],
+        [tick(order === "name", tr("Name", "名称")),
+          guard(() => load({ order: "name", page: 0, query: search.value }))],
+        [tick(order === "modified", tr("Recently modified", "最近修改")),
+          guard(() => load({ order: "modified", page: 0, query: search.value }))],
         "-",
         [tr("Open working folder", "打开工作文件夹"), () => post("open-folder", {}, sid)],
         [tr("Open in editor", "在编辑器中打开"), () => editor(".", 1, sid)],
@@ -619,7 +686,7 @@
       ]));
       const bar = row(bread, tools);
       bar.classList.add("files-bar");
-      body.replaceChildren(bar, search, tree);
+      body.replaceChildren(bar, search, pager, tree);
       await load();
     },
     async git(body, sid) {

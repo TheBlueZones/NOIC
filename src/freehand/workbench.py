@@ -58,13 +58,17 @@ def inside(root: Path, raw: str = ".", exists: bool = True) -> Path:
 FOLDER_LIMIT = 2000
 
 
-def folder_view(base: Path, data: dict) -> dict:
+def folder_view(base: Path, data: dict, changed: set[str] | None = None) -> dict:
     base = base.resolve()
     folder = inside(base, data.get("path") or ".")
     require(folder.is_dir(), "Select a directory.")
     query, page = data.get("q", ""), str(data.get("page", 0))
     require(isinstance(query, str) and len(query) <= 256, "Invalid file filter.")
     require(re.fullmatch(r"[0-9]{1,8}", page), "Invalid folder page.")
+    raw_limit = str(data.get("limit", FOLDER_LIMIT))
+    require(re.fullmatch(r"[1-9][0-9]{0,6}", raw_limit), "Invalid folder page size.")
+    limit = min(FOLDER_LIMIT, int(raw_limit))
+    recently = data.get("order") == "modified"
     term = query.lower()
     entries = []
     # Scandir can tell us the type of ordinary entries without a stat or a full path resolution.
@@ -80,24 +84,25 @@ def folder_view(base: Path, data: dict) -> dict:
                     if target != base and base not in target.parents:
                         continue
                 directory = entry.is_dir()
-                if directory or entry.is_file():
-                    entries.append((not directory, name.lower(), name, entry))
+                if directory or (entry.is_file() and (changed is None or entry.path in changed)):
+                    modified = -entry.stat().st_mtime_ns if recently else 0
+                    entries.append((not directory, modified, name.lower(), name, entry))
             except (OSError, RuntimeError):
                 continue
-    entries.sort()
+    entries.sort(key=lambda row: row[:-1])
     total = len(entries)
-    number = min(int(page), max(0, total - 1) // FOLDER_LIMIT)
-    start = number * FOLDER_LIMIT
+    number = min(int(page), max(0, total - 1) // limit)
+    start = number * limit
     rows = []
-    for is_file, _, name, entry in entries[start:start + FOLDER_LIMIT]:
+    for is_file, _, _, name, entry in entries[start:start + limit]:
         try:
             stat = entry.stat()
             rows.append({"name": name, "path": entry.path, "directory": not is_file, "bytes": stat.st_size,
                          "modified": stat.st_mtime, "symlink": entry.is_symlink()})
         except OSError:
             continue
-    return {"root": str(base), "folder": str(folder), "items": rows, "cut": start + FOLDER_LIMIT < total,
-            "page": number, "limit": FOLDER_LIMIT, "total": total, "q": query}
+    return {"root": str(base), "folder": str(folder), "items": rows, "cut": start + limit < total,
+            "page": number, "limit": limit, "total": total, "q": query}
 
 
 # Workbench edits never use a preview: tables can be truncated and reply links may point outside the project.
@@ -585,7 +590,13 @@ class Workbench:
             return gitflow.summary(cwd, pr=data.get("pr") != "0")
         c, cwd = self.context(data)
         if action == "files":
-            return folder_view(c.dir if data.get("root") == "session" else cwd, data)
+            if data.get("root") == "session":
+                return folder_view(c.dir, data)
+            changed = None
+            if data.get("mode") == "changed":
+                # Filter before paging. A modified file may be far beyond the first page of siblings.
+                changed = {str(cwd / f["path"]) for f in c.changes()["files"]}
+            return folder_view(cwd, data, changed)
         if action == "document":
             return read_document(document_path(cwd, data.get("path")))
         if action == "git":

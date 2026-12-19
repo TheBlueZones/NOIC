@@ -28,6 +28,8 @@
 .wb-summary { font-weight: 600; }
 .wb-breadcrumb { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wb-breadcrumb code, .wb-path { overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
+.files-pages:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.files-pages .sub { font-variant-numeric: tabular-nums; color: var(--muted); }
 .file-tree, .git-files { border: 1px solid var(--hair); border-radius: 8px; overflow: auto; max-height: 40vh; }
 .file-row { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border-bottom: 1px solid var(--hair); }
 .file-row:last-child { border-bottom: 0; }

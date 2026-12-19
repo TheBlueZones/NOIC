@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from freehand import server, session
+from freehand import server, session, workbench
 from test_server import Client
 import test_web_e2e as e2e
 import test_workbench as wb
@@ -264,6 +264,69 @@ def test_a_commit_message_being_written_survives_staging_and_goes_once_committed
     chrome_page.wait_for(f"Boolean({field})")
     assert chrome_page.eval(f"{field}.querySelector('input, textarea').value") == ""      # committed: let go
     assert not chrome_page.exceptions
+
+
+def test_large_folders_can_be_paged_filtered_and_reopened_without_losing_the_filter(client, chrome_page, monkeypatch):
+    monkeypatch.setattr(workbench, "FOLDER_LIMIT", 3)
+    sid = create(client, True)
+    root = client.hub.controller(sid).cwd
+    for i in range(8):
+        (root / f"Note {i}.txt").write_text(f"Note {i}")
+    page = chrome_page
+    start(page, client, sid)
+    page.eval("freehandPanels.openPanel('files')")
+    rows = "[...document.querySelectorAll('#drawer .file-name')].map(b => b.textContent.trim())"
+    page.wait_for(f"{rows}.includes('Note 0.txt')")
+    assert page.eval(rows) == ["Note 0.txt", "Note 1.txt", "Note 2.txt"]
+    page.eval("document.querySelector('#drawer .files-next').click()")
+    page.wait_for(f"{rows}.includes('Note 5.txt')")
+    page.eval("document.querySelector('#drawer .files-prev').click()")
+    page.wait_for(f"{rows}.includes('Note 1.txt')")
+    page.eval("""const q = document.querySelector('#drawer .wb-filter');
+                 q.value = 'Note 6'; q.dispatchEvent(new Event('input'));
+                 q.value = 'nOte 7'; q.dispatchEvent(new Event('input'));""")
+    page.wait_for(f"{rows}.includes('Note 7.txt')")
+    assert page.eval(rows) == ["Note 7.txt"]
+    page.eval("document.querySelector('#drawer .file-name').click()")
+    page.wait_for("view.drawer === 'files' && !document.querySelector('.drawer-back').hidden")
+    page.eval("document.querySelector('.drawer-back').click()")
+    page.wait_for(f"{rows}.includes('Note 7.txt')")
+    assert page.eval("document.querySelector('#drawer .wb-filter').value") == "nOte 7"
+    page.eval("""const field = document.querySelector('#drawer .wb-filter');
+                 field.value = ''; field.dispatchEvent(new Event('input'));""")
+    page.wait_for(f"{rows}.includes('Note 0.txt')")
+    assert page.eval(rows) == ["Note 0.txt", "Note 1.txt", "Note 2.txt"]
+
+
+def test_folder_search_failure_stays_retryable_and_does_not_show_unrelated_results(client, chrome_page, monkeypatch):
+    sid = create(client, True)
+    root = client.hub.controller(sid).cwd
+    for name in ("a", "b", "结果"):
+        (root / name).write_text(name)
+    monkeypatch.setattr(workbench, "FOLDER_LIMIT", 2)
+    real = workbench.folder_view
+    requests = []
+
+    def unstable(base, data, changed=None):
+        if data.get("q"):
+            requests.append(data["q"])
+            if len(requests) == 1:
+                raise workbench.WorkbenchError("Offline", 409)
+        return real(base, data, changed)
+
+    monkeypatch.setattr(workbench, "folder_view", unstable)
+    page = chrome_page
+    start(page, client, sid)
+    page.eval("freehandPanels.openPanel('files')")
+    page.wait_for("Boolean(document.querySelector('#drawer .file-name'))")
+    page.eval("""const field = document.querySelector('#drawer .wb-filter');
+                 field.value = '结'; field.dispatchEvent(new InputEvent('input', {isComposing: true}));
+                 field.value = '结果'; field.dispatchEvent(new CompositionEvent('compositionend'));""")
+    page.wait_for("Boolean(document.querySelector('#drawer .files-retry'))")
+    assert not page.eval("Boolean(document.querySelector('#drawer .file-row'))")
+    page.eval("document.querySelector('#drawer .files-retry').click()")
+    page.wait_for("document.querySelector('#drawer .file-name')?.textContent.trim() === '结果'")
+    assert requests == ["结果", "结果"]
 
 
 def test_files_shows_its_folder_as_steps_and_keeps_it_when_a_file_is_opened_and_closed(client, chrome_page):
