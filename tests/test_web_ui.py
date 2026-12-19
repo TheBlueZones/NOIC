@@ -365,17 +365,27 @@ def test_file_link_style_does_not_style_type_icons_as_code_or_reserve_menu_space
     assert page.eval("getComputedStyle(log.querySelector('.file-more')).position") == "static"
 
 
-def test_restored_images_wait_and_belong_to_original_draft(page):
+@pytest.mark.parametrize("switch_first", [False, True])
+def test_restored_images_wait_and_belong_to_original_draft(page, switch_first):
     page.eval("view.session='original'; window.realFetch=fetch; "
-              "fetch=()=>new Promise(resolve=>window.finishImage=resolve); "
-              "window.restoreImages=attachStored(['0000.png']); void 0")
+              "fetch=url=>new Promise(resolve=>{window.imageUrl=url; window.finishImage=resolve})")
+    if switch_first:
+        page.eval("keepDraft(); view.session='other'; bringDraft(); setInput('other work')")
+    page.eval("window.restoreImages=restoreRewound('original','recovered',['0000.png']); void 0")
+    assert page.eval("imageUrl") == "/api/sessions/original/images/0000.png"
+    if switch_first:
+        assert not page.eval("$('send').disabled")
+        assert page.eval("$('input').value") == "other work"
+        page.eval("keepDraft(); view.session='original'; bringDraft()")
     assert page.eval("$('send').disabled")
+    assert page.eval("$('input').value") == "recovered"
     page.eval("keepDraft(); view.session='other'; bringDraft(); "
               "finishImage(new Response(new Blob(['image'],{type:'image/png'})))")
     page.eval("restoreImages")
     assert page.eval("view.images.length") == 0
+    assert not page.eval("$('send').disabled")
     page.eval("view.session='original'; bringDraft()")
-    assert page.eval("view.images.length") == 1
+    assert page.eval("view.images.map(i=>i.name)") == ["0000.png"]
     assert not page.eval("$('send').disabled")
     page.eval("fetch=realFetch; view.session=null")
 
