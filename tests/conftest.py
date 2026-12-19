@@ -1,6 +1,9 @@
 import argparse
 import hashlib
 import os
+from pathlib import Path
+import shlex
+import sys
 import warnings
 
 import pytest
@@ -76,6 +79,17 @@ def pytest_runtest_makereport(item, call):
                 page.capture_failure(directory, f"{item.nodeid}-{index}")
             except Exception as error:
                 warnings.warn(f"Could not capture UI failure artifacts: {type(error).__name__}")
+
+
+@pytest.fixture
+def noic_login_shell(tmp_path, monkeypatch):
+    """Use the real CLI through bash -lc, even where /etc/profile resets the virtualenv PATH."""
+    home = tmp_path / "login-home"
+    home.mkdir()
+    bindir = shlex.quote(str(Path(sys.executable).parent))
+    (home / ".bash_profile").write_text(f'export PATH={bindir}:"$PATH"\n')
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("BASH_ENV", raising=False)
 
 
 @pytest.fixture(autouse=True)

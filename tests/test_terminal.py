@@ -628,7 +628,8 @@ def test_status_names_the_credentials_and_counts_mcp_servers_and_skills(tmp_path
 
 
 def test_mcp_lists_the_servers_and_the_tools_of_the_one_picked(tmp_path, monkeypatch):
-    script = tmp_path / "fake_mcp.py"
+    script = tmp_path / ("long-server-path-" * 6) / "fake_mcp.py"
+    script.parent.mkdir()
     script.write_text(STDIO_SERVER)
     session.save_setting("api_base", "http://127.0.0.1:9/v1")
     drv = Session(session.create(tmp_path, interactive=True), tmp_path)
@@ -642,7 +643,8 @@ def test_mcp_lists_the_servers_and_the_tools_of_the_one_picked(tmp_path, monkeyp
     drv.send("\r")
     said(drv, "files · ")
     said(drv, "fail  Always fails.")
-    assert "· 2 tools" in drv.out and "echo  Say it back." in drv.out and "Second line." not in drv.out
+    assert "files · 2 tools · " in drv.out and "fake_mcp.py" in "".join(drv.out.split())
+    assert "echo  Say it back." in drv.out and "Second line." not in drv.out
     drv.back()
     drv.send("/mcp gone\r")
     said(drv, "gone: could not start")

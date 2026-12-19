@@ -201,7 +201,7 @@ def test_repainting_history_preserves_scroll_selection_search_and_partial_stream
     monkeypatch.setattr(style, "_asked", ["dark"])
     with create_pipe_input() as inp:
         log = tui.ScreenLog()
-        console = Console(file=log, force_terminal=True, color_system="truecolor", width=100)
+        console = Console(file=log, force_terminal=True, color_system="truecolor", no_color=False, width=100)
         logc = tui.LogConsole(console, log)
         app = ui.Interactive(configure(tmp_path), tmp_path, console=console, pt_input=inp, pt_output=DummyOutput())
         app.log, app.logc = log, logc

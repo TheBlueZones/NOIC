@@ -171,6 +171,11 @@ noic mcp call files read_file '{"path": "todo.md"}'
 Servers are kept under `mcp_servers` in `~/.noic/config.json`. `${NAME}` in `--env` and `--header` values is
 read from the environment at each call, so a token does not have to be in the file.
 
+If you see `noic: command not found` during an MCP call, compare `command -v noic` with
+`bash -lc 'command -v noic'`. A login shell can reset an activated virtual environment's PATH.
+For a CLI installed with uv, add the directory printed by `uv tool dir --bin` to your Bash login profile
+and verify both commands find the intended installation. The bundled native app can use its own CLI directly.
+
 A session whose first message is sent while servers are set up is told their names and the `tools` and `call`
 commands, nothing more. The model lists a server's tools when it wants them, so no tool description is in the
 context before that, and a session without servers starts as it always did.

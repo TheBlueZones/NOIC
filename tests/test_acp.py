@@ -180,7 +180,7 @@ def test_cancel_running_command_and_continue(peers, tmp_path):
         srv.close()
 
 
-def test_session_mcp_stdio_is_real_private_and_literal(peers, tmp_path, monkeypatch):
+def test_session_mcp_stdio_is_real_private_and_literal(peers, tmp_path, monkeypatch, noic_login_shell):
     import shlex
     from test_mcp import STDIO_SERVER
     script = tmp_path / "mcp.py"
@@ -347,7 +347,7 @@ def test_eof_during_a_command_stops_it(peers, tmp_path):
         srv.close()
 
 
-def test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp(peers, tmp_path):
+def test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp(peers, tmp_path, noic_login_shell):
     from test_acp_mcp import http_server
     barrier = threading.Barrier(2)
     command = session.own_command() + ' mcp call host echo "{}"; pwd > cwd.txt'
