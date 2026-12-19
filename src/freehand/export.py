@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, TextIO
 
-from freehand import __version__, session
+from freehand import __version__, desktop_message, session
 from freehand.runtime.agent import image_mime
 
 MAX_OUTPUT_LINES = 400
@@ -538,11 +538,18 @@ def export_html(d: Path, *, zh: bool = False) -> str:
             pics = "".join(_img(d / "images" / name) for name in e["pictures"])
             label = you + (queued if e.get("queued") else "")
             index = len(questions) + 1
-            caption = session.clip_title(" ".join(e["text"][:120].split())) or ("附件" if zh else "Attachment")
+            text, extra = desktop_message.split(e["text"], zh)
+            heading = text or (extra[0][0] if extra else "")
+            caption = session.clip_title(" ".join(heading[:120].split())) or ("附件" if zh else "Attachment")
             questions.append(f'<li><a href="#question-{index}">{html.escape(caption)}</a></li>')
             out.append(f'<div class="entry question" id="question-{index}">'
-                       f'<div class="label"><a href="#top" title="{back}">{label}</a></div>'
-                       f'<div class="you" dir="auto">{html.escape(e["text"])}</div>{pics}</div>')
+                       f'<div class="label"><a href="#top" title="{back}">{label}</a></div>')
+            if text:
+                out.append(f'<div class="you" dir="auto">{html.escape(text)}</div>')
+            for name, body in extra:
+                out.append(f'<details class="attachment"><summary dir="auto">{html.escape(name)}</summary>'
+                           f'<pre class="out" dir="auto"><code>{html.escape(body)}</code></pre></details>')
+            out.append(pics + '</div>')
         elif k == "shared":
             label = "你 · 共享输出" if zh else "You · shared output"
             out.append(f'<div class="entry"><div class="label">{label}</div><pre class="out">'

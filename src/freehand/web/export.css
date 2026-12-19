@@ -51,6 +51,16 @@ nav a:hover { color: var(--link); text-decoration: underline; }
 }
 .question:target .you { border-color: var(--link); }
 .question .att { margin-left: auto; max-width: 82%; }
+.question .attachment {
+  margin: 7px 0 0 auto; width: fit-content; max-width: 82%; color: var(--muted); font-size: 13px;
+}
+.attachment summary { padding: 3px 6px; }
+.attachment[open] { width: 82%; }
+.attachment[open] summary { color: var(--soft); }
+.attachment pre.out {
+  background: var(--block); border: 1px solid var(--line); border-radius: 12px; padding: 12px;
+  color: var(--soft); tab-size: 4; font: 13px/1.65 var(--mono);
+}
 .reply > :first-child { margin-top: 0; }
 .reply > :last-child { margin-bottom: 0; }
 .reply :is(h1,h2,h3,h4,h5,h6) { line-height: 1.45; margin: 1.4em 0 .6em; font-weight: 620; }
@@ -100,7 +110,8 @@ pre.out { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 footer { padding-top: 18px; margin-top: 42px; border-top: 1px solid var(--line); }
 @media (max-width: 560px) {
   main { padding: 25px 16px 40px; }
-  .you, .question .att { max-width: 90%; }
+  .you, .question .att, .question .attachment { max-width: 90%; }
+  .attachment[open] { width: 90%; }
   header h1 { font-size: 22px; }
   .reply td, .reply th { padding: 7px 9px 7px 0; font-size: 13px; min-width: 4.5em; }
   .reply :is(td, th):last-child { padding-right: 0; min-width: 6em; }

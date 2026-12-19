@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from freehand import export, session
+from freehand import desktop_message, export, session
 
 
 def _version(folder: Path) -> tuple[int, ...]:
@@ -72,8 +72,8 @@ class SearchCache:
             self._drop(folder)
 
         # A search in a large folder must not block other windows or hold the controller lock.
-        text = "\n".join(row["text"] for row in export.timeline(folder, messages_only=True)
-                         if row["kind"] in ("user", "assistant"))
+        text = "\n".join(desktop_message.visible(row["text"]) if row["kind"] == "user" else row["text"]
+                         for row in export.timeline(folder, messages_only=True) if row["kind"] in ("user", "assistant"))
         lower = text.lower()
         doc = _Document(version, text, text if lower == text else lower)
         if _version(folder) != version:

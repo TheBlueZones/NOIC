@@ -929,7 +929,9 @@ def clean_title(reply: str) -> str:
 
 def export_markdown(d: Path, max_output_lines: int = 60, *, zh: bool = False) -> str:
     """The same messages as replay and HTML, including context edits but excluding withdrawn turns."""
-    from freehand import export
+    import html
+
+    from freehand import desktop_message, export
 
     s = info(d)
     meta = s.get("meta") or {}
@@ -950,7 +952,14 @@ def export_markdown(d: Path, max_output_lines: int = 60, *, zh: bool = False) ->
             label = "## You" + (" (queued while the model worked)" if ev["queued"] else "")
             if zh:
                 label = "## 你" + ("（等待时发送）" if ev["queued"] else "")
-            out.extend([label, "", ev["text"], ""])
+            text, extra = desktop_message.split(ev["text"], zh)
+            out.extend([label, ""])
+            if text:
+                out.extend([text, ""])
+            for title, body in extra:
+                out.extend([f"<details><summary>{html.escape(title)}</summary>", ""])
+                code("text", body)
+                out.extend(["</details>", ""])
         elif kind == "shared":
             out.extend(["## 你（共享输出）" if zh else "## You (shared)", ""])
             code("text", ev["text"])
