@@ -3,6 +3,7 @@ use reqwest::blocking::{Client, Response};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -14,6 +15,38 @@ pub fn core_command() -> Command {
         cmd.current_dir(home);
     }
     cmd
+}
+
+// Users who install just the app have no CLI in PATH. Copy one line they can inspect before running it.
+fn shell_line(program: &Path, profile: Option<&Path>, session: Option<&str>) -> Option<String> {
+    fn quoted(path: &Path) -> Option<String> {
+        let value = path.to_str()?;
+        if !path.is_absolute() || value.chars().any(char::is_control) {
+            return None;
+        }
+        Some(format!("'{}'", value.replace('\'', "'\\''")))
+    }
+    let mut line = String::new();
+    if let Some(folder) = profile {
+        line = format!("NOIC_HOME={} ", quoted(folder)?);
+    }
+    line.push_str(&quoted(program)?);
+    match session {
+        Some(id) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) => {
+            line.push_str(&format!(" --live --resume {id}"));
+        }
+        Some(_) => return None,
+        None => line.push_str(" login"),
+    }
+    Some(line)
+}
+
+pub fn cli_line(session: Option<&str>) -> Option<String> {
+    let cmd = core_command();
+    let profile = std::env::var_os("NOIC_HOME")
+        .filter(|s| !s.is_empty())
+        .map(|s| cmd.get_current_dir().unwrap_or(Path::new("")).join(s));
+    shell_line(Path::new(cmd.get_program()), profile.as_deref(), session)
 }
 
 #[derive(Clone)]
@@ -226,6 +259,24 @@ mod tests {
             assert!(Api::from_address(address).is_err());
         }
         assert!(Api::from_address("http://127.0.0.1:4000/").is_err());
+    }
+
+    #[test]
+    fn copied_cli_commands_preserve_spaces_and_cannot_inject_another_command() {
+        let core = Path::new("/Applications/No ic's.app/Contents/Resources/core/noic");
+        let dir = Path::new("/tmp/测试 $(date)");
+        let line = shell_line(core, Some(dir), None).unwrap();
+        assert_eq!(
+            line,
+            "NOIC_HOME='/tmp/测试 $(date)' '/Applications/No ic'\\''s.app/Contents/Resources/core/noic' login"
+        );
+        let live = shell_line(core, None, Some("s_1-x")).unwrap();
+        assert!(live.starts_with("'/Applications/") && live.ends_with(" --live --resume s_1-x"));
+        for bad in ["", "a;exit", "a\nx", "$(date)"] {
+            assert!(shell_line(core, None, Some(bad)).is_none());
+        }
+        assert!(shell_line(core, Some(Path::new("/tmp/new\nline")), None).is_none());
+        assert!(shell_line(Path::new("./core/noic"), None, None).is_none());
     }
 
     #[test]

@@ -144,6 +144,24 @@ fn demo(history: Value) -> Value {
 }
 
 #[test]
+fn a_signed_out_user_can_copy_the_bundled_login_command_without_losing_a_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.home = json!({"ready":false});
+    app.draft.text = "unfinished".into();
+    app.error = LOGIN_HINT.into();
+    let prompt = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, prompt.get("复制登录命令").center());
+    assert!(rx.try_recv().is_err() && !app.sending);
+    assert_eq!(app.draft.text, "unfinished");
+    let copied = frame(&ctx, &mut app, vec![]);
+    assert!(copied.has("已复制"));
+    click(&ctx, &mut app, copied.get("刷新").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Refresh))));
+}
+
+#[test]
 fn command_preview_is_opt_in_and_yields_to_the_final_result() {
     let ctx = Context::default();
     let (mut app, _rx, _tx, _dir) = test_app(&ctx);

@@ -31,7 +31,7 @@ mod turn_result;
 use sidebar::{History, Projects};
 
 const COLUMN: f32 = 760.;
-const LOGIN_HINT: &str = "尚未连接模型。请在终端运行 noic login，完成后刷新。";
+const LOGIN_HINT: &str = "在终端运行登录命令，完成后刷新。";
 const RESTATE: &str = "请先用一两句话简要复述我的需求，再开始执行，包括调用工具。";
 
 use crate::ripple::{self, Palette, caption, centered, style, tool};
@@ -628,6 +628,9 @@ impl App {
                             }
                             self.directory(ui);
                             self.draft_settings(ui);
+                            if self.home["ready"] == false {
+                                login_command(ui);
+                            }
                             if ui.add(caption(ui, "flow", "离线画布")).clicked() {
                                 self.cards.open_studio(0);
                                 ui.close();
@@ -647,10 +650,10 @@ impl App {
                                     ui.close();
                                 }
                                 let id = text(&self.chat.state["id"]);
-                                if id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                                    && ui.button("复制 CLI 实时接续命令").clicked()
+                                if let Some(line) = crate::api::cli_line(Some(id))
+                                    && ui.button("复制 CLI 实时接续命令").on_hover_text(&line).clicked()
                                 {
-                                    ui.ctx().copy_text(format!("noic --live --resume {id}"));
+                                    ui.ctx().copy_text(line);
                                     ui.close();
                                 }
                                 let pinned = self.chat.state["pinned"] == true;
@@ -746,6 +749,7 @@ impl App {
                 let auth_hint = self.error == LOGIN_HINT || self.error.starts_with("Not signed in");
                 if self.error == LOGIN_HINT {
                     ui.weak(LOGIN_HINT);
+                    login_command(ui);
                 } else {
                     show_error(ui, &self.error);
                 }
@@ -1317,6 +1321,26 @@ fn clean_prompt(text: &str) -> &str {
         .strip_suffix(RESTATE)
         .and_then(|s| s.strip_suffix("\n\n"))
         .unwrap_or(prompt)
+}
+
+fn login_command(ui: &mut Ui) {
+    let Some(line) = crate::api::cli_line(None) else {
+        ui.weak("请在终端运行 noic login");
+        return;
+    };
+    let id = ui.id().with("copied-login");
+    let now = ui.input(|i| i.time);
+    let copied = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|until| now < until);
+    let label = if copied {
+        "已复制登录命令"
+    } else {
+        "复制登录命令"
+    };
+    if ui.small_button(label).on_hover_text(&line).clicked() {
+        ui.ctx().copy_text(line);
+        ui.data_mut(|d| d.insert_temp(id, now + 2.));
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+    }
 }
 
 fn turn_status(ui: &mut Ui, chat: &Conversation, queue_open: &mut bool) {
