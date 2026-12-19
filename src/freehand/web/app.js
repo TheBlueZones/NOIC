@@ -730,6 +730,7 @@ const syncLatest = () => {
 };
 let lastScrollTop = 0;                                // where the page last put it, or the person did
 const toBottom = () => {
+  if (!nearBottom()) queueMicrotask(reviewLatest);
   view.stuck = true;
   view.unseenContent = false;
   log.scrollTop = log.scrollHeight;
@@ -737,10 +738,12 @@ const toBottom = () => {
   syncLatest();
 };
 function followScroll() {
+  const following = nearBottom();
   if (log.scrollTop < lastScrollTop - 1) view.stuck = fromBottom() < 8;      // up: let go, unless at the bottom
   else if (fromBottom() < 24) { view.stuck = true; view.unseenContent = false; }
   lastScrollTop = log.scrollTop;
   syncLatest();
+  if (!following && nearBottom()) reviewLatest();
 }
 
 function add(node, where) {
@@ -2737,11 +2740,10 @@ function setState(state) {
 // The tab's title: the session's, after a mark while a session works (● ) or one finished unseen (✓ ).
 function drawTitle() {
   const st = view.state;
-  const rows = sessionGroups(view.overview).flatMap((p) => p.sessions);
-  const looking = (id) => id === view.session && !document.hidden;
+  const rows = overviewRows();
   // the open session by its live state: its row is only as fresh as the last overview
   const busy = atWork(st) || rows.some((r) => r.busy && r.id !== view.session);
-  const unseen = rows.some((r) => !r.busy && r.id in seen && r.updated > seen[r.id] + 1 && !looking(r.id));
+  const unseen = rows.some(unreadRow);
   document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${st.title} · NOIC` : "NOIC");
 }
 
@@ -2996,23 +2998,72 @@ async function loadCommands(cwd = draftFolder()) {
 
 const SHOWN = 6;                                      // leave room for both conversations and projects
 
-// Which sessions the person has seen finished, kept in this browser: a session that ends while they are elsewhere
-// gets a green dot until they open it. One met for the first time counts as seen as it is.
-const seen = (() => { try { return JSON.parse(localStorage.getItem("noic.seen") || "{}"); } catch { return {}; } })();
+// Use the last version actually shown, not this computer's clock. A sidebar poll can beat a live reply.
+const validSeen = (at) => Number.isFinite(at) && at >= 0 && at <= Number.MAX_SAFE_INTEGER;
+function readSeen(raw) {
+  const data = Object.create(null);
+  try {
+    const saved = JSON.parse(raw || "{}");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      for (const [key, at] of Object.entries(saved)) if (validSeen(at)) data[key] = at;
+    }
+  } catch { /* keep the session list usable even if the saved markers are damaged */ }
+  return data;
+}
+const seen = (() => {
+  try { return readSeen(localStorage.getItem("noic.seen")); } catch { return Object.create(null); }
+})();
+let seenDirty = false;
+
 function markSeen(id, at) {
-  seen[id] = Math.max(seen[id] || 0, at || Date.now() / 1000);
+  if (validSeen(at) && (!(id in seen) || at > seen[id])) {
+    seen[id] = at;
+    seenDirty = true;
+  }
+}
+
+// Only undo the version that was reviewed. A newer answer may already have been read in another window.
+function unmarkSeen(id, at, expected = seen[id]) {
+  if (seen[id] === expected && validSeen(at)) {
+    seen[id] = at;
+    seenDirty = true;
+  }
+}
+
+function readingLatest(id, updated) {
+  return id === view.session && !document.hidden && document.hasFocus() && view.stuck !== false
+    && !view.reconnecting && !view.state?.busy && !view.state?.elsewhere
+    && !(view.drawer && innerWidth <= 760) && !document.querySelector("main[inert], dialog[open]")
+    && !(updated > view.state?.updated);
+}
+
+const overviewRows = () =>
+  [...sessionGroups(view.overview).flatMap((g) => g.sessions), ...(view.overview?.pinned || [])];
+const unreadRow = (s) => !s.busy && s.id in seen && s.updated > seen[s.id] && !readingLatest(s.id, s.updated);
+
+function observeSessions(rows) {
+  const current = view.state;
+  for (const s of rows) {
+    // Establish a baseline for existing history, including folded projects. A running session can finish on
+    // the same filesystem tick, so it has no completed version to acknowledge yet.
+    if (!(s.id in seen)) {
+      const at = current?.id === s.id && current.updated < s.updated ? current.updated : s.updated;
+      markSeen(s.id, s.seen || (s.busy ? 0 : at));
+    }
+    if (!s.busy && s.updated > seen[s.id] && readingLatest(s.id, s.updated)) markSeen(s.id, s.updated);
+  }
+  if (current?.id && readingLatest(current.id, current.updated)) markSeen(current.id, current.updated);
+  if (!seenDirty) return;
+  seenDirty = false;
   try { localStorage.setItem("noic.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
 }
 
-// Undoing "Mark reviewed" in Activity: the time it was seen goes back to what it was (0, never, makes it unread).
-function unmarkSeen(id, at) {
-  seen[id] = at || 0;
-  try { localStorage.setItem("noic.seen", JSON.stringify(seen)); } catch { /* private mode: in memory only */ }
+function reviewLatest() {
+  const id = view.session;
+  if (!id || !view.overview || !readingLatest(id)) return;
+  const at = view.state?.updated ?? overviewRows().find((row) => row.id === id && !row.busy)?.updated;
+  if (at > (seen[id] ?? 0)) drawSessions();
 }
-
-// what sessionRow is about to show: a session met for the first time, or open in sight, counts as seen
-const unreadRow = (s) => !s.busy && s.id in seen && s.updated > seen[s.id] + 1
-  && !(s.id === view.session && !document.hidden);
 
 // Something left in a session's input, kept in this browser (the server does not know of it)
 function hasDraft(id) {
@@ -3027,8 +3078,7 @@ function orderSessions(sessions) {
 }
 
 function sessionRow(s, meta) {
-  if (!(s.id in seen) || (s.id === view.session && !document.hidden)) markSeen(s.id, s.updated);
-  const unread = !s.busy && s.updated > seen[s.id] + 1;
+  const unread = unreadRow(s);
   const drafted = !s.busy && !unread && hasDraft(s.id);
   const row = el("div", "row" + (s.id === view.session ? " current" : "") + (s.busy ? " busy" : "")
     + (s.pinned ? " pinned" : ""));
@@ -3125,7 +3175,7 @@ function projectHead(p, open) {
   // its rows, which say so, are out of sight
   if (!open) {
     const working = p.sessions.filter((s) => s.busy).length;
-    const fresh = p.sessions.filter((s) => !s.busy && s.id in seen && s.updated > seen[s.id] + 1).length;
+    const fresh = p.sessions.filter(unreadRow).length;
     if (working || fresh) {
       const dot = el("span", "dot " + (working ? "working" : "unread"));
       if (working) dot.style.animationDelay = `-${(Date.now() % 5200) / 1000}s`;
@@ -3181,6 +3231,9 @@ function appendSessions(box, group) {
 }
 
 function drawSessions() {
+  const rows = overviewRows();
+  if (view.filter && view.found?.hits) rows.push(...view.found.hits);
+  observeSessions(rows);
   const active = document.activeElement, root = $("sessions"), scroll = root.scrollTop;
   const focused = root.contains(active) ? active.closest?.(".row") : null;
   const menu = focused?.querySelector("[data-menu]")?.dataset.menu;
@@ -3234,6 +3287,7 @@ function drawSessionLists() {
     }
     if (!hits.length && !named.length) results.append(el("div", "empty", found ? "No session matches." : "Searching…"));
     drawActivity();
+    drawTitle();
     return;
   }
   for (const s of orderSessions(pinned)) pinnedList.append(sessionRow(s, s.project));
@@ -3326,8 +3380,8 @@ function setupSection(id) {
 function drawActivity() {
   const ids = new Set();
   let busy = false;
-  for (const s of [...sessionGroups(view.overview).flatMap((g) => g.sessions), ...(view.overview?.pinned || [])]) {
-    if (s.busy || (s.id in seen && s.updated > seen[s.id] + 1)) ids.add(s.id);
+  for (const s of overviewRows()) {
+    if (s.busy || unreadRow(s)) ids.add(s.id);
     busy ||= Boolean(s.busy);
   }
   const link = $("inbox");
@@ -3599,6 +3653,14 @@ function saveDrafts() {
   } catch { /* full or private */ }
 }
 addEventListener("storage", (event) => {               // typed in another tab: known here, for a switch to it
+  if (event.key === "noic.seen") {
+    const before = readSeen(event.oldValue), after = readSeen(event.newValue);
+    for (const [id, at] of Object.entries(after)) {
+      if (!(id in seen) || seen[id] === before[id] || at > seen[id]) seen[id] = at;
+    }
+    if (view.overview) drawSessions();
+    return;
+  }
   if (event.key !== "noic.drafts") return;
   try {
     const stored = JSON.parse(event.newValue || "{}");
@@ -3709,7 +3771,6 @@ async function openSession(id, carry = false, owner = null) {
   }
   view.draftFolder = undefined;
   view.opening = null;
-  markSeen(id);
   keep("noic.lastSession", id);
   if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);    // Back goes to the one before
   setState(null);
@@ -6363,6 +6424,7 @@ function drawSideButtons() {
   $("menu").title = hidden ? `Show the sidebar (${MOD}B)` : "Sessions";
   $("menu").setAttribute("aria-label", hidden ? "Show the sidebar" : "Sessions");
   $("menu").setAttribute("aria-expanded", String(docked ? !hidden : app.classList.contains("nav")));
+  if (!overlay) queueMicrotask(reviewLatest);
 }
 if (recall("noic.noside", false)) app.classList.add("noside");
 drawSideButtons();
@@ -6383,8 +6445,7 @@ $("model").addEventListener("click", () => pickModelAndEffort());
 $("drawer-close").addEventListener("click", closeDrawer);
 $("latest").addEventListener("click", () => {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) { toBottom(); return; }
-  view.stuck = true;                                  // what streams in meanwhile keeps to the bottom
-  view.unseenContent = false;
+  // Let followScroll acknowledge the reply when scrolling actually reaches it.
   lastScrollTop = log.scrollTop;
   log.scrollTo({ top: log.scrollHeight, behavior: "smooth" });
 });
@@ -6705,7 +6766,9 @@ if (desktop && desktop.onCommand) {                   // the application menu's 
   });
 }
 
-// Back to the page: the session open is seen now (the tab's mark goes), and what changed meanwhile is drawn.
+addEventListener("focus", reviewLatest);
+document.addEventListener("close", reviewLatest, true);
+// On returning to the page, keep the badge if the reader is still up in the history.
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && view.overview) drawSessions();
 });

@@ -957,7 +957,7 @@
       bar.append(tabs, all);
       body.replaceChildren(bar, list);
       const reviewedAt = (s) => (s.id in seen ? seen[s.id] : s.seen || 0);
-      const unread = (s) => !s.busy && s.updated > reviewedAt(s) + 1;
+      const unread = unreadRow;
       const failed = (s) => !s.busy && ["error", "failed", "interrupted"].includes(s.status);
       // failed ones wait here until looked at, as the unread do: reviewed, they leave, and All still lists them
       const tests = { running: (s) => s.busy, failed: (s) => failed(s) && unread(s), unread, all: () => true };
@@ -984,20 +984,28 @@
         if (card.classList.contains("leaving")) return;
         card.style.height = `${card.offsetHeight}px`;
         card.classList.add("leaving");
+        card.inert = true;
         requestAnimationFrame(() => { card.style.height = "0px"; });
         setTimeout(() => { card.remove(); drawEmpty(); }, 260);
       };
       const review = (ids) => {
-        const before = ids.map((id) => [id, seen[id]]);
-        for (const id of ids) markSeen(id);
+        const selected = new Set(ids);
+        const rows = items.filter((s) => selected.has(s.id) && unread(s));
+        if (!rows.length) return;
+        const before = rows.map((s) => [s.id, reviewedAt(s), s.updated]);
+        for (const s of rows) markSeen(s.id, s.updated);
         drawSessions();
-        for (const id of ids) if (cards.get(id) && !tests[filter](items.find((s) => s.id === id) || {})) {
-          leave(cards.get(id)); cards.delete(id);
+        for (const s of rows) {
+          const card = cards.get(s.id);
+          if (!card) continue;
+          if (tests[filter](s)) fill(card, s);
+          else { leave(card); cards.delete(s.id); }
         }
         drawTabs();
-        toast(ids.length === 1 ? tr("Marked as reviewed", "已标为已查看")
-          : tr(`${ids.length} marked as reviewed`, `已将 ${ids.length} 个标为已查看`), [tr("Undo", "撤销"), () => {
-          for (const [id, at] of before) unmarkSeen(id, at);
+        const message = rows.length === 1 ? tr("Marked as reviewed", "已标为已查看")
+          : tr(`${rows.length} marked as reviewed`, `已将 ${rows.length} 个标为已查看`);
+        toast(message, [tr("Undo", "撤销"), () => {
+          for (const [id, at, version] of before) unmarkSeen(id, at, version);
           drawSessions();
           load().catch(() => {});
         }]);
@@ -1023,8 +1031,10 @@
         const [dot, main, side, actions] = card.children;
         const [title, sub, now] = main.children;
         const kind = s.busy ? "working" : failed(s) ? "failed" : unread(s) ? "unread" : "idle";
-        if (card.dataset.kind !== kind) {
+        const reviewable = unread(s);
+        if (card.dataset.kind !== kind || card.dataset.reviewable !== String(reviewable)) {
           card.dataset.kind = kind;
+          card.dataset.reviewable = String(reviewable);
           dot.className = `act-dot ${kind}`;
           if (kind === "working") dot.style.animationDelay = `-${(Date.now() % 5200) / 1000}s`;
           actions.replaceChildren();
@@ -1041,7 +1051,7 @@
               await api(`/api/sessions/${s.id}/interrupt`, {});
             }));
             actions.append(stop);
-          } else if (kind !== "idle") {
+          } else if (reviewable) {
             const done = el("button", "icon act-review");
             done.type = "button";
             done.title = tr("Mark reviewed", "标为已查看");
@@ -1101,6 +1111,7 @@
         const data = await request("tasks");
         if (!active(body)) return;
         items = data.items;
+        observeSessions(items);
         // opened with nothing running, it shows what finished since it was looked at: what its badge counted
         if (first && !items.some((s) => s.busy) && items.some(unread)) filter = "unread";
         first = false;

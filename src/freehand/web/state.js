@@ -92,10 +92,28 @@
     if (this === localStorage && known(String(key)) && key in values) return values[key];
     return nativeGet.call(this, key);
   };
+  // A storage event is asynchronous. If two windows review different sessions in one turn, patch the
+  // latest native map instead of overwriting the other window's change with this window's older copy.
+  function mergeSeen(before, after, shared) {
+    if (!shared || shared === before) return [before, after];
+    try {
+      const previous = JSON.parse(before || "{}"), proposed = JSON.parse(after), latest = JSON.parse(shared);
+      if (!latest || typeof latest !== "object" || Array.isArray(latest)) return [before, after];
+      for (const [id, at] of Object.entries(latest)) {
+        // A deliberate undo may lower the marker, but only from the version we actually saw.
+        if (Number.isFinite(at) && at >= 0 && at <= Number.MAX_SAFE_INTEGER
+            && (proposed[id] === previous[id] || (previous[id] !== at && !(proposed[id] > at)))) {
+          proposed[id] = at;
+        }
+      }
+      return [shared, JSON.stringify(proposed)];
+    } catch { return [before, after]; }
+  }
   Storage.prototype.setItem = function(key, value) {
     key = String(key); value = String(value);
     if (this === localStorage && known(key)) {
-      const old = values[key] ?? nativeGet.call(this, key);
+      let old = values[key] ?? nativeGet.call(this, key);
+      if (key === "noic.seen") [old, value] = mergeSeen(old, value, nativeGet.call(this, key));
       values[key] = value;
       enqueue(key, value, old);
       try { nativeSet.call(this, key, value); } catch { /* server remains the durable copy */ }
@@ -107,7 +125,8 @@
   };
   addEventListener("storage", (event) => {
     if (known(event.key || "")) {
-      if (event.newValue === null) delete values[event.key]; else values[event.key] = event.newValue;
+      const value = event.key === "noic.seen" ? nativeGet.call(localStorage, event.key) : event.newValue;
+      if (value === null) delete values[event.key]; else values[event.key] = value;
     }
   });
   addEventListener("pagehide", () => { window.saveDrafts?.(); flush(true); });

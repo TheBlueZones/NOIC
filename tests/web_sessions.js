@@ -89,7 +89,7 @@ const cases = {
   async status_order() {
     const context = vm.createContext({
       localStorage: { getItem() { return null; }, setItem() {} },
-      view: { session: null }, document: { hidden: false },
+      view: { session: null }, document: { hidden: false, hasFocus: () => true, querySelector: () => null },
       drafts: { draft: "unfinished", working2: "next turn", fresh: "follow up", spaces: "   " },
       draftImages: { image: [{}] }, draftFiles: { file: [{}] },
     });

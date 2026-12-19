@@ -127,6 +127,9 @@ def test_a_session_that_finishes_in_the_background_notifies_and_its_notification
         assert page.eval("document.title").startswith("✓ ")                 # finished, not seen yet
         page.eval("__notes[0].onclick()")
         page.wait_for(f"view.session === {c.dir.name!r} && document.body.innerText.includes('done in the background')")
+        # A notification may navigate the window before it is brought to the front.
+        assert page.eval("document.title.startsWith('✓ ')")
+        page.eval("document.hasFocus = () => true; dispatchEvent(new Event('focus'))")
         page.wait_for("!document.title.startsWith('✓ ')")
         assert not page.exceptions, page.exceptions
     finally:

@@ -629,6 +629,7 @@ def test_app_inbox_keeps_outcomes_and_usage_is_local(client):
     client.hub.controllers.pop(sid)
     rows = get(client, "tasks")[1]["items"]
     assert rows[0]["id"] == sid and rows[0]["status"] == "error"
+    assert client.request(f"/api/sessions/{sid}")[1]["state"]["updated"] == rows[0]["updated"]
     assert get(client, "usage")[1]["items"][0]["id"] == sid
 
 
