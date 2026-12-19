@@ -1559,3 +1559,94 @@ def test_build_replacement_cannot_stop_an_active_terminal_or_signin(client, monk
     assert client.request("/api/ping")[1]["busy"] is True
     assert client.request("/api/shutdown", {})[0] == 409
     assert not stops
+
+
+def test_sse_delivers_events_in_sequence_even_if_another_listener_is_blocked(client):
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    c = client.hub.controller(sid)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_reader(event):
+        if event.get("delta") == "first":
+            entered.set()
+            release.wait(5)
+
+    c.listeners.append(slow_reader)
+    seen = []
+    client.events(sid, seen)
+    first = threading.Thread(target=c.emit, args=({"type": "text", "delta": "first"},), daemon=True)
+    first.start()
+    try:
+        assert entered.wait(5)
+        c.emit({"type": "text", "delta": "second"})
+    finally:
+        release.set()
+        first.join(5)
+        c.listeners.remove(slow_reader)
+    wait_until(lambda: len(seen) >= 3)
+    assert [e["delta"] for e in seen[1:3]] == ["first", "second"]
+    assert client.hub.idle_for() == 0
+    c.emit({"type": "deleted"})
+    wait_until(lambda: seen[-1]["type"] == "deleted")
+    wait_until(lambda: client.hub.idle_for() > 0)
+
+
+def test_sse_hello_does_not_acknowledge_replay_until_it_has_been_delivered(client):
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    c = client.hub.controller(sid)
+    for digit in "123":
+        c.emit({"type": "text", "delta": digit})
+
+    def connect(after, last=None):
+        headers = {"Authorization": f"Bearer {client.hub.token}"}
+        if last is not None:
+            headers["Last-Event-ID"] = last
+        url = f"{client.base}/api/sessions/{sid}/events?after={after}"
+        return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=5)
+
+    def read(resp):
+        name, value = resp.readline().decode().strip().split(": ")
+        assert name == "id"
+        event = json.loads(resp.readline().removeprefix(b"data: "))
+        assert resp.readline() == b"\n"
+        return value, event
+
+    with connect(1) as resp:
+        cursor, hello = read(resp)
+        assert hello["seq"] == 3 and hello["resumed"]
+        assert cursor == "1"
+    with connect(0, cursor) as resp:
+        assert read(resp)[0] == "1"
+        assert read(resp) == ("2", {"seq": 2, "type": "text", "delta": "2"})
+    with connect(0, "2") as resp:
+        assert read(resp)[0] == "2"
+        assert read(resp) == ("3", {"seq": 3, "type": "text", "delta": "3"})
+    for _ in range(c.buffer.maxlen):
+        c.emit({"type": "text", "delta": "."})
+    with connect(2) as resp:
+        cursor, hello = read(resp)
+        assert not hello["resumed"] and cursor == str(c.seq)
+    c.emit({"type": "deleted"})
+
+
+def test_sse_lagging_page_reconnects_instead_of_skipping_text_or_growing_a_queue(client, monkeypatch):
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    c = client.hub.controller(sid)
+    headers = server.Handler.end_headers
+
+    def hold_page(handler):
+        if handler.path.endswith("/events"):
+            # Simulate a page that stops reading between subscribe and hello.
+            for _ in range(c.buffer.maxlen + 1):
+                c.emit({"type": "text", "delta": "片段"})
+        headers(handler)
+
+    monkeypatch.setattr(server.Handler, "end_headers", hold_page)
+    req = urllib.request.Request(f"{client.base}/api/sessions/{sid}/events",
+                                 headers={"Authorization": f"Bearer {client.hub.token}"})
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        data = [json.loads(line[6:]) for line in resp if line.startswith(b"data: ")]
+    assert [event["type"] for event in data] == ["hello"]
+    assert c.replay_after(data[0]["seq"]) is None
+    assert len(c.buffer) == c.buffer.maxlen and not c.listeners
+    wait_until(lambda: client.hub.idle_for() > 0)

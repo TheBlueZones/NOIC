@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable
 
@@ -210,6 +211,8 @@ class Controller:
         self.checks = Checks(self.snaps)
         self.listeners: list[Callable[[dict[str, Any]], Any]] = []
         self.lock = threading.RLock()
+        self.events_ready = threading.Condition(self.lock)
+        self.streams = 0
         self.busy = False
         self.stopping = False
         self._interrupted_event: dict[str, Any] | None = None
@@ -277,6 +280,7 @@ class Controller:
             self.seq += 1
             event = {**event, "seq": self.seq}
             self.buffer.append(event)
+            self.events_ready.notify_all()
             listeners = list(self.listeners)
         for listener in listeners:
             try:
@@ -293,7 +297,10 @@ class Controller:
                 return []
             if not self.buffer or self.buffer[0]["seq"] > last_seq + 1:
                 return None
-            return [ev for ev in self.buffer if ev["seq"] > last_seq]
+            # A live reader usually needs only the newest event.
+            recent = list(islice(reversed(self.buffer), self.seq - last_seq))
+            recent.reverse()
+            return recent
 
     def state(self) -> dict[str, Any]:
         """What an interface shows around the conversation: the model, the context, the cost."""

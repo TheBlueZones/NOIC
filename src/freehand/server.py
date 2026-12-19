@@ -19,7 +19,6 @@ import binascii
 import hmac
 import json
 import os
-import queue
 import re
 import secrets
 import shutil
@@ -309,7 +308,7 @@ class Hub:
     def idle_for(self) -> float:
         """How long nothing has run and no page has been open (0 while either)."""
         with self.lock:
-            watched = any(c.listeners for c in self.controllers.values())
+            watched = any(c.streams or c.listeners for c in self.controllers.values())
         if self.busy() or watched:
             self.active = time.time()
             return 0.0
@@ -1140,18 +1139,25 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(502, message, code="discovery_" + code) from None
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "events":
             raw_after = self.headers.get("Last-Event-ID") or query.get("after")
-            after = int(raw_after) if raw_after and raw_after.isdigit() else None
+            after = int(raw_after) if raw_after and re.fullmatch(r"[0-9]{1,20}", raw_after) else None
             self.events(hub.controller(parts[2]), after=after)
         else:
             raise ApiError(404, "Not found.")
 
     def events(self, c: Controller, after: int | None = None) -> None:
         """Server-sent events: the session's state first, then any missed buffered events (Last-Event-ID), then live."""
-        inbox: queue.Queue[dict[str, Any]] = queue.Queue()
+        def write(event: dict[str, Any], seq: int) -> None:
+            data = f"id: {seq}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            self.wfile.write(data.encode("utf-8"))
+            self.wfile.flush()
+
+        # The shared ring is also the live queue. Slow clients can't grow a second, unbounded queue or
+        # receive concurrent emitters' callbacks out of order. Never hold the controller lock over I/O.
         with c.lock:
             missed = c.replay_after(after) if after is not None else None
-            c.listeners.append(inbox.put)
-            hello_seq = c.seq
+            cursor = after if after is not None and missed is not None else c.seq
+            hello = {"type": "hello", "state": c.state(), "resumed": missed is not None, "seq": c.seq}
+            c.streams += 1
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -1159,35 +1165,29 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.close_connection = True
-            pending: list[dict[str, Any]] = [
-                {"type": "hello", "state": c.state(), "resumed": missed is not None, "seq": hello_seq},
-                *(missed or []),
-            ]
+            # A disconnect during replay must resume at the last delivered event, not the current head.
+            write(hello, cursor)
+            pending = missed or []
             while True:
-                if pending:
-                    event: dict[str, Any] | None = pending.pop(0)
-                else:
-                    try:
-                        event = inbox.get_nowait() if c.closed else inbox.get(timeout=PING_S)
-                    except queue.Empty:
-                        if c.closed:
-                            break
-                        event = None
-                if event:
-                    eid = f"id: {event['seq']}\n" if "seq" in event else ""
-                    data = f"{eid}data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                else:
-                    data = ": ping\n\n"
-                self.wfile.write(data.encode("utf-8"))
-                self.wfile.flush()
-                if event and event.get("type") == "deleted":
-                    break
-        except (BrokenPipeError, ConnectionResetError, OSError):
+                for event in pending:
+                    cursor = event["seq"]
+                    write(event, cursor)
+                    if event.get("type") == "deleted":
+                        return
+                with c.events_ready:
+                    c.events_ready.wait_for(lambda: c.seq > cursor or c.closed, timeout=PING_S)
+                    batch = c.replay_after(cursor)
+                    if batch is None or (not batch and c.closed):
+                        return  # a reader that fell outside the buffer needs a fresh snapshot
+                    pending = batch
+                if not pending:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+        except OSError:
             pass
         finally:
             with c.lock:
-                if inbox.put in c.listeners:
-                    c.listeners.remove(inbox.put)
+                c.streams -= 1
 
     def do_POST(self) -> None:
         self.hub.active = time.time()
@@ -1399,7 +1399,9 @@ def make_server(cwd: Path, port: int = 0) -> tuple[ThreadingHTTPServer, Hub]:
 
     def close_workbench() -> None:
         for controller in list(hub.controllers.values()):
-            controller.closed = True
+            with controller.events_ready:
+                controller.closed = True
+                controller.events_ready.notify_all()
             controller.suggestions.cancel()
         hub.workbench.close()
         hub.html_previews.close()
