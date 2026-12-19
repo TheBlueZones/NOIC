@@ -33,6 +33,10 @@ fn select(ctx: &Context, id: Id, range: Range<usize>) {
 }
 
 impl Find {
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub(super) fn readonly() -> Self {
         Self {
             readonly: true,

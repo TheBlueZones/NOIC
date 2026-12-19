@@ -121,5 +121,30 @@ fn native_save_commit_and_publish() {
     );
     act("remote-remove", json!({"name":"review"}));
     assert_eq!(local(&["remote"]), "origin");
+    // An external edit after review must still block a save, including CRLF/BOM round-trips.
+    let log = format!("{folder}/records.txt");
+    let baseline = "\u{feff}一\r\n二\r\n三\r\n";
+    fs::write(&log, baseline).unwrap();
+    let mut record = Editor::load(&Page::Document(log.clone()).load(&api, id).unwrap()).unwrap();
+    record.body = "一\n二\nTHREE\n".into();
+    let disk = baseline.replace("一", "ONE");
+    fs::write(&log, &disk).unwrap();
+    assert!(record.save().apply(&api, id).is_err());
+    let ctx = eframe::egui::Context::default();
+    assert!(record.begin_review());
+    record.received(Page::Revision(log.clone()).load(&api, id));
+    record.apply_review(&ctx);
+    assert_eq!(record.body, "ONE\n二\nTHREE\n");
+    assert_eq!(fs::read_to_string(&log).unwrap(), disk);
+    let newer = disk.replace("二", "TWO");
+    fs::write(&log, &newer).unwrap();
+    assert!(record.save().apply(&api, id).is_err());
+    assert_eq!(fs::read_to_string(&log).unwrap(), newer);
+    assert!(record.begin_review());
+    record.received(Page::Revision(log.clone()).load(&api, id));
+    record.apply_review(&ctx);
+    record.saved(&apply(record.save())).unwrap();
+    assert!(!record.dirty());
+    assert_eq!(fs::read_to_string(log).unwrap(), newer.replace("三", "THREE"));
     api.post("shutdown", &json!({})).unwrap();
 }

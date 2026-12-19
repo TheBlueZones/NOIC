@@ -41,7 +41,7 @@ impl Reader {
                     )
                 }
             }
-            Page::Folder(_) | Page::Document(_) | Page::Git => return None,
+            Page::Folder(_) | Page::Document(_) | Page::Revision(_) | Page::Git => return None,
             _ => {
                 let Value::String(patch) = data.get_mut("patch")?.take() else {
                     return None;
@@ -79,6 +79,10 @@ impl Reader {
             colors: Coloring::default(),
             fresh: true,
         }
+    }
+
+    pub fn searching(&self) -> bool {
+        self.find.is_open()
     }
 
     pub fn keys(&mut self, ctx: &egui::Context) {

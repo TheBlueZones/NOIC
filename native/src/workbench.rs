@@ -6,10 +6,12 @@ mod git;
 #[cfg(test)]
 #[path = "../tests/probe/git.rs"]
 mod git_tests;
+mod merge;
 #[cfg(feature = "window-test")]
 #[path = "../tests/probe/panel.rs"]
 mod panel;
 mod reader;
+mod review;
 use crate::api::{Api, Reply};
 use crate::bridge::{Action, Bridge};
 use crate::chat::{rows, text};
@@ -30,6 +32,7 @@ pub enum Page {
     Folder(Folder),
     Preview(String),
     Document(String),
+    Revision(String),
     Git,
     Commit(String),
     Diff {
@@ -53,7 +56,9 @@ impl Page {
                 &format!("sessions/{id}/file-preview"),
                 &[("path", &path.replace('%', "%25"))],
             ),
-            Self::Document(path) => api.query("workbench/document", &[session, ("path", path)]),
+            Self::Document(path) | Self::Revision(path) => {
+                api.query("workbench/document", &[session, ("path", path)])
+            }
             Self::Git => api.query("workbench/git", &[session, ("guard", "1")]),
             Self::Commit(id) => api.query("workbench/git-commit", &[session, ("commit", id)]),
             Self::Diff {
@@ -99,6 +104,7 @@ enum ActionUi {
     Create(String),
     Parent(String),
     DropDraft,
+    Compare,
     Write(Write),
 }
 
@@ -365,6 +371,14 @@ impl Workbench {
     }
 
     fn loaded(&mut self, page: Page, mut reply: Reply) {
+        if let Page::Revision(path) = page {
+            if let Some(editor) = &mut self.editor
+                && editor.path == path
+            {
+                editor.received(reply);
+            }
+            return;
+        }
         if matches!(page, Page::Document(_)) {
             reply = reply.and_then(|data| {
                 self.editor = Some(Editor::load(&data)?);
@@ -390,6 +404,9 @@ impl Workbench {
             self.visit(Page::Git, bridge);
         }
         match reply {
+            Err(e) if route == "document" && e.starts_with("The file changed on disk.") => {
+                self.error = "磁盘上的文件已变化，草稿已保留。点「查看修改」核对两个版本。".into();
+            }
             Err(e) => self.error = e,
             Ok(data) => {
                 if route == "document"
@@ -436,6 +453,16 @@ impl Workbench {
                 self.files.name.clear();
                 self.editor = Some(Editor::new_file(path));
             }
+            ActionUi::Compare => {
+                self.error.clear();
+                self.notice.clear();
+                if let Some(editor) = &mut self.editor
+                    && editor.begin_review()
+                {
+                    let path = editor.path.clone();
+                    self.inspect(Page::Revision(path), bridge);
+                }
+            }
             ActionUi::DropDraft => {
                 if !confirmed {
                     self.confirm = Some(ActionUi::DropDraft);
@@ -479,8 +506,17 @@ impl Workbench {
                     nav = Some(ActionUi::Visit(dest));
                 }
             }
-            if ui.button("刷新").clicked() {
+            let editing = self.editor.as_ref().is_some_and(Editor::dirty);
+            if ui.add_enabled(!editing, egui::Button::new("刷新")).clicked() {
                 nav = Some(ActionUi::Visit(page.clone()));
+            }
+            if let Some(editor) = self.editor.as_ref().filter(|e| e.reviewing()) {
+                let name = Path::new(&editor.path)
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or(&editor.path);
+                ui.add(egui::Label::new(egui::RichText::new(name).weak()).truncate())
+                    .on_hover_text(&editor.path);
             }
         });
         ui.separator();
@@ -629,6 +665,33 @@ mod tests {
         panel.receive(second, reply("duplicate"));
         assert_eq!(panel.editor.as_ref().unwrap().body, "fresh!");
         assert!(panel.prevent_leave());
+    }
+
+    #[test]
+    fn disk_checks_leave_the_editor_in_place_and_stale_checks_cannot_approve_an_old_version() {
+        let mut panel = Workbench::default();
+        let (mut bridge, rx, _) = Bridge::fake();
+        let source = |v, body| Ok(json!({"path":"/note", "revision":v, "text":body}));
+        panel.loaded(Page::Document("/note".into()), source("v1", "a\nb\nc"));
+        panel.editor.as_mut().unwrap().body = "a\nb\nC".into();
+        panel.act(ActionUi::Compare, &mut bridge, false);
+        let (0, Action::Inspect(old, Page::Revision(_))) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        panel.abort_requests("offline");
+        assert!(panel.editor.as_ref().unwrap().reviewing());
+        panel.act(ActionUi::Compare, &mut bridge, false);
+        let (0, Action::Inspect(current, Page::Revision(_))) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        panel.receive(old, source("v2", "OLD\nb\nc"));
+        panel.receive(current, source("v3", "A\nb\nc"));
+        assert!(matches!(panel.result, Some((Page::Document(_), Ok(_)))));
+        let editor = panel.editor.as_mut().unwrap();
+        editor.apply_review(&egui::Context::default());
+        assert_eq!(editor.body, "A\nb\nC");
+        assert_eq!(editor.save().body["revision"], "v3");
+        assert!(editor.dirty() && panel.prevent_leave() && rx.try_recv().is_err());
     }
 
     #[test]

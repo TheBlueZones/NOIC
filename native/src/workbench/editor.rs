@@ -1,4 +1,10 @@
-use super::{ActionUi, Page, Write, find::Find, parent, ripple};
+use super::{
+    ActionUi, Page, Reply, Write,
+    find::Find,
+    parent,
+    review::{Decision, Review},
+    ripple,
+};
 use crate::chat::text;
 use eframe::egui::{self, Button, Key, Modifiers, Ui};
 use serde_json::{Value, json};
@@ -11,6 +17,7 @@ pub(super) struct Editor {
     fresh: bool,
     find: Find,
     colors: crate::snippet::Coloring,
+    review: Option<Review>,
 }
 
 fn field() -> egui::Id {
@@ -27,6 +34,7 @@ impl Editor {
             fresh: true,
             find: Find::default(),
             colors: Default::default(),
+            review: None,
         }
     }
 
@@ -38,6 +46,7 @@ impl Editor {
             fresh: true,
             find: Find::default(),
             colors: Default::default(),
+            review: None,
             body,
             revision: Some(data["revision"].as_str().ok_or("未收到文件版本")?.to_owned()),
         })
@@ -60,8 +69,12 @@ impl Editor {
         }
     }
 
+    fn normalized(&self) -> String {
+        self.body.replace("\r\n", "\n").replace('\r', "\n")
+    }
+
     pub fn save(&self) -> Write {
-        let source = self.body.replace("\r\n", "\n").replace('\r', "\n");
+        let source = self.normalized();
         Write {
             route: "document",
             label: "保存文件",
@@ -76,11 +89,63 @@ impl Editor {
         Ok(())
     }
 
+    pub fn reviewing(&self) -> bool {
+        self.review.is_some()
+    }
+
+    pub fn begin_review(&mut self) -> bool {
+        self.review = Some(Review::new(
+            &self.path,
+            &self.base,
+            self.revision.clone(),
+            self.normalized(),
+        ));
+        self.revision.is_some()
+    }
+
+    pub fn received(&mut self, reply: Reply) {
+        if let Some(review) = &mut self.review {
+            review.received(&self.path, reply);
+        }
+    }
+
+    fn resume(&mut self, ctx: &egui::Context) {
+        self.review = None;
+        ctx.memory_mut(|m| m.request_focus(field()));
+    }
+
+    pub fn apply_review(&mut self, ctx: &egui::Context) {
+        if let Some(review) = &self.review
+            && let Some((base, new)) = review.applied(self.revision.as_deref(), &self.normalized())
+        {
+            self.checkpoint(ctx);
+            self.body = new;
+            self.base = base.text;
+            self.revision = Some(base.revision);
+            self.find.invalidate();
+        }
+        self.resume(ctx);
+    }
+
     pub fn keys(&mut self, ctx: &egui::Context) {
-        self.find.keys(ctx, field(), &self.body);
+        if let Some(review) = self.review.as_mut() {
+            if review.keys(ctx) {
+                self.resume(ctx);
+            }
+        } else {
+            self.find.keys(ctx, field(), &self.body);
+        }
     }
 
     pub fn show(&mut self, ui: &mut Ui) -> Option<ActionUi> {
+        if let Some(review) = self.review.as_mut() {
+            match review.show(ui)? {
+                Decision::Back => self.resume(ui.ctx()),
+                Decision::Retry => return Some(ActionUi::Compare),
+                Decision::Apply => self.apply_review(ui.ctx()),
+            }
+            return None;
+        }
         // A new load owns a new undo stack, even after discarding and reopening the same path.
         // Reuse one slot so inactive files do not each leave a full edit history in egui.
         if std::mem::take(&mut self.fresh) {
@@ -110,6 +175,9 @@ impl Editor {
             }
             if ui.button("复制全文").clicked() {
                 ui.ctx().copy_text(self.body.clone());
+            }
+            if dirty && ui.button("查看修改").clicked() {
+                next = Some(ActionUi::Compare);
             }
             if dirty && ui.button("放弃修改…").clicked() {
                 next = Some(ActionUi::DropDraft);
@@ -281,6 +349,62 @@ mod tests {
         assert!(editor.dirty());
         frame(&ctx, &mut editor, vec![undo()]);
         assert!(!editor.dirty() && editor.body == source);
+    }
+
+    #[test]
+    fn applying_a_review_is_an_undoable_edit_and_keeps_the_latest_revision_guard() {
+        let ctx = egui::Context::default();
+        let doc = json!({"path":"/log","revision":"v1","text":"a\nb\nc"});
+        let mut editor = Editor::load(&doc).unwrap();
+        frame(&ctx, &mut editor, vec![]);
+        edit_after(&ctx, &mut editor, vec![egui::Event::Text("d".into())], 0.05);
+        assert!(editor.begin_review());
+        editor.received(Ok(json!({"path":"/log","revision":"v2","text":"A\nb\nc"})));
+        assert_eq!(editor.save().body["revision"], "v1");
+        assert_eq!(editor.body, "a\nb\ncd");
+        editor.apply_review(&ctx);
+        assert!(editor.dirty());
+        assert_eq!(editor.body, "A\nb\ncd");
+        assert_eq!(editor.save().body["revision"], "v2");
+        edit_after(&ctx, &mut editor, vec![], 0.05);
+        edit_after(&ctx, &mut editor, vec![undo()], 0.05);
+        assert_eq!(editor.body, "a\nb\ncd");
+        assert_eq!(editor.save().body["revision"], "v2");
+        assert!(editor.dirty());
+    }
+
+    #[test]
+    fn a_late_mismatched_or_incomplete_review_never_advances_the_revision() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::load(&json!({"path":"/a","revision":"1","text":"a\nb"})).unwrap();
+        editor.body = "a\nB".into();
+        let data = json!({"path":"/a","revision":"2","text":"A\nb"});
+        assert!(editor.begin_review());
+        editor.resume(&ctx);
+        editor.received(Ok(data.clone()));
+        assert!(editor.review.is_none());
+        for result in [
+            Ok(json!({"path":"/b","revision":"2","text":"A\nb"})),
+            Ok(json!({"path":"/a","revision":"2"})),
+            Err("unavailable".into()),
+        ] {
+            assert!(editor.begin_review());
+            editor.received(result);
+            editor.apply_review(&ctx);
+            assert_eq!(editor.body, "a\nB");
+            assert_eq!(editor.save().body["revision"], "1");
+        }
+        assert!(editor.begin_review());
+        editor.received(Ok(data.clone()));
+        editor.body.push('!');
+        editor.apply_review(&ctx);
+        assert_eq!(editor.body, "a\nB!");
+        assert_eq!(editor.save().body["revision"], "1");
+        let mut new = Editor::new_file("/a".into());
+        assert!(!new.begin_review());
+        new.received(Ok(data));
+        new.apply_review(&ctx);
+        assert_eq!(new.save().body["create"], true);
     }
 
     #[test]

@@ -2348,6 +2348,33 @@ fn find_in_a_project_file_reveals_the_exact_unicode_match_without_searching_the_
     assert!(changed.has("未保存") && changed.has("😀 已更新 完成") && changed.has("😀 潮汐 A.1"));
     assert!(!changed.has("查找当前文件") && app.draft.text.is_empty());
     assert!(rx.try_recv().is_err());
+
+    assert!(changed.has("查看修改"));
+    click(&ctx, &mut app, changed.get("查看修改").center());
+    let (0, Action::Inspect(ticket, _)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let newer = source.replace("潮汐 a.1", "磁盘更新");
+    let remote = json!({"path":"/repo/main.py","revision":"2","text":newer});
+    tx.send((0, Update::Inspection(ticket, Ok(remote)))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![key(Key::S, Modifiers::COMMAND)]);
+    assert!(view.has("保留草稿") && view.has("采用磁盘") && view.has("磁盘更新") && !view.has("应用到草稿"));
+    assert!(rx.try_recv().is_err());
+    click(&ctx, &mut app, view.get("保留草稿").center());
+    let checked = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, checked.get("合并预览").center());
+    let merged = frame(&ctx, &mut app, vec![]);
+    assert!(merged.has("磁盘更新") && merged.has("已更新"));
+    click(&ctx, &mut app, merged.get("合并全文").center());
+    let full = frame(&ctx, &mut app, vec![]);
+    assert!(full.has("已更新") && !full.has("磁盘更新") && full.has("main.py"));
+    click(&ctx, &mut app, full.get("应用到草稿").center());
+    let edit = frame(&ctx, &mut app, vec![]);
+    assert!(edit.has("未保存") && edit.has("已更新") && !edit.has("磁盘更新"));
+    assert!(rx.try_recv().is_err());
+    frame(&ctx, &mut app, vec![key(Key::S, Modifiers::COMMAND)]);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Write(_)))));
 }
 
 #[test]
