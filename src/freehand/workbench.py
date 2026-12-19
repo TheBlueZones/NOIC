@@ -222,6 +222,27 @@ def all_records(trash: bool = False) -> list[dict]:
             if p.is_dir() and not p.is_symlink() and (p / "session.json").is_file()]
 
 
+def workspace_owners() -> dict[str, list[dict]]:
+    """A session in any subfolder (even in Trash) still needs the containing workspace."""
+    root = (auth.home() / "workspaces").resolve()
+    owners: dict[str, list[dict]] = {}
+    for record in all_records() + all_records(True):
+        folder = Path(record.get("cwd") or "/").resolve()
+        if root in folder.parents:
+            key = folder.relative_to(root).parts[0]
+            owners.setdefault(key, []).append({"id": record["id"], "title": record.get("title"),
+                                               "trash": record["trash"]})
+    return owners
+
+
+def trash_entry(name: Any) -> Path:
+    require(isinstance(name, str) and name not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]+", name),
+            "Invalid trash entry.")
+    folder = auth.home() / "trash" / name
+    require(not folder.is_symlink() and folder.is_dir() and (folder / "session.json").is_file(), "Not a session.")
+    return folder
+
+
 def run(cwd: Path, args: list[str], timeout: int = 20) -> str:
     try:
         result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
@@ -575,16 +596,14 @@ class Workbench:
             return {"items": [{"id": s["id"], "title": s.get("title"), "cwd": s.get("cwd"),
                                "updated": s.get("updated")} for s in all_records(True)]}
         if action == "workspaces":
-            records = all_records() + all_records(True)
+            owners = workspace_owners()
             rows = []
             for path in sorted((auth.home() / "workspaces").glob("*")):
                 if not path.is_dir() or path.is_symlink():
                     continue
                 size, count, cut = inventory(path)
-                owners = [{"id": s["id"], "title": s.get("title"), "trash": s["trash"]} for s in records
-                          if Path(s.get("cwd") or "/").resolve() == path.resolve()]
                 rows.append({"id": path.name, "path": str(path), "bytes": size, "files": count,
-                             "partial": cut, "owners": owners})
+                             "partial": cut, "owners": owners.get(path.name, [])})
             return {"items": rows, "free": shutil.disk_usage(auth.home()).free}
         if action in ("usage", "tasks"):
             from freehand import ui                 # here, not at the top: ui is heavy and imports half the package
@@ -737,32 +756,27 @@ class Workbench:
             return workbench_state.patch(data.get("changes"), data.get("client", ""), data.get("seq", 0))
         if action == "restore":
             name = data.get("id")
-            require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", name), "Invalid trash entry.")
-            source = inside(auth.home() / "trash", name)
-            require(source.is_dir() and (source / "session.json").is_file(), "Not a session.")
+            source = trash_entry(name)
             target = session.sessions_dir() / name
-            require(not target.exists(), "A session already has this name; nothing was overwritten.", 409)
+            require(not target.exists() and not target.is_symlink(),
+                    "A session already has this name; nothing was overwritten.", 409)
             shutil.move(str(source), str(target))
             return {"id": name}
         if action == "cleanup":
             root = auth.home() / "workspaces"
             path = inside(root, data.get("id", ""))
-            require(path.parent == root.resolve() and path.is_dir(), "Select a workspace.")
+            require(path.parent == root.resolve() and path.name == data.get("id") and path.is_dir(),
+                    "Select a workspace.")
             require(data.get("confirm") == path.name, "Type the workspace ID to confirm removal.")
-            refs = [s for s in all_records() + all_records(True)
-                    if Path(s.get("cwd") or "/").resolve() == path.resolve()]
-            require(not refs,
-              "This workspace is still owned by sessions (including Trash). Restore or remove them first.",
-                    409)
+            require(not workspace_owners().get(path.name),
+                    "This workspace is still owned by sessions (including Trash). Restore or remove them first.", 409)
             self.idle_folder(path, terminals=True)
             shutil.rmtree(path)
             return {"ok": True}
         if action == "purge":
             name = data.get("id")
-            require(isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", name), "Invalid trash entry.")
+            path = trash_entry(name)
             require(data.get("confirm") == name, "Type the session ID to permanently delete it.")
-            path = inside(auth.home() / "trash", name)
-            require((path / "session.json").is_file(), "Not a session.")
             shutil.rmtree(path)
             return {"ok": True}
         if action == "endpoint-key":
@@ -887,7 +901,7 @@ class Workbench:
                 self.idle_folder(cwd, terminals=True)
                 require(data.get("confirm") is True, "Confirm moving the files; the old conversation stays in place.")
                 refs = [s for s in all_records() + all_records(True)
-                        if Path(s.get("cwd") or "/").resolve() == cwd]
+                        if Path(s.get("cwd") or "/").resolve().is_relative_to(cwd)]
                 require(len(refs) == 1, "This workspace is shared with another conversation or Trash entry. "
                         "Copy it instead, so the other conversation keeps its files.", 409)
                 require(not (cwd / ".git").is_file(), "This is a linked worktree. Manage its location in Git instead.")

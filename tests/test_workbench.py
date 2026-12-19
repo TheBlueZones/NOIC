@@ -695,3 +695,44 @@ def test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder(cli
         for controller in active:
             controller.busy = False
     assert all(t["active_peers"] == 0 for t in get(client, "tasks")[1]["items"])
+
+
+def test_nested_sessions_keep_their_workspace_through_moves_and_trash(client, tmp_path):
+    owner = create(client, True)
+    folder = client.hub.controller(owner).cwd
+    nested = folder / "source"
+    nested.mkdir()
+    (nested / "kept.md").write_text("keep this work")
+    session.set_trust(nested, True)
+    status, made = client.request("/api/sessions", {"cwd": str(nested)})
+    assert status == 200
+    child = made["id"]
+    row = get(client, "workspaces")[1]["items"][0]
+    assert {item["id"] for item in row["owners"]} == {owner, child}
+    to = tmp_path / "another"
+    assert post(client, "promote", owner, destination=str(to), move=True, confirm=True)[0] == 409
+    assert not to.exists()
+    for sid in (owner, child):
+        assert client.request(f"/api/sessions/{sid}/delete", {})[0] == 200
+    assert post(client, "purge", id=owner, confirm=owner)[0] == 200
+    row = get(client, "workspaces")[1]["items"][0]
+    assert [(s["id"], s["trash"]) for s in row["owners"]] == [(child, True)]
+    assert post(client, "cleanup", id=folder.name, confirm=folder.name)[0] == 409
+    assert (nested / "kept.md").read_text() == "keep this work"
+    assert post(client, "purge", id=child, confirm=child)[0] == 200
+    assert post(client, "cleanup", id=folder.name, confirm=folder.name)[0] == 200
+
+
+def test_trash_shortcuts_cannot_restore_or_remove_the_wrong_session(client):
+    sid = create(client)
+    assert client.request(f"/api/sessions/{sid}/delete", {})[0] == 200
+    trash = auth.home() / "trash"
+    link = trash / "alias"
+    try:
+        link.symlink_to(trash / sid, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    for operation in ("restore", "purge"):
+        assert post(client, operation, id="alias", confirm="alias")[0] in (400, 403, 404)
+        assert (trash / sid / "session.json").is_file()
+        assert not (session.sessions_dir() / "alias").exists()
