@@ -232,9 +232,10 @@ impl App {
             self.local.restored = false;
         }
         // A cached copy may still own attachments. Never resurrect its removed text on the next visit.
-        for (key, draft) in &mut self.drafts {
-            if draft.text == file.body && draft_path(&self.local.folder, key) == file.path {
-                draft.text.clear();
+        for (key, held) in &mut self.drafts {
+            if held.draft.text == file.body && draft_path(&self.local.folder, key) == file.path {
+                held.draft.text.clear();
+                held.unsaved = false;
             }
         }
         Ok(())

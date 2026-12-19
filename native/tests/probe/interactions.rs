@@ -231,7 +231,7 @@ fn a_narrow_window_session_click_reclaims_the_whole_chat_width_and_keeps_the_dra
     let next = click_at(&ctx, &mut app, list.get("取回历史").center(), size);
     assert!(matches!(rx.try_recv(), Ok((_, Action::Open(id))) if id == "history"));
     assert!(!next.has("新建对话"));
-    assert!(app.drafts.values().any(|d| d.text == "保留未发出的文字"));
+    assert!(app.drafts.values().any(|d| d.draft.text == "保留未发出的文字"));
     assert!(rx.try_recv().is_err() && app.pending.is_none());
 }
 
@@ -695,7 +695,7 @@ fn branch_uses_the_servers_turn_number_and_a_distinct_session() {
     app.updates(&ctx);
     assert!(matches!(rx.try_recv(),Ok((1,Action::Open(id))) if id=="copy"));
     assert!(app.draft.is_empty());
-    assert_eq!(app.drafts["s1"].text, "Unsent text");
+    assert_eq!(app.drafts["s1"].draft.text, "Unsent text");
     assert_eq!(app.projects.group("s1"), "Alpha");
     assert_eq!(app.projects.group("copy"), "Alpha");
 }
@@ -946,7 +946,7 @@ fn worktree_link_parks_the_current_draft_and_opens_only_a_new_empty_composer() {
     assert!(rx.try_recv().is_err() && !app.workbench.is_open());
     assert_eq!(app.group, "NOIC");
     assert!(app.draft.is_empty() && app.chat.messages.is_empty());
-    assert_eq!(app.drafts.get("s1").unwrap().text, "a private draft");
+    assert_eq!(app.drafts.get("s1").unwrap().draft.text, "a private draft");
 }
 
 #[test]
@@ -972,7 +972,7 @@ fn number_shortcuts_follow_the_visible_order_once_per_session_and_park_the_draft
     frame(&ctx, &mut app, vec![key(Key::Num2, Modifiers::COMMAND)]);
     assert!(matches!(rx.try_recv(), Ok((1, Action::Open(id))) if id == "running"));
     assert!(app.draft.is_empty());
-    assert_eq!(app.drafts.get("old").unwrap().text, "not sent");
+    assert_eq!(app.drafts.get("old").unwrap().draft.text, "not sent");
     assert!(rx.try_recv().is_err());
 }
 
@@ -1851,5 +1851,125 @@ fn a_missing_overview_after_snapshot_keeps_the_open_chat_but_failed_reconnect_bl
     assert!(view.has("重新连接") && app.disconnected);
     app.send(Submit::Steer);
     assert_eq!(app.draft.text, "still here");
+    assert!(rx.try_recv().is_err());
+}
+
+fn ask_to_close(ctx: &Context, app: &mut App) -> bool {
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180., 1040.))),
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let output = ctx.run(input, |ctx| {
+        app.updates(ctx);
+        app.workspace(ctx);
+    });
+    output.viewport_output[&egui::ViewportId::ROOT]
+        .commands
+        .contains(&egui::ViewportCommand::CancelClose)
+}
+
+#[test]
+fn closing_flushes_recent_text_without_a_prompt_but_checks_again_before_losing_files_or_quotes() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "very recent".into();
+    app.local.edited();
+    assert!(!ask_to_close(&ctx, &mut app));
+    assert_eq!(app.local.hint(&app.draft.text), Some("正文已暂存"));
+    app.attach(vec![Input::Text("only in memory".into())]);
+    app.draft.replies.push(("quote".into(), "answer".into()));
+    assert!(ask_to_close(&ctx, &mut app));
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("关闭前检查") && view.has("1 个附件") && view.has("1 条引用"));
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("关闭前检查"));
+    assert_eq!(app.draft.attachments.len(), 1);
+    assert_eq!(app.draft.replies[0].1, "answer");
+    assert!(ask_to_close(&ctx, &mut app));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn the_close_review_can_reopen_an_inactive_workspace_draft_without_sending_its_attachments() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.group = "Reports".into();
+    app.cwd = Some("/team/reports".into());
+    app.restore_draft();
+    app.draft.text = "draft".into();
+    app.attach(vec![Input::Text("kept".into())]);
+    assert!(app.navigate(Action::Open("next".into())));
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"next"}})))).unwrap();
+    tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    rx.try_iter().for_each(drop);
+    assert!(ask_to_close(&ctx, &mut app));
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("Reports"));
+    click(&ctx, &mut app, view.get("回到草稿").center());
+    assert!(matches!(rx.try_recv(),Ok((2,Action::Home(Some(path)))) if path=="/team/reports"));
+    tx.send((2, Update::Overview(json!({"ready":true})))).unwrap();
+    app.updates(&ctx);
+    assert_eq!(app.group, "Reports");
+    assert_eq!(app.draft.text, "draft");
+    assert_eq!(app.draft.attachments.len(), 1);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn close_review_catches_disabled_storage_and_a_late_conflict_even_without_pending_keystrokes() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "very recent".into();
+    assert!(!ask_to_close(&ctx, &mut app));
+    let folder = dir.path().join("native-drafts");
+    let path = std::fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "txt"))
+        .unwrap();
+    std::fs::write(&path, "other window").unwrap();
+    assert!(ask_to_close(&ctx, &mut app));
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("未暂存的正文"));
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.draft.text, "very recent");
+    std::fs::write(folder.join("off"), "").unwrap();
+    app.refresh_draft();
+    assert!(ask_to_close(&ctx, &mut app));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "other window");
+}
+
+#[test]
+fn a_pending_post_prompts_before_close_even_if_the_text_was_saved() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "waiting for a receipt".into();
+    app.send(Submit::Steer);
+    assert!(matches!(rx.try_recv(), Ok((_, Action::Send(_)))));
+    assert!(ask_to_close(&ctx, &mut app));
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("操作尚未确认"));
+    tx.send((0, Update::Sent)).unwrap();
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(app.draft.is_empty());
+    assert!(!ask_to_close(&ctx, &mut app));
     assert!(rx.try_recv().is_err());
 }

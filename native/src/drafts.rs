@@ -22,6 +22,13 @@ fn draft_path(folder: &Path, key: &str) -> PathBuf {
     folder.join(format!("{:x}.txt", Sha256::digest(key)))
 }
 
+pub(super) struct Held {
+    pub draft: Draft,
+    pub location: opening::Location,
+    pub title: String,
+    pub unsaved: bool,
+}
+
 struct Binding {
     key: String,
     path: PathBuf,
@@ -260,6 +267,20 @@ impl Drafts {
         }
     }
 
+    pub(super) fn unsaved(&self, text: &str) -> bool {
+        !text.is_empty()
+            && (self.warning.is_some()
+                || !self
+                    .current
+                    .as_ref()
+                    .is_some_and(|entry| entry.saved.as_deref() == Some(text)))
+    }
+
+    pub(super) fn flush_on_close(&mut self, text: &str) {
+        self.flush(text);
+        self.refresh(text);
+    }
+
     pub(super) fn hint(&self, text: &str) -> Option<&'static str> {
         if let Some(warning) = self.warning {
             return Some(warning);
@@ -315,7 +336,7 @@ impl App {
         if self.draft.is_empty()
             && let Some(draft) = self.drafts.remove(&key)
         {
-            self.draft = draft;
+            self.draft = draft.draft;
         }
         self.local.bind(key, &mut self.draft);
     }
@@ -330,7 +351,13 @@ impl App {
                 || !draft.attachments.is_empty()
                 || !draft.replies.is_empty())
         {
-            self.drafts.insert(self.draft_key(), draft);
+            let held = Held {
+                location: self.location(),
+                title: self.draft_title(),
+                unsaved: self.local.unsaved(&draft.text),
+                draft,
+            };
+            self.drafts.insert(self.draft_key(), held);
         }
         self.local.current = None;
         self.local.review = None;

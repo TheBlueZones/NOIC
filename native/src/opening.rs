@@ -1,15 +1,17 @@
 //! A failed session switch is never a blank, sendable conversation in the previous directory.
 use super::*;
 
-struct Origin {
-    action: Action,
+#[derive(Clone)]
+pub(super) struct Location {
+    session: Option<String>,
+    cwd: Option<String>,
     group: String,
     linked: Option<String>,
 }
 
 pub(super) struct Opening {
     session: Option<String>,
-    from: Option<Origin>,
+    from: Option<Location>,
     problem: Option<String>,
 }
 
@@ -20,11 +22,7 @@ impl App {
         } else if self.loading {
             None
         } else {
-            Some(Origin {
-                action: self.location(),
-                group: self.group.clone(),
-                linked: self.linked.clone(),
-            })
+            Some(self.location())
         };
         let session = match action {
             Action::Home(folder) => {
@@ -46,11 +44,21 @@ impl App {
         });
     }
 
-    fn location(&self) -> Action {
-        self.chat.state["id"]
-            .as_str()
-            .map(|id| Action::Open(id.into()))
-            .unwrap_or_else(|| Action::Home(self.cwd.clone()))
+    pub(super) fn location(&self) -> Location {
+        Location {
+            session: self.chat.state["id"].as_str().map(str::to_owned),
+            cwd: self.cwd.clone(),
+            group: self.group.clone(),
+            linked: self.linked.clone(),
+        }
+    }
+
+    pub(super) fn go_back(&mut self, location: Location) {
+        let target = location.session.map(Action::Open).unwrap_or(Action::Home(location.cwd));
+        if self.navigate(target) {
+            self.group = location.group;
+            self.linked = location.linked;
+        }
     }
 
     pub(super) fn resume_destination(&mut self) -> Action {
@@ -60,7 +68,8 @@ impl App {
                 return Action::Open(id.clone());
             }
         }
-        self.location()
+        let location = self.location();
+        location.session.map(Action::Open).unwrap_or(Action::Home(location.cwd))
     }
 
     pub(super) fn fail_opening(&mut self, error: &str) -> bool {
@@ -147,11 +156,8 @@ impl App {
                 self.dispatch(action);
             }
         } else if back {
-            if let Some(origin) = self.opening.as_mut().and_then(|v| v.from.take())
-                && self.navigate(origin.action)
-            {
-                self.group = origin.group;
-                self.linked = origin.linked;
+            if let Some(origin) = self.opening.as_mut().and_then(|v| v.from.take()) {
+                self.go_back(origin);
             }
         } else if new_chat {
             self.new_chat(String::new());

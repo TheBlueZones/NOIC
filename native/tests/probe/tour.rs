@@ -67,6 +67,7 @@ enum Step {
     SendLater,
     CheckWithdrawal,
     Resize,
+    WindowClose,
     Select(&'static str, usize, usize),
     Progress,
     Type(&'static str),
@@ -149,6 +150,12 @@ const EVIDENCE: &[Step] = &[
     Click("@close"),
     See("本轮修改 1 个文件   +5  −0"),
     CheckWithdrawal,
+    WindowClose,
+    Shot("close-files", "关闭前检查"),
+    Click("继续编辑"),
+    CheckWithdrawal,
+    WindowClose,
+    Click("仍然关闭"),
 ];
 
 const STEPS: &[Step] = &[
@@ -433,6 +440,12 @@ const STEPS: &[Step] = &[
     Select("侧栏筛选规则", 0, 6),
     Click("引用"),
     See("引用 1 · 侧栏筛选规则"),
+    WindowClose,
+    Shot("close-quote", "关闭前检查"),
+    Press(Key::Escape),
+    See("引用 1 · 侧栏筛选规则"),
+    WindowClose,
+    Click("仍然关闭"),
 ];
 
 fn visible(ctx: &Context, screenshot: bool) -> Vec<(String, Pos2)> {
@@ -501,7 +514,7 @@ impl App {
             tour.events.push(button(pos, false));
             return;
         }
-        if tour.delay > 0 {
+        if tour.delay > 0 && self.closing != closing::State::Confirmed {
             tour.delay -= 1;
             return;
         }
@@ -512,6 +525,9 @@ impl App {
             _ => STEPS,
         };
         let Some(step) = steps.get(tour.next) else {
+            if matches!(steps.last(), Some(Click("仍然关闭"))) {
+                assert!(self.closing == closing::State::Confirmed, "unconfirmed close");
+            }
             if tour.next == steps.len() {
                 std::fs::write(Path::new(dir).join("tour.ok"), "OK").unwrap();
                 tour.next += 1;
@@ -596,6 +612,7 @@ impl App {
                 std::fs::write(Path::new(dir).join("withdrawn"), "OK").unwrap();
                 tour.preview_busy = false;
             }
+            WindowClose => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Resize => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(800., 530.))),
             Workspace => {
                 let root = Path::new(text(&self.chat.state["cwd"])).canonicalize().unwrap();

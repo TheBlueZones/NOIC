@@ -16,6 +16,8 @@ mod attachment_ui;
 use attachment_ui::{Album, Preview};
 #[path = "branch.rs"]
 mod branch;
+#[path = "closing.rs"]
+mod closing;
 #[path = "draft_editor.rs"]
 mod draft_editor;
 #[path = "drafts.rs"]
@@ -175,7 +177,8 @@ pub struct App {
     task_error: String,
     next_poll: Instant,
     selection: quote::Picker,
-    drafts: std::collections::HashMap<String, Draft>,
+    drafts: std::collections::HashMap<String, drafts::Held>,
+    closing: closing::State,
     local: drafts::Drafts,
     draft: Draft,
     editor: Option<draft_editor::Editor>,
@@ -255,6 +258,7 @@ impl App {
             next_poll: Instant::now(),
             selection: Default::default(),
             drafts: Default::default(),
+            closing: Default::default(),
             zoom: zoom::Zoom::load(ctx, &home),
             local: drafts::Drafts::new(&home),
             draft: Default::default(),
@@ -600,6 +604,7 @@ impl App {
         }
         self.panels(ctx);
         self.library_panel(ctx);
+        self.close_request(ctx);
     }
 
     fn header(&mut self, ctx: &Context) {
@@ -1671,10 +1676,6 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
         self.preference_keys(ctx);
-        if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.close())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
         if self.refocus_chat {
             if ctx.memory(|m| m.top_modal_layer().is_some()) {
                 ctx.request_repaint();
@@ -2081,6 +2082,7 @@ mod tests {
             next_poll: Instant::now(),
             selection: Default::default(),
             drafts: Default::default(),
+            closing: Default::default(),
             zoom: zoom::Zoom::load(ctx, dir.path()),
             local: drafts::Drafts::new(dir.path()),
             draft: Default::default(),
