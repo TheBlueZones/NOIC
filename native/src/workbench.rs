@@ -302,10 +302,12 @@ impl Workbench {
             editor.keys(ctx);
         } else if let Some(reader) = &mut self.reader {
             reader.keys(ctx);
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
-            && matches!(self.result, Some((Page::Folder(_), Ok(_))))
-        {
-            self.files.focus = true;
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            match &self.result {
+                Some((Page::Folder(_), Ok(_))) => self.files.focus = true,
+                Some((Page::Git, Ok(_))) => self.git.focus_filter(),
+                _ => (),
+            }
         }
     }
 
@@ -685,7 +687,8 @@ impl Workbench {
             };
             let (mut yes, mut no) = (false, false);
             let closed = ripple::dialog(ctx, "panel", &format!("确认{label}"), 430., |ui| {
-                ScrollArea::vertical().max_height(280.).show(ui, |ui| {
+                let height = (ctx.content_rect().height() - 165.).clamp(64., 280.);
+                ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     ui.label(detail);
                 });
                 (yes, no) = ripple::confirm_row(ui, label, true);

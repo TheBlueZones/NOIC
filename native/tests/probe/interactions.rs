@@ -2933,3 +2933,80 @@ fn code_and_drawings_are_readable_between_stream_items_but_only_final_cards_are_
     assert!(after.has("let partial = 42;") && after.has("编辑"));
     assert!(!after.has("let partial = 1;") && !after.has("left -> right"));
 }
+
+#[test]
+fn git_filters_large_lists_keeps_actions_in_view_and_opens_the_selected_version() {
+    use crate::workbench::Page;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    let size = vec2(533., 353.);
+    app.chat.restore(&demo(json!([{"type":"user","n":0,"text":"git"}])));
+    app.workbench.show_worktrees(&mut app.bridge);
+    let (0, Action::Inspect(ticket, Page::Git)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let mut files: Vec<_> = (0..3000)
+        .map(|i| json!({"path":format!("docs/File {i:04}.md"),"index":"?","worktree":"?"}))
+        .collect();
+    files.push(json!({"path":"FINAL.md","from":"旧稿.md","index":"R","worktree":" "}));
+    let branches: Vec<_> = (0..850).map(|i| format!("Release-{i:03}")).collect();
+    let branch = "team/topic/".repeat(14) + "改动";
+    let git = json!({"root":"/repo","guard":"latest","branch":branch,"upstream":format!("origin/{branch}"),
+        "ahead":123,"behind":7,"remotes":["origin"],"files":files,"branches":branches});
+    tx.send((0, Update::Inspection(ticket, Ok(git)))).unwrap();
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    let view = click_at(&ctx, &mut app, view.get("改动").center(), size);
+    assert!(view.get("写提交…").bottom() < size.y - 10.);
+    assert!(view.get("docs/File 0001.md").bottom() < size.y - 8.);
+    let shortcut = || vec![key(Key::F, Modifiers::COMMAND)];
+    frame_at(&ctx, &mut app, shortcut(), size);
+    frame_at(&ctx, &mut app, vec![Event::Text("FILE 299".into())], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    assert!(view.has("File 2990") && !view.has("File 0000"));
+    let view = click_at(&ctx, &mut app, view.get("全选").center(), size);
+    assert!(view.has("暂存 (10)"));
+    let view = click_at(&ctx, &mut app, view.get("清除筛选").center(), size);
+    assert!(view.has("暂存 (10)"), "the same ten files are still visible");
+    click_at(&ctx, &mut app, view.get("筛选文件路径").center(), size);
+    frame_at(&ctx, &mut app, vec![Event::Text("旧稿".into())], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    assert!(!view.has("暂存 (10)"), "do not operate on hidden rows");
+    let view = click_at(&ctx, &mut app, view.get("写提交…").center(), size);
+    click_at(&ctx, &mut app, view.get("提交说明").center(), size);
+    frame_at(&ctx, &mut app, vec![Event::Text("保留文件\n".repeat(20))], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    assert!(view.get("提交暂存区 (1)…").bottom() < size.y - 10.);
+    let view = click_at(&ctx, &mut app, view.get("全部改动").center(), size);
+    click_at(&ctx, &mut app, view.get("提交全部…").center(), size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    assert!(view.get("取消").bottom() < size.y - 5.);
+    click_at(&ctx, &mut app, view.get("取消").center(), size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    let view = click_at(&ctx, &mut app, view.get("返回改动").center(), size);
+    let view = click_at(&ctx, &mut app, view.get("分支").center(), size);
+    assert!(view.has("Release-000"));
+    frame_at(&ctx, &mut app, shortcut(), size);
+    frame_at(&ctx, &mut app, vec![Event::Text("release-849".into())], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    assert!(view.has("Release-849") && !view.has("Release-000"));
+    click_at(&ctx, &mut app, view.get("改动").center(), size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    click_at(&ctx, &mut app, view.get("旧稿.md → FINAL.md").center(), size);
+    let (
+        0,
+        Action::Inspect(
+            _,
+            Page::Diff {
+                path,
+                staged,
+                untracked,
+            },
+        ),
+    ) = rx.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(path, "FINAL.md");
+    assert!(staged && !untracked);
+}
