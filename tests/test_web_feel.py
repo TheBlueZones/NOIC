@@ -132,7 +132,7 @@ def test_archiving_and_deleting_can_be_undone_from_the_toast(page, tmp_path):
     page.wait_for("[...document.querySelectorAll('.toast')].some(t => /back in the list/i.test(t.textContent))")
     assert page.eval("document.querySelector('.toast button')") is None
 
-    page.eval(f"void deleteSession({json.dumps(sid)}, 'a title')")
+    page.eval(f"void deleteSession({json.dumps(sid)})")
     page.wait_for("dialog.open && Boolean(dialog.querySelector('.btn.danger'))")
     ui.click(page, "#dialog .btn.danger")
     page.wait_for("view.session === null && Boolean(document.querySelector('.toast button'))")
@@ -271,7 +271,7 @@ def test_files_held_over_the_window_ring_the_input_in_the_logos_colours(page, tm
 
 
 def delete_current(page):
-    page.eval("void deleteSession(view.session, 'a title')")
+    page.eval("void deleteSession(view.session)")
     page.wait_for("dialog.open && Boolean(dialog.querySelector('.btn.danger'))")
     ui.click(page, "#dialog .btn.danger")
     page.wait_for("view.session === null && Boolean(document.querySelector('.toast button'))")
@@ -316,3 +316,52 @@ def test_undo_does_not_take_over_a_new_draft(page, tmp_path):
     page.wait_for("[...document.querySelectorAll('.toast')].some(t => /restored/i.test(t.textContent))")
     assert page.eval("[view.session, input.value]") == [None, "another task"]
     assert (sessions.sessions_dir() / sid).is_dir()
+
+
+def test_a_late_confirmation_keeps_the_newer_record_and_allows_later_deletions(page, tmp_path):
+    sid = session(page, tmp_path)
+    path = f"/api/sessions/{sid}"
+    page.eval(f"api('{path}/title', {{title: 'review me'}})")
+    page.eval("void deleteSession(view.session)")
+    page.wait_for("dialog.open && Boolean(dialog.querySelector('.btn.danger'))")
+    assert "review me" in page.eval("dialog.textContent")
+    page.eval(f"api('{path}/title', {{title: 'keep me'}})")
+    ui.click(page, "#dialog .btn.danger")
+    page.wait_for("$('notice').textContent.includes('changed')")
+    assert not page.eval("view.deleting")
+    assert page.eval("view.session") == sid
+    assert page.eval("api('/api/workbench/trash').then(data => data.items.length)") == 0
+    page.eval(f"api('{path}/delete', {{}})")
+    page.wait_for("view.session === null")
+    assert not page.exceptions
+
+
+def test_trash_menu_is_translated_and_names_the_conversation_it_will_move(page, tmp_path):
+    sid = session(page, tmp_path)
+    page.eval(f"api('/api/sessions/{sid}/title', {{title: 'Move to Trash'}})")
+    page.eval("freehandLanguage('zh')")
+    ui.click(page, "#more")
+    page.wait_for("document.querySelector('.pop .danger')?.textContent.includes('移到废纸篓')")
+    ui.click(page, ".pop .danger")
+    page.wait_for("dialog.open && dialog.textContent.includes('项目文件保持原样')")
+    assert "“Move to Trash”" in page.eval("dialog.textContent")
+    ui.click(page, "#dialog .btn:not(.danger)")
+    page.wait_for("!dialog.open")
+    assert page.eval("view.session") == sid
+
+
+def test_late_trash_preview_does_not_close_another_window(page, tmp_path):
+    session(page, tmp_path)
+    page.eval("""const saved = window.fetch;
+      window.fetch = async (path, init) => {
+        const response = await saved(path, init);
+        if (String(path).endsWith('/removal')) await new Promise(next => { window.givePreview = next; });
+        return response;
+      };
+      void (window.preparing = deleteSession(view.session))""")
+    page.wait_for("Boolean(window.givePreview)")
+    ui.click(page, "#settings")
+    page.wait_for("dialog.open && Boolean(dialog.querySelector('.page-head'))")
+    page.eval("givePreview(); window.preparing.then(() => true)")
+    assert page.eval("dialog.open && Boolean(dialog.querySelector('.page-head'))")
+    assert not page.exceptions

@@ -3536,7 +3536,7 @@ function sessionMenu(id, title, flags = {}, anchor = $("more"), extra = []) {
       ["Export as Markdown", () => { void exportSession(id, "md"); }],
     ])],
     "-",
-    ["Delete", () => deleteSession(id, title), "danger"],
+    ["Move to Trash", () => deleteSession(id), "danger"],
   ];
 }
 
@@ -3559,14 +3559,19 @@ const renameSession = guard(async (id, title) => {
   await loadOverview();
 });
 
-const deleteSession = guard(async (id, title) => {
-  const sure = await confirmDialog("Delete this session?", `“${title || id}”\nIt is moved to the trash folder in `
-    + "Freehand's home, not erased. The files it changed stay as they are.", "Delete", { danger: true });
-  if (!sure || view.deleting) return;
+const deleteSession = guard(async (id) => {
+  const origin = recipient();
+  const preview = await api(`/api/sessions/${id}/removal`);
+  if (!stillHere(origin) || dialog.open || view.deleting) return;
+  if (preview.id !== id || !preview.revision) throw new Error("Review this conversation before moving it to Trash.");
+  const title = preview.title?.replace(/\s+/g, " ").trim() || id;
+  const sure = await confirmDialog("Move to Trash?", `“${title}”\nYou can restore this conversation from Settings. `
+    + "Project files will stay in place.", "Move to Trash", { danger: true, scoped: true });
+  if (!sure || view.deleting || !stillHere(origin)) return;
   const pending = view.deleting = { id };
   let moved, owner;
   try {
-    moved = await api(`/api/sessions/${id}/delete`, { receipt: true });
+    moved = await api(`/api/sessions/${id}/delete`, { receipt: true, revision: preview.revision });
   } finally {
     view.deleting = null;
     // The event can precede the response, including when another tab won the race.

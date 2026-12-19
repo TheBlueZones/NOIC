@@ -375,15 +375,20 @@
     "Its AGENTS.md and project skills are left out": "不会加载其中的 AGENTS.md 和项目技能",
     ["Either way, commands run with your permissions: Freehand has no sandbox. Use a container for code you do not "
       + "trust."]: "无论如何选择，命令都以你的权限运行：Freehand 没有沙箱。不信任的代码请放在容器中运行。",
-    "Delete this session?": "删除这个会话？", "A title for this session.": "为这个会话起个标题。",
+    "Move to Trash?": "移到废纸篓？", "Move to Trash": "移到废纸篓",
+    "A title for this session.": "为这个会话起个标题。",
+    "This conversation changed. Review it before moving it to Trash.": "会话有更新，请重新核对后再移到废纸篓。",
+    "Review this conversation before moving it to Trash.": "请重新核对会话后再移到废纸篓。",
+    "The Trash entry has changed. Refresh and try again.": "废纸篓里的会话有更新，请刷新后重试。",
+    "Stop the shell command before deleting this session.": "请先停止当前会话中正在运行的命令。",
+    "Close this conversation's integrated terminals before deleting it.": "请先关闭当前会话的内置终端。",
   });
   patterns.push(
     [new RegExp("^(.+)\\nEither way, commands run with your permissions: Freehand has no sandbox\\. "
       + "Use a container for code you do not trust\\.$"),
      "$1\n无论如何选择，命令都以你的权限运行：Freehand 没有沙箱。不信任的代码请放在容器中运行。"],
-    [new RegExp("^“(.+)”\\nIt is moved to the trash folder in Freehand's home, not erased\\. "
-      + "The files it changed stay as they are\\.$"),
-     "“$1”\n它会被移到 Freehand 主目录的废纸篓，而不是被抹除。它改动过的文件保持原样。"],
+    [new RegExp("^“(.+)”\\nYou can restore this conversation from Settings\\. Project files will stay in place\\.$"),
+     "“$1”\n可以在设置中恢复这段会话。项目文件保持原样。"],
   );
   // what the foot of the page says after an action (said with a capital)
   Object.assign(zh, {

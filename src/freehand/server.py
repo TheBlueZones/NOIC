@@ -512,16 +512,18 @@ class Hub:
         """Pin a session to the top of its project, or archive it out of the list (search still finds it). Kept in
         its session.json, as its title is."""
         c = self.controller(sid)
-        path = c.dir / "session.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if on:
-            data[name] = True
-        else:
-            data.pop(name, None)
-        if name == "archived" and on:
-            data.pop("pinned", None)                         # an archived session is out of the list, pins too
-        session.write_existing_json(path, data)
-        c.emit({"type": "flags", "state": c.state()})       # the other tabs
+        with c.lock:
+            c.ensure_open()
+            path = c.dir / "session.json"
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if on:
+                data[name] = True
+            else:
+                data.pop(name, None)
+            if name == "archived" and on:
+                data.pop("pinned", None)                         # an archived session is out of the list, pins too
+            session.write_existing_json(path, data)
+            c.emit({"type": "flags", "state": c.state()})
 
     def search(self, q: str, limit: int = 40, *, found: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Search titles, project names and visible messages, including archived sessions, newest first."""
@@ -850,18 +852,37 @@ class Hub:
         with self._signin_lock:
             return dict(state)
 
-    def remove(self, sid: str) -> dict[str, str]:
+    def removable(self, c: Controller) -> list[workbench.Terminal]:
+        c.idle()
+        if c.shell_proc is not None:
+            raise ApiError(409, "Stop the shell command before deleting this session.")
+        owned = [t for t in list(self.workbench.terminals.values()) if t.owner == c.dir.name]
+        if any(t.process.poll() is None for t in owned):
+            raise ApiError(409, "Close this conversation's integrated terminals before deleting it.")
+        return owned
+
+    def removal_preview(self, c: Controller) -> dict:
+        with c.lock:
+            self.removable(c)
+            try:
+                before = session.removal_revision(c.dir)
+                record = session.info(c.dir)
+                if not record or before != session.removal_revision(c.dir):
+                    raise session.RemovalChanged()
+            except (OSError, session.RemovalChanged):
+                raise ApiError(409, str(session.RemovalChanged()), "session_changed") from None
+            return {"id": c.dir.name, "title": record.get("title") or "", "project": session.project_path(record),
+                    "revision": before}
+
+    def remove(self, sid: str, expected: str | None = None) -> dict[str, str]:
         """Take a session out of the list. Its directory is moved to trash/ under Freehand's home, not deleted."""
         c = self.controller(sid)
         with c.lock:
-            c.idle()
-            if c.shell_proc is not None:
-                raise ApiError(409, "Stop the shell command before deleting this session.")
-            owned = [t for t in list(self.workbench.terminals.values()) if t.owner == sid]
-            if any(t.process.poll() is None for t in owned):
-                raise ApiError(409, "Close this conversation's integrated terminals before deleting it.")
+            owned = self.removable(c)
             try:
-                target, revision = session.trash_with_receipt(c.dir)
+                target, revision = session.trash_with_receipt(c.dir, expected)
+            except session.RemovalChanged as exc:
+                raise ApiError(409, str(exc), "session_changed") from None
             except (OSError, RuntimeError) as exc:
                 raise ApiError(409, f"Could not move this session to trash. {exc}") from None
             for terminal in owned:
@@ -1163,6 +1184,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = saved_picture(c, parts[4], attachments.INPUT_MAX)
                 kind = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
                 self.reply(200, body, kind[parts[4].split(".")[-1]], {"Cache-Control": "private, max-age=86400"})
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "removal":
+            self.json(hub.removal_preview(view(parts[2])))
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "file":
             data, kind = view(parts[2]).image_file(query.get("path", ""))
             self.reply(200, data, kind, {"Cache-Control": "no-store"})
@@ -1481,7 +1504,10 @@ class Handler(BaseHTTPRequestHandler):
             if action == "branch":
                 return {"id": c.branch(int(data.get("n", -1))).name}
             if action == "delete":
-                receipt = hub.remove(parts[2])
+                revision = data.get("revision")
+                if "revision" in data and (not isinstance(revision, str) or not revision):
+                    raise ApiError(400, "Review this conversation before moving it to Trash.")
+                receipt = hub.remove(parts[2], revision)
                 return {"ok": True, "trash": receipt} if data.get("receipt") is True else {"ok": True}
             if action == "interrupt":
                 c.interrupt()
@@ -1495,9 +1521,11 @@ class Handler(BaseHTTPRequestHandler):
                 c.configure(str(data.get("key")), data.get("value"))
                 return {"state": c.state()}
             if action == "title":
-                session.set_title(c.dir, " ".join(str(data.get("title") or "").split())[:200])
-                c.emit({"type": "title", "title": c.state().get("title") or ""})   # the other tabs
-                return {"state": c.state()}
+                with c.lock:
+                    c.ensure_open()
+                    session.set_title(c.dir, " ".join(str(data.get("title") or "").split())[:200])
+                    c.emit({"type": "title", "title": c.state().get("title") or ""})
+                    return {"state": c.state()}
         raise ApiError(404, "Not found.")
 
 

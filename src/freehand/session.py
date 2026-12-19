@@ -6,6 +6,7 @@ config.json, transcript.json, log/, .state/) plus session.json (cwd, created, mo
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -870,6 +871,20 @@ def trash_lock() -> Iterator[None]:
         yield
 
 
+class RemovalChanged(RuntimeError):
+    def __init__(self) -> None:
+        super().__init__("This conversation changed. Review it before moving it to Trash.")
+
+
+def removal_revision(d: Path) -> str:
+    # Include the marker left by Restore. No title or transcript change is needed to expire an old confirmation.
+    try:
+        marker = file_revision(d / TRASHED_AT)
+    except FileNotFoundError:
+        marker = ()
+    return hashlib.sha256(repr((d.name, _index_revision(str(d)), marker)).encode()).hexdigest()
+
+
 def trash_metadata(folder: Path) -> dict:
     try:
         stamp = (folder / TRASHED_AT).lstat()
@@ -885,10 +900,12 @@ def trash(d: Path) -> Path:
     return trash_with_receipt(d)[0]
 
 
-def trash_with_receipt(d: Path) -> tuple[Path, str]:
+def trash_with_receipt(d: Path, expected: str | None = None) -> tuple[Path, str]:
     """Identify this exact move for Undo before another client can restore or replace it."""
     import shutil
     with trash_lock(), removal_lock(d):
+        if expected is not None and expected != removal_revision(d):
+            raise RemovalChanged()
         target = auth.home() / "trash" / d.name
         if target.parent.is_symlink():
             raise RuntimeError("Cannot move a session into a linked Trash folder.")

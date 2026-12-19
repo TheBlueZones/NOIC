@@ -822,3 +822,45 @@ def test_parallel_restore_across_services_keeps_one_intact_session(client, tmp_p
     assert (session.sessions_dir() / sid / "session.json").is_file()
     assert not (session.sessions_dir() / sid / sid).exists()
     assert not get(client, "trash")[1]["items"]
+
+
+def test_trash_confirmation_expires_on_edit_or_restore_even_with_the_same_title(client):
+    sid = create(client)
+    path = f"/api/sessions/{sid}"
+    assert client.request(path + "/title", {"title": "first draft"})[0] == 200
+    status, preview = client.request(path + "/removal")
+    assert status == 200
+    assert preview["id"] == sid and preview["title"] == "first draft"
+    assert client.request(path + "/title", {"title": "reviewed draft"})[0] == 200
+    stale = {"revision": preview["revision"], "receipt": True}
+    status, refusal = client.request(path + "/delete", stale)
+    assert status == 409 and refusal["code"] == "session_changed"
+    assert not get(client, "trash")[1]["items"]
+
+    current = client.request(path + "/removal")[1]
+    assert current["title"] == "reviewed draft"
+    request = {"revision": current["revision"], "receipt": True}
+    status, done = client.request(path + "/delete", request)
+    assert status == 200 and done["ok"]
+    entry = get(client, "trash")[1]["items"][0]
+    assert done["trash"] == {"id": sid, "revision": entry["revision"]}
+    assert post(client, "restore", **done["trash"])[0] == 200
+    assert client.request(path + "/delete", request)[0] == 409
+    assert client.request(path + "/delete", {"revision": None})[0] == 400
+    assert client.request(path + "/removal")[1]["title"] == "reviewed draft"
+
+
+def test_trash_confirmation_also_checks_the_history_and_stops_for_live_shells(client):
+    sid = create(client)
+    path = f"/api/sessions/{sid}"
+    controller = client.hub.controller(sid)
+    status, preview = client.request(path + "/removal")
+    assert status == 200
+    (controller.dir / "transcript.json").write_text('{"items": []}', encoding="utf-8")
+    assert client.request(path + "/delete", {"revision": preview["revision"]})[0] == 409
+    controller.shell_proc = []
+    try:
+        assert client.request(path + "/removal")[0] == 409
+    finally:
+        controller.shell_proc = None
+    assert (controller.dir / "session.json").exists()

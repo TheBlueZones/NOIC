@@ -883,9 +883,11 @@ class Workbench:
                 command, name = data.get("command"), data.get("name")
                 require(command is None or (isinstance(command, str) and len(command) <= 4000),
                         "A script is one command line of up to 4000 characters.")
-                term = Terminal(cwd, c.dir.name)
-                term.name = str(name)[:60] if isinstance(name, str) else ""
-                self.terminals[term.id] = term
+                with c.lock:
+                    c.ensure_open()
+                    term = Terminal(cwd, c.dir.name)
+                    term.name = str(name)[:60] if isinstance(name, str) else ""
+                    self.terminals[term.id] = term
                 if command:
                     term.write(command.strip() + "\r")
                 return term.read()
