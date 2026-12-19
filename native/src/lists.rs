@@ -22,59 +22,63 @@ impl List {
         }
     }
 
-    fn items(&self) -> &[Value] {
+    pub(super) fn items(&self) -> &[Value] {
         match self {
             Self::Ready(rows) => rows,
             _ => &[],
         }
     }
+}
 
-    pub(super) fn models(&self, ui: &mut Ui, label: &str) -> Option<Action> {
-        if matches!(self, Self::Loading) {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.weak("正在获取模型列表");
-            });
-            return None;
+#[derive(Default)]
+pub(super) struct Filter {
+    query: String,
+    filtered: Vec<usize>,
+}
+
+impl Filter {
+    pub(super) fn field(
+        &mut self,
+        ui: &mut Ui,
+        hint: &str,
+        items: &[Value],
+        label: impl Fn(&Value) -> String,
+    ) -> (bool, usize) {
+        let changed = items.len() > 8
+            && ui
+                .add(
+                    TextEdit::singleline(&mut self.query)
+                        .hint_text(hint)
+                        .char_limit(256)
+                        .desired_width(f32::INFINITY),
+                )
+                .changed();
+        if changed {
+            let term = self.query.trim().to_lowercase();
+            self.filtered.clear();
+            if !term.is_empty() {
+                self.filtered.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, row)| label(row).to_lowercase().contains(&term).then_some(i)),
+                );
+            }
         }
-        let mut action = None;
-        let button = match self {
-            Self::Failed(error) => {
-                error_label(ui, error);
-                "重新获取模型"
-            }
-            Self::Ready(models) => {
-                if models.is_empty() {
-                    ui.weak("当前服务没有返回可选模型");
-                }
-                "刷新模型列表"
-            }
-            _ => "获取模型列表",
+        let count = if self.query.trim().is_empty() {
+            items.len()
+        } else {
+            self.filtered.len()
         };
-        if ui.button(button).clicked() {
-            action = Some(Action::Models);
-        }
-        if !self.items().is_empty() {
-            ui.separator();
-            let max = (ui.ctx().content_rect().height() * 0.45).clamp(86., 360.);
-            ScrollArea::vertical()
-                .min_scrolled_height(120_f32.min(max))
-                .max_height(max)
-                .show(ui, |ui| {
-                    for model in self.items().iter().filter_map(Value::as_str) {
-                        let choice = Button::selectable(model == label, model).truncate();
-                        if ui.add(choice).on_hover_text(model).clicked() {
-                            action = Some(Action::Session("config", json!({"key":"model","value":model})));
-                            ui.close();
-                        }
-                    }
-                });
-        }
-        action
+        (changed, count)
+    }
+
+    pub(super) fn index(&self, row: usize) -> usize {
+        self.filtered.get(row).copied().unwrap_or(row)
     }
 }
 
-fn error_label(ui: &mut Ui, error: &str) {
+pub(super) fn error_label(ui: &mut Ui, error: &str) {
     ui.add(egui::Label::new(RichText::new(error).color(ui.visuals().error_fg_color)).truncate())
         .on_hover_text(error);
 }
@@ -83,14 +87,13 @@ fn error_label(ui: &mut Ui, error: &str) {
 pub(super) struct Archive {
     pub open: bool,
     pub list: List,
-    query: String,
-    filtered: Vec<usize>,
+    filter: Filter,
 }
 
 impl Archive {
     pub(super) fn begin(&mut self) -> bool {
         self.open = true;
-        self.query.clear();
+        self.filter = Filter::default();
         if matches!(self.list, List::Loading) {
             return false;
         }
@@ -100,8 +103,7 @@ impl Archive {
 
     pub(super) fn receive(&mut self, reply: Reply) {
         self.list = List::receive(reply, "hits");
-        self.query.clear();
-        self.filtered.clear();
+        self.filter = Filter::default();
     }
 
     pub(super) fn items(&self) -> &[Value] {
@@ -132,32 +134,7 @@ impl Archive {
             _ => {}
         }
         ui.weak("打开后可从右上角「•••」菜单移出归档。");
-        let mut changed = false;
-        if self.items().len() > 8 {
-            changed = ui
-                .add(
-                    TextEdit::singleline(&mut self.query)
-                        .hint_text("筛选归档标题")
-                        .char_limit(256)
-                        .desired_width(f32::INFINITY),
-                )
-                .changed();
-            if changed {
-                let term = self.query.trim().to_lowercase();
-                self.filtered.clear();
-                if !term.is_empty() {
-                    self.filtered.extend(
-                        self.list
-                            .items()
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, row)| session_title(row).to_lowercase().contains(&term).then_some(i)),
-                    );
-                }
-            }
-        }
-        let all = self.query.trim().is_empty();
-        let count = if all { self.items().len() } else { self.filtered.len() };
+        let (changed, count) = self.filter.field(ui, "筛选归档标题", self.list.items(), session_title);
         // The modal remembers the spinner's height. Reserve a stable viewport across filters
         // so both the search field and the first result stay within reach.
         let row_height = 30. + ui.spacing().item_spacing.y;
@@ -180,7 +157,7 @@ impl Archive {
         }
         scroll.show_rows(ui, 30., count, |ui, visible| {
             for index in visible {
-                let index = if all { index } else { self.filtered[index] };
+                let index = self.filter.index(index);
                 let row = &self.items()[index];
                 if session_row(ui, row, state) {
                     action = Some(Action::Open(text(&row["id"]).into()));

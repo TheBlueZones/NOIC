@@ -256,6 +256,13 @@ const STEPS: &[Step] = &[
     Click("新建对话"),
     Click("描述一个任务，或直接粘贴代码…"),
     Type("测试对话"),
+    Click("offline-start · 本地测试 · high"),
+    Click("获取模型列表"),
+    Shot("new-choices", "offline-review"),
+    Click("offline-review"),
+    Click("offline-review · 本地测试 · 默认"),
+    Click("low"),
+    Shot("new-choice", "offline-review · 本地测试 · low"),
     Press(Key::Enter),
     Shot("conversation", "这是一条离线测试回复。"),
     Workspace,
@@ -829,6 +836,11 @@ impl App {
                             pos.y > prompt.1.y && pos.y - prompt.1.y < 85.,
                             "activity belongs in chat"
                         );
+                    }
+                    if *name == "new-choice" {
+                        assert!(self.chat.state.is_null());
+                        assert_eq!(self.home["model"], "offline-start");
+                        assert_eq!(self.draft.text, "测试对话");
                     }
                     if *name == "new-branch" {
                         assert_eq!(self.chat.turns.len(), 5);

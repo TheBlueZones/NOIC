@@ -39,6 +39,10 @@ def tour(theme, exe, build, evidence=False):
                 server.script = [lambda request: checks(home, request), [say("一项通过，一项跳过。文件随后有修改。")]]
             config = {"api_base": server.url, "web_theme": theme, "session_titles": "off", "next_question": False,
                       "native_diagram_guide": False}
+            if not evidence:
+                profile = {"name": "本地测试", "config": {"api_base": server.url},
+                           "models": ["offline-start", "offline-review"]}
+                config.update(model="offline-start", reasoning_effort="high", connections={"current": profile})
             (home / "config.json").write_text(json.dumps(config))
             keep = {"HOME", "PATH", "LANG", "TMPDIR", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
                     "NOIC_TOUR_QUICK"}
@@ -56,6 +60,8 @@ def tour(theme, exe, build, evidence=False):
                     return
                 assert len(server.requests) == len(questions), f"expected 15 requests, got {len(server.requests)}"
                 for i, body in enumerate(server.requests, 1):
+                    assert body["model"] == "offline-review"
+                    assert body["reasoning"]["effort"] == "low"
                     turns = [item for item in body["input"] if item.get("role") in ("user", "assistant")]
                     sent = [item["content"][0]["text"].rsplit("</context>\n\n", 1)[-1] for item in turns]
                     assert [text.rpartition("\n\n")[0] for text in sent[::2]] == questions[:i]

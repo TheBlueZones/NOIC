@@ -32,6 +32,8 @@ mod lists;
 use lists::{Archive, List};
 #[path = "local_state.rs"]
 mod local_state;
+#[path = "models.rs"]
+mod models;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "opening.rs"]
@@ -170,7 +172,7 @@ pub struct App {
     navigation: navigation::Navigation,
     archive: Archive,
     workbench: Workbench,
-    models: List,
+    models: models::Models,
     cwd: Option<String>,
     group: String,
     linked: Option<String>,
@@ -249,7 +251,7 @@ impl App {
             navigation: Default::default(),
             archive: Archive::default(),
             workbench: Workbench::default(),
-            models: List::Idle,
+            models: Default::default(),
             cwd: None,
             group: String::new(),
             linked: None,
@@ -317,7 +319,7 @@ impl App {
         self.reject_pending();
         self.disconnected = true;
         self.archive = Archive::default();
-        self.models = List::Idle;
+        self.models = Default::default();
         self.signin = Default::default();
         self.preferences.refreshed(false);
         self.library.close();
@@ -362,7 +364,7 @@ impl App {
         self.preview = None;
         self.editor = None;
         self.next_focus = Default::default();
-        self.models = List::Idle;
+        self.models = Default::default();
         self.drawings.clear();
         self.markdown = Default::default();
         self.title.clear();
@@ -459,6 +461,9 @@ impl App {
                         self.linked = None;
                     }
                     self.album.reset_live();
+                    if self.chat.state["id"] != id {
+                        self.models = Default::default();
+                    }
                     self.chat.restore(&data);
                     self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
                     self.title = text(&self.chat.state["title"]).into();
@@ -503,7 +508,7 @@ impl App {
                             self.album = Album::default();
                             self.preview = None;
                             self.editor = None;
-                            self.models = List::Idle;
+                            self.models = Default::default();
                             self.archive = Archive::default();
                             self.title.clear();
                             self.group.clear();
@@ -523,7 +528,7 @@ impl App {
                 #[cfg(feature = "window-test")]
                 Update::Settings(data) => self.probe.settings = data,
                 Update::Archived(reply) => self.archive.receive(reply),
-                Update::Models(reply) => self.models = List::receive(reply, "models"),
+                Update::Models(reply) => self.models.receive(reply),
                 Update::Inspection(generation, result) => self.workbench.receive(generation, result),
                 Update::PreviewImage(ticket, picture) => self.workbench.picture(ticket, picture),
                 Update::Written(ticket, reply) => self.workbench.written(ticket, reply, &mut self.bridge),
@@ -565,6 +570,13 @@ impl App {
                 }
                 Update::Error(err) => self.error = err,
             }
+        }
+        if self.models.sync(if self.chat.state.is_null() {
+            &self.home
+        } else {
+            &self.chat.state
+        }) {
+            self.error = "连接已更改，已恢复默认模型。请检查后再发送。".into();
         }
         self.apply_appearance(ctx);
         self.cards.index(&self.chat);
@@ -1057,93 +1069,6 @@ impl App {
         });
         if !self.drawings.note.is_empty() && ui.small_button(format!("{}  ×", self.drawings.note)).clicked() {
             self.drawings.note.clear();
-        }
-    }
-
-    fn model_chip(&mut self, ui: &mut Ui) {
-        let scope = if self.chat.state.is_null() {
-            &self.home
-        } else {
-            &self.chat.state
-        };
-        let name = text(&scope["model"]);
-        if name.is_empty() {
-            return;
-        }
-        let connection = text(&self.home["connection_names"][text(&scope["connection"])]);
-        let source = if connection.is_empty() {
-            text(&scope["service"])
-        } else {
-            connection
-        };
-        let mut label = egui::text::LayoutJob::default();
-        let mut append = |value: &str, size, color| {
-            RichText::new(value).size(size).color(color).append_to(
-                &mut label,
-                ui.style(),
-                egui::FontSelection::Default,
-                egui::Align::Center,
-            );
-        };
-        append(name, 12.5, self.palette.ink);
-        for detail in [source, text(&scope["reasoning_effort"])] {
-            if !detail.is_empty() {
-                append(&format!(" · {detail}"), 11.5, self.palette.muted);
-            }
-        }
-        let button = Button::new((label, ripple::icon(ui, "chevron", self.palette.faint, 14.)))
-            .frame_when_inactive(false)
-            .truncate();
-        MenuButton::from_button(button)
-            .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
-            .ui(ui, |ui| self.models_menu(ui))
-            .0
-            .on_hover_text("模型与思考");
-    }
-
-    fn models_menu(&mut self, ui: &mut Ui) {
-        ui.set_min_width(180.);
-        ui.set_max_width(260.);
-        let mut pending = None;
-        let scope = if self.chat.state.is_null() {
-            &self.home
-        } else {
-            &self.chat.state
-        };
-
-        if self.loading {
-            ui.spinner();
-            ui.weak("正在连接本机服务");
-        } else if scope["model"].is_string() {
-            let label = text(&scope["model"]);
-            ui.add(egui::Label::new(RichText::new(label).strong()).truncate())
-                .on_hover_text(label);
-            if !self.chat.state.is_null() {
-                pending = self.models.models(ui, label);
-            }
-            let effort = text(&scope["reasoning_effort"]);
-            if !self.chat.state.is_null() && !effort.is_empty() {
-                ui.menu_button(format!("思考 · {effort}"), |ui| {
-                    for name in rows(&scope["efforts"]) {
-                        if ui.selectable_label(name == effort, text(name)).clicked() {
-                            pending = Some(Action::Session(
-                                "config",
-                                json!({"key":"reasoning_effort","value":name}),
-                            ));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            if ui.available_width() > 175. {
-                ui.small(text(&scope["cost"]));
-            }
-        }
-        if let Some(action) = pending {
-            if matches!(action, Action::Models) {
-                self.models = List::Loading;
-            }
-            self.dispatch(action);
         }
     }
 
@@ -2010,7 +1935,7 @@ mod tests {
             navigation: Default::default(),
             archive: Archive::default(),
             workbench: Workbench::default(),
-            models: List::Idle,
+            models: Default::default(),
             cwd: None,
             group: String::new(),
             linked: None,

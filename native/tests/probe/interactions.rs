@@ -1559,7 +1559,7 @@ fn comparing_draft_versions_is_explicit_and_rechecks_both_sides_before_replacing
     assert_eq!(std::fs::read_to_string(&path).unwrap(), app.draft.text);
     assert_eq!(app.draft.replies[0].1, "keep my answer");
     assert_eq!(app.local.hint(&app.draft.text), Some("正文已暂存"));
-    assert!(!rx.try_iter().any(|(_, m)| matches!(m, Action::Send(_))));
+    assert!(!rx.try_iter().any(|(_, m)| matches!(m, Action::Send(..))));
 }
 
 #[test]
@@ -1668,7 +1668,7 @@ fn unrelated_failures_cannot_unlock_a_send_or_turn_a_loading_view_into_a_new_cha
     app.restore_draft();
     app.draft.text = "submit only once".into();
     app.send(Submit::Steer);
-    assert!(matches!(rx.try_recv(), Ok((_, Action::Send(_)))));
+    assert!(matches!(rx.try_recv(), Ok((_, Action::Send(..)))));
     tx.send((0, Update::Error("could not change the title".into())))
         .unwrap();
     frame(&ctx, &mut app, vec![]);
@@ -1965,7 +1965,7 @@ fn a_pending_post_prompts_before_close_even_if_the_text_was_saved() {
     app.restore_draft();
     app.draft.text = "waiting for a receipt".into();
     app.send(Submit::Steer);
-    assert!(matches!(rx.try_recv(), Ok((_, Action::Send(_)))));
+    assert!(matches!(rx.try_recv(), Ok((_, Action::Send(..)))));
     assert!(ask_to_close(&ctx, &mut app));
     let view = frame(&ctx, &mut app, vec![]);
     assert!(view.has("操作尚未确认"));
@@ -1989,7 +1989,7 @@ fn new_chat_and_acknowledgement_keep_the_composer_ready_without_another_click() 
     frame(&ctx, &mut app, vec![Event::Text("hello".into())]);
     assert_eq!(app.draft.text, "hello");
     frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
-    assert!(matches!(rx.try_recv(), Ok((1, Action::Send(_)))));
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Send(..)))));
     for _ in 0..3 {
         frame(&ctx, &mut app, vec![]);
     }
@@ -2147,7 +2147,7 @@ fn the_model_menu_distinguishes_empty_failed_and_available_choices_before_select
     let menu = frame(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, menu.get("获取模型列表").center());
     assert!(matches!(rx.try_recv(), Ok((0, Action::Models))));
-    assert!(matches!(app.models, List::Loading));
+    assert!(matches!(app.models.list, List::Loading));
     assert!(frame(&ctx, &mut app, vec![]).has("正在获取模型列表"));
     tx.send((0, Update::Models(Err("没有连接".into())))).unwrap();
     let menu = frame(&ctx, &mut app, vec![]);
@@ -2494,4 +2494,135 @@ fn a_reply_image_is_opened_on_demand_and_custom_schemes_never_start_a_file_inspe
     assert!(view.has("无法打开此类链接"));
     click(&ctx, &mut app, view.get("变化趋势").center());
     assert!(app.workbench.is_open() && matches!(rx.try_recv(), Ok((0, Action::Inspect(..)))));
+}
+
+#[test]
+fn choosing_a_model_for_a_new_draft_neither_starts_a_session_nor_sends_the_message() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true, "model":"offline-A", "models_scope":"test-connection",
+                      "efforts":["low","high"], "reasoning_effort":"high"});
+    app.draft.text = "用户还在起草这条消息".into();
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("offline-A · high").center());
+    let menu = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, menu.get("获取模型列表").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Models))));
+    let mut models: Vec<_> = (0..1500).map(|i| format!("offline-{i}")).collect();
+    models.push("offline-Blue".into());
+    tx.send((
+        0,
+        Update::Models(Ok(json!({
+            "models":models, "models_scope":"test-connection", "efforts":{"offline-Blue":["low","medium"]}
+        }))),
+    ))
+    .unwrap();
+    let menu = frame(&ctx, &mut app, vec![]);
+    assert!(menu.0.len() < 150 && menu.has("筛选模型") && !menu.has("offline-Blue"));
+    let menu = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, menu.get("筛选模型").center());
+    frame(&ctx, &mut app, vec![Event::Text("BLUE".into())]);
+    let menu = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, menu.get("offline-Blue").center());
+    let chip = frame(&ctx, &mut app, vec![]);
+    assert!(chip.has("offline-Blue"));
+    assert!(rx.try_recv().is_err() && app.chat.state.is_null());
+    assert_eq!(app.draft.text, "用户还在起草这条消息");
+    assert_eq!(app.home["model"], "offline-A");
+    click(&ctx, &mut app, chip.get("offline-Blue · 默认").center());
+    let menu = frame(&ctx, &mut app, vec![]);
+    assert!(menu.has("low") && menu.has("medium") && !menu.has("high"));
+    click(&ctx, &mut app, menu.get("low").center());
+    let chip = frame(&ctx, &mut app, vec![]);
+    assert!(chip.has("offline-Blue · low"));
+    assert!(rx.try_recv().is_err() && app.chat.state.is_null());
+    assert_eq!(app.home["reasoning_effort"], "high");
+    assert_eq!(ctx.memory(|m| m.focused()), Some(egui::Id::new("input-message")));
+    app.send(Submit::Steer);
+    let Ok((0, Action::Send(body, Some(first)))) = rx.try_recv() else {
+        panic!("missing choice");
+    };
+    assert_eq!(clean_prompt(text(&body["text"])), "用户还在起草这条消息");
+    assert_eq!(first.scope, "test-connection");
+    assert_eq!(first.model, "offline-Blue");
+    assert_eq!(first.effort.as_deref(), Some("low"));
+}
+
+#[test]
+fn active_turn_model_changes_are_labeled_as_queued_and_use_pending_capabilities() {
+    let ctx = Context::default();
+    let (mut app, rx, _, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.restore(&demo(json!([{"type":"user","text":"test","n":0}])));
+    app.chat.state["busy"] = json!(true);
+    app.chat.state["model"] = json!("offline-A");
+    app.chat.state["reasoning_effort"] = json!("high");
+    app.chat.state["efforts"] = json!(["low", "medium"]);
+    app.chat.state["pending"] = json!({"model":"offline-B","reasoning_effort":"low"});
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("下一轮 · offline-B · low"));
+    click(&ctx, &mut app, view.get("下一轮 · offline-B · low").center());
+    let menu = frame(&ctx, &mut app, vec![]);
+    assert!(menu.has("offline-A") && menu.has("medium"));
+    click(&ctx, &mut app, menu.get("medium").center());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok((0, Action::Session("config", data))) if data == json!({"key":"reasoning_effort","value":"medium"})
+    ));
+    assert!(app.chat.state["model"] == "offline-A" && app.chat.state["reasoning_effort"] == "high");
+}
+
+#[test]
+fn unsent_choices_follow_only_their_draft_and_connection() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    let home = json!({"ready":true,"model":"offline-A","reasoning_effort":"high",
+                      "models_scope":"local","efforts":["low", "high"]});
+    app.new_chat("甲".into());
+    tx.send((1, Update::Overview(home.clone()))).unwrap();
+    app.updates(&ctx);
+    app.draft.text = "甲项目".into();
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("offline-A · high").center());
+    let menu = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, menu.get("low").center());
+    assert!(frame(&ctx, &mut app, vec![]).has("offline-A · low"));
+    app.new_chat("乙".into());
+    tx.send((2, Update::Overview(home.clone()))).unwrap();
+    assert!(frame(&ctx, &mut app, vec![]).has("offline-A · high"));
+    assert!(app.draft.text.is_empty());
+    app.new_chat("甲".into());
+    tx.send((3, Update::Overview(home.clone()))).unwrap();
+    assert!(frame(&ctx, &mut app, vec![]).has("offline-A · low"));
+    assert_eq!(app.draft.text, "甲项目");
+    let mut changed = home;
+    changed["models_scope"] = json!("new-connection");
+    tx.send((3, Update::Overview(changed))).unwrap();
+    assert!(frame(&ctx, &mut app, vec![]).has("offline-A · high"));
+    assert!(app.error.contains("连接已更改"));
+    assert_eq!(app.draft.text, "甲项目");
+    assert!(app.models.first.is_none());
+}
+
+#[test]
+fn a_local_catalog_must_not_leak_across_model_connections_or_disappear_on_same_session_refresh() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    let state = json!({"state":{"id":"1","model":"offline-A","models_scope":"here"}});
+    tx.send((0, Update::Snapshot(state.clone()))).unwrap();
+    app.updates(&ctx);
+    app.models.list = List::Loading;
+    tx.send((
+        0,
+        Update::Models(Ok(json!({"models_scope":"earlier","models":["other"]}))),
+    ))
+    .unwrap();
+    app.updates(&ctx);
+    assert!(matches!(app.models.list, List::Failed(_)));
+    app.models.list = List::Loading;
+    tx.send((0, Update::Models(Ok(json!({"models_scope":"here","models":["a","b"]})))))
+        .unwrap();
+    tx.send((0, Update::Snapshot(state))).unwrap();
+    app.updates(&ctx);
+    assert!(matches!(&app.models.list, List::Ready(items) if items.len() == 2));
 }

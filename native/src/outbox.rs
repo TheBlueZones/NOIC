@@ -102,7 +102,8 @@ impl App {
                 self.album.outgoing = (!photos.is_empty()).then(|| (text(&body["text"]).into(), photos));
                 self.local.flush(&self.draft.text);
                 self.pending = Some(Pending::Message(Vec::new()));
-                self.dispatch(Action::Send(body));
+                let first = self.models.first.clone();
+                self.dispatch(Action::Send(body, first));
             }
             Err(e) => self.error = e,
         }
@@ -242,7 +243,7 @@ mod tests {
             app.draft.text = "只保存这段".into();
             app.attach(vec![Input::Text("private document".into())]);
             app.send(Submit::Queue);
-            let (_, Action::Send(body)) = rx.recv().unwrap() else {
+            let (_, Action::Send(body, _)) = rx.recv().unwrap() else {
                 panic!("expected send")
             };
             if withdraw {

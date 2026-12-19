@@ -39,6 +39,8 @@ struct Binding {
 pub(super) struct Drafts {
     folder: PathBuf,
     current: Option<Binding>,
+    // Choices stay in this window. A different draft restored from disk never inherits them.
+    choices: std::collections::HashMap<String, ([u8; 32], models::Parked)>,
     pending: Option<Instant>,
     restored: bool,
     enabled: bool,
@@ -140,6 +142,7 @@ impl Drafts {
             enabled: home.is_absolute() && enabled(&folder) != Err(DISABLED),
             folder,
             current: None,
+            choices: Default::default(),
             pending: None,
             restored: false,
             warning: None,
@@ -338,13 +341,26 @@ impl App {
         {
             self.draft = draft.draft;
         }
+        let saved = self.local.choices.remove(&key);
         self.local.bind(key, &mut self.draft);
+        if let Some((hash, parked)) = saved
+            && !self.draft.is_empty()
+            && hash == <[u8; 32]>::from(Sha256::digest(&self.draft.text))
+        {
+            self.models.restore(parked);
+        }
     }
 
     pub(super) fn leave_draft(&mut self) {
         self.reset_draft_history();
         let draft = std::mem::take(&mut self.draft);
         self.local.flush(&draft.text);
+        if !draft.is_empty()
+            && let Some(parked) = self.models.park()
+        {
+            let hash = Sha256::digest(&draft.text).into();
+            self.local.choices.insert(self.draft_key(), (hash, parked));
+        }
         if !draft.is_empty()
             && (self.local.warning.is_some()
                 || self.local.current.is_none()

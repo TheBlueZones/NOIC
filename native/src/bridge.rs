@@ -11,6 +11,10 @@ use std::sync::{
 };
 use std::time::Duration;
 
+#[path = "first_model.rs"]
+mod first_model;
+pub use first_model::FirstModel;
+
 #[path = "idea.rs"]
 mod idea;
 
@@ -34,7 +38,7 @@ impl Login {
 pub enum Action {
     Home(Option<String>),
     Open(String),
-    Send(Value),
+    Send(Value, Option<FirstModel>),
     Unqueue(Value),
     Branch(u64),
     Picture(String),
@@ -83,7 +87,7 @@ pub enum Update {
 impl Action {
     fn failure(&self) -> fn(String) -> Update {
         match self {
-            Self::Send(_) | Self::Unqueue(_) | Self::Branch(_) => Update::Rejected,
+            Self::Send(..) | Self::Unqueue(_) | Self::Branch(_) => Update::Rejected,
             Self::Home(_) | Self::Open(_) => Update::LoadFailed,
             _ => Update::Error,
         }
@@ -131,7 +135,7 @@ impl Drop for WatchGuard {
 enum SlowJob {
     Inspect(u64, Page),
     Write(u64, Write),
-    Models,
+    Models(Option<String>),
 }
 
 enum BackgroundJob {
@@ -174,11 +178,11 @@ fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Si
                         .and_then(|id| op.apply(&api, id));
                     sink.send(Update::Written(ticket, reply));
                 }
-                SlowJob::Models => {
-                    let reply = id
-                        .as_deref()
-                        .ok_or_else(|| "未打开会话".to_owned())
-                        .and_then(|id| api.get(&format!("sessions/{id}/models")));
+                SlowJob::Models(project) => {
+                    let reply = match id {
+                        Some(id) => api.get(&format!("sessions/{id}/models")),
+                        None => api.query("models", &[location(project.as_deref())]),
+                    };
                     sink.send(Update::Models(reply));
                 }
             }
@@ -357,22 +361,30 @@ fn should_skip_event(event: &Value, snapshot_seq: u64) -> bool {
     event["seq"].as_u64().is_some_and(|seq| seq <= snapshot_seq)
 }
 
+fn location(project: Option<&str>) -> (&'static str, &str) {
+    project.map_or(("no_project", "1"), |path| ("cwd", path))
+}
+
 impl Worker {
     fn overview(&self) -> Reply {
-        let location = match self.project.as_deref() {
-            Some(path) => ("cwd", path),
-            None => ("no_project", "1"),
-        };
-        self.api.query("state", &[location])
+        self.api.query("state", &[location(self.project.as_deref())])
     }
 
-    fn watch(&mut self, id: String) -> Result<(), String> {
+    fn watch(&mut self, id: String, initial: Option<FirstModel>) -> Result<(), String> {
         self.live = None;
         let (mut events, abort) = self.api.events(&id)?;
-        let snapshot = self.api.get(&format!("sessions/{id}"))?;
+        let mut snapshot = self.api.get(&format!("sessions/{id}"))?;
         if snapshot["state"]["id"].as_str() != Some(id.as_str()) {
             return Err("会话信息已变化，请刷新后重新打开".into());
         }
+        // Even when configuration fails, keep the new session open with the rejected draft.
+        // A retry must not create another session or silently send with a different model.
+        let configured = initial.map_or(Ok(()), |selection| {
+            selection.apply(&mut snapshot["state"], |key, value| {
+                self.api
+                    .post(&format!("sessions/{id}/config"), &json!({"key":key,"value":value}))
+            })
+        });
         let snapshot_seq = snapshot["seq"].as_u64().unwrap_or(0);
         self.project = snapshot["state"]["project"].as_str().map(str::to_owned);
         self.id = Some(id);
@@ -408,7 +420,7 @@ impl Worker {
                 }
             }
         });
-        Ok(())
+        configured.map_err(|reason| format!("消息未发送，{reason}"))
     }
 
     fn handle(&mut self, action: Action) -> Result<(), String> {
@@ -423,7 +435,7 @@ impl Worker {
             Action::Open(id) => {
                 self.id = None;
                 self.project = None;
-                self.watch(id)?;
+                self.watch(id, None)?;
                 self.sink.send(Update::Overview(self.overview()?));
             }
             Action::Picture(name) => {
@@ -431,13 +443,15 @@ impl Worker {
                     .background
                     .send((self.sink.clone(), self.id.clone(), BackgroundJob::Picture(name)));
             }
-            Action::Send(body) => {
+            Action::Send(body, initial) => {
                 if self.id.is_none() {
                     let session = self.api.post(
                         "sessions",
                         &json!({"cwd":self.project,"no_project":self.project.is_none()}),
                     )?;
-                    self.watch(text(&session["id"]).into())?;
+                    self.watch(text(&session["id"]).into(), initial)?;
+                } else if initial.is_some() {
+                    return Err("会话已更改，消息未发送".into());
                 }
                 let id = self.id.as_ref().ok_or("未选择会话")?;
                 self.api.post(&format!("sessions/{id}/message"), &body)?;
@@ -530,7 +544,11 @@ impl Worker {
             Action::Models => {
                 if self
                     .slow
-                    .send((self.sink.clone(), self.id.clone(), SlowJob::Models))
+                    .send((
+                        self.sink.clone(),
+                        self.id.clone(),
+                        SlowJob::Models(self.project.clone()),
+                    ))
                     .is_err()
                 {
                     self.sink.send(Update::Models(Err("模型列表服务不可用".into())));
@@ -566,7 +584,7 @@ mod tests {
     #[test]
     fn only_the_foreground_operation_can_reject_a_pending_submission() {
         for action in [
-            Action::Send(Value::Null),
+            Action::Send(Value::Null, None),
             Action::Unqueue(Value::Null),
             Action::Branch(2),
         ] {
