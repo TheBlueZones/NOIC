@@ -224,11 +224,17 @@ def all_records(trash: bool = False) -> list[dict]:
             if p.is_dir() and not p.is_symlink() and (p / "session.json").is_file()]
 
 
+def workspace_records() -> list[dict]:
+    # A restore between these two scans would leave a workspace looking unowned.
+    with session.trash_lock():
+        return all_records() + all_records(True)
+
+
 def workspace_owners() -> dict[str, list[dict]]:
     """A session in any subfolder (even in Trash) still needs the containing workspace."""
     root = (auth.home() / "workspaces").resolve()
     owners: dict[str, list[dict]] = {}
-    for record in all_records() + all_records(True):
+    for record in workspace_records():
         folder = Path(record.get("cwd") or "/").resolve()
         if root in folder.parents:
             key = folder.relative_to(root).parts[0]
@@ -241,8 +247,53 @@ def trash_entry(name: Any) -> Path:
     require(isinstance(name, str) and name not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]+", name),
             "Invalid trash entry.")
     folder = auth.home() / "trash" / name
-    require(not folder.is_symlink() and folder.is_dir() and (folder / "session.json").is_file(), "Not a session.")
+    require(not folder.is_symlink() and not folder.parent.is_symlink(), "Not a session.")
+    if not folder.is_dir() or not (folder / "session.json").is_file():
+        raise WorkbenchError("The Trash entry has changed. Refresh and try again.", 409, code="trash_changed")
     return folder
+
+
+def trash_metadata(folder: Path) -> dict:
+    try:
+        stamp = (folder / session.TRASHED_AT).lstat()
+    except FileNotFoundError:                           # entries created before retention timestamps
+        stamp = folder.lstat()
+    details = (folder / "session.json").lstat()
+    revision = f"{stamp.st_ino:x}-{stamp.st_mtime_ns:x}-{details.st_ino:x}-{details.st_mtime_ns:x}"
+    return {"deleted_at": stamp.st_mtime, "revision": revision}
+
+
+def trash_list() -> list[dict]:
+    items = []
+    root = auth.home() / "trash"
+    with session.trash_lock():
+        require(not root.is_symlink(), "Cannot read a linked Trash folder.")
+        for record in all_records(True):
+            try:
+                stamp = trash_metadata(root / record["id"])
+            except OSError:
+                continue
+            items.append({**stamp, "id": record["id"], "title": record.get("title"), "cwd": record.get("cwd"),
+                          "updated": record.get("updated"), "archived": bool(record.get("archived"))})
+    return sorted(items, key=lambda item: item["deleted_at"], reverse=True)
+
+
+def change_trash(action: str, data: dict) -> dict:
+    name = data.get("id")
+    with session.trash_lock():
+        source = trash_entry(name)
+        if "revision" in data and data["revision"] != trash_metadata(source)["revision"]:
+            raise WorkbenchError("The Trash entry has changed. Refresh and try again.", 409, code="trash_changed")
+        if action == "restore":
+            target = session.sessions_dir() / name
+            require(not target.exists() and not target.is_symlink(),
+                    "A session already has this name; nothing was overwritten.", 409)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(target)
+            return {"id": name}
+        require(action == "purge" and data.get("confirm") == name, "Type the session ID to permanently delete it.")
+        shutil.rmtree(source)
+        return {"ok": True}
 
 
 def run(cwd: Path, args: list[str], timeout: int = 20, *, limit: int | None = None) -> str:
@@ -600,8 +651,7 @@ class Workbench:
                     "ui_bytes": workbench_state.size(), "terminals": len(self.terminals),
                     "config_ok": self.config_problem() is None, "config_error": self.config_problem()}
         if action == "trash":
-            return {"items": [{"id": s["id"], "title": s.get("title"), "cwd": s.get("cwd"),
-                               "updated": s.get("updated")} for s in all_records(True)]}
+            return {"items": trash_list()}
         if action == "workspaces":
             owners = workspace_owners()
             rows = []
@@ -764,14 +814,8 @@ class Workbench:
         if action == "state":
             return workbench_state.patch(data.get("changes"), data.get("client", ""), data.get("seq", 0),
                                          seen_before=data.get("seen_before"))
-        if action == "restore":
-            name = data.get("id")
-            source = trash_entry(name)
-            target = session.sessions_dir() / name
-            require(not target.exists() and not target.is_symlink(),
-                    "A session already has this name; nothing was overwritten.", 409)
-            shutil.move(str(source), str(target))
-            return {"id": name}
+        if action in ("restore", "purge"):
+            return change_trash(action, data)
         if action == "cleanup":
             root = auth.home() / "workspaces"
             path = inside(root, data.get("id", ""))
@@ -781,12 +825,6 @@ class Workbench:
             require(not workspace_owners().get(path.name),
                     "This workspace is still owned by sessions (including Trash). Restore or remove them first.", 409)
             self.idle_folder(path, terminals=True)
-            shutil.rmtree(path)
-            return {"ok": True}
-        if action == "purge":
-            name = data.get("id")
-            path = trash_entry(name)
-            require(data.get("confirm") == name, "Type the session ID to permanently delete it.")
             shutil.rmtree(path)
             return {"ok": True}
         if action == "endpoint-key":
@@ -910,7 +948,7 @@ class Workbench:
             if action == "promote" and data.get("move"):
                 self.idle_folder(cwd, terminals=True)
                 require(data.get("confirm") is True, "Confirm moving the files; the old conversation stays in place.")
-                refs = [s for s in all_records() + all_records(True)
+                refs = [s for s in workspace_records()
                         if Path(s.get("cwd") or "/").resolve().is_relative_to(cwd)]
                 require(len(refs) == 1, "This workspace is shared with another conversation or Trash entry. "
                         "Copy it instead, so the other conversation keeps its files.", 409)

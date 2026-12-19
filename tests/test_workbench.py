@@ -757,3 +757,66 @@ def test_trash_shortcuts_cannot_restore_or_remove_the_wrong_session(client):
         assert post(client, operation, id="alias", confirm="alias")[0] in (400, 403, 404)
         assert (trash / sid / "session.json").is_file()
         assert not (session.sessions_dir() / "alias").exists()
+
+
+def test_restore_and_purge_recheck_the_exact_trash_entry_a_window_saw(client):
+    sid = create(client, True)
+    path = f"/api/sessions/{sid}"
+    assert client.request(path + "/title", {"title": "订单 ①"})[0] == 200
+    assert client.request(path + "/delete", {})[0] == 200
+    first, = get(client, "trash")[1]["items"]
+    assert first["title"] == "订单 ①" and first["deleted_at"] > 0 and first["revision"]
+    seen = {"id": sid, "revision": first["revision"]}
+    assert post(client, "restore", **seen) == (200, {"id": sid})
+    assert client.request(path + "/title", {"title": "订单 ②"})[0] == 200
+    assert client.request(path + "/delete", {})[0] == 200
+    second, = get(client, "trash")[1]["items"]
+    assert second["revision"] != first["revision"] and second["title"] == "订单 ②"
+    for action in ("purge", "restore"):
+        code, data = post(client, action, confirm=sid, **seen)
+        assert code == 409 and data["code"] == "trash_changed"
+        assert get(client, "trash")[1]["items"] == [second]
+    assert post(client, "restore", id=sid, revision=second["revision"])[0] == 200
+    assert client.request(path)[1]["state"]["title"] == "订单 ②"
+
+
+def test_trash_restoration_never_merges_two_session_folders_and_accepts_legacy_entries(client):
+    sid = create(client)
+    assert client.request(f"/api/sessions/{sid}/delete", {})[0] == 200
+    source = auth.home() / "trash" / sid
+    (source / session.TRASHED_AT).unlink()
+    row, = get(client, "trash")[1]["items"]
+    target = session.sessions_dir() / sid
+    target.mkdir()
+    saved = target / "existing.txt"
+    saved.write_text("keep")
+    assert post(client, "restore", id=sid, revision=row["revision"])[0] == 409
+    assert list(target.iterdir()) == [saved] and saved.read_text() == "keep"
+    saved.unlink()
+    target.rmdir()
+    assert post(client, "restore", id=sid, revision=row["revision"]) == (200, {"id": sid})
+    assert (target / "session.json").is_file() and not source.exists()
+
+
+def test_parallel_restore_across_services_keeps_one_intact_session(client, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    sid = create(client)
+    assert client.request(f"/api/sessions/{sid}/delete", {})[0] == 200
+    row, = get(client, "trash")[1]["items"]
+    second = Client(tmp_path / "second")
+    barrier = threading.Barrier(2)
+
+    def restore(c):
+        barrier.wait(5)
+        return post(c, "restore", id=sid, revision=row["revision"])[0]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(restore, [client, second])) == [200, 409]
+    finally:
+        second.close()
+    assert (session.sessions_dir() / sid / "session.json").is_file()
+    assert not (session.sessions_dir() / sid / sid).exists()
+    assert not get(client, "trash")[1]["items"]

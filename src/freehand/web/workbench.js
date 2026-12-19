@@ -1304,18 +1304,39 @@
       const data = await request("trash");
       if (!active(body)) return;
       body.replaceChildren();
+      const change = async (action, entry, extra = {}) => {
+        try {
+          return await post(action, { id: entry.id, revision: entry.revision, ...extra });
+        } catch (error) {
+          if (error.code !== "trash_changed") throw error;
+          if (active(body)) {
+            toast(tr("Trash changed in another window. Check the updated list.",
+              "其他窗口已改动废纸篓，请核对更新后的列表。"));
+            await open("trash");
+          }
+          return null;
+        }
+      };
       for (const s of data.items) {
         const forget = button(tr("Delete…", "删除…"), async () => {
           if (!await danger(tr("Delete for good?", "永久删除？"), tr(`“${s.title || s.id}” and its history cannot `
             + "be brought back. The files it changed stay as they are.", `“${s.title || s.id}”及其记录将无法恢复。`
             + "它改动过的文件保持不变。"), tr("Delete", "删除"))) return;
-          await post("purge", { id: s.id, confirm: s.id }); await open("trash");
+          if (active(body) && await change("purge", s, { confirm: s.id }) && active(body)) await open("trash");
         }, "danger");
         forget.title = tr("Delete permanently", "永久删除");
-        body.append(card(s.title || s.id, s.cwd ? short(s.cwd) : tr("No project", "无项目"),
-          button(tr("Restore", "恢复"), async () => {
-            const done = await post("restore", { id: s.id }); await loadOverview(); await openSession(done.id);
-          }), forget));
+        const when = s.deleted_at ? new Date(s.deleted_at * 1000).toLocaleString() : "";
+        const detail = [when, s.cwd ? short(s.cwd) : tr("No project", "无项目")].filter(Boolean).join(" · ");
+        body.append(card(s.title || s.id, detail, button(tr("Restore", "恢复"), async () => {
+          const owner = recipient();
+          const done = await change("restore", s);
+          if (done?.id !== s.id) return;
+          await loadOverview();
+          if (!active(body)) return;
+          if (!stillHere(owner)) { await open("trash"); return; }
+          body.closest("dialog")?.querySelector(".settings-close")?.click();
+          await openSession(done.id);
+        }), forget));
       }
       if (!data.items.length) body.append(el("div", "card empty", tr("Trash is empty.", "废纸篓是空的。")));
       body.append(text(tr("Restoring brings back the history, attachments and snapshots. Deleting for good does not "

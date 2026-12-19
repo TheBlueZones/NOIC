@@ -453,3 +453,50 @@ def test_a_turn_says_what_it_is_doing():
     now = doing({"type": "model_call"}, doing({"type": "tool_end"}, now))
     assert now == {"kind": "thinking", "label": "Build the site"}
     assert doing({"type": "turn_end"}, now) is None
+
+
+def test_trash_view_refreshes_after_another_window_replaced_the_entry(client, chrome_page):
+    current, old = create(client), create(client)
+    path = f"/api/sessions/{old}"
+    assert client.request(path + "/title", {"title": "old note"})[0] == 200
+    assert client.request(path + "/delete", {})[0] == 200
+    start(chrome_page, client, current)
+    chrome_page.eval("void openSettings('trash')")
+    body = "document.querySelector('.workbench[data-section=trash]')"
+    chrome_page.wait_for(f"{body}?.textContent.includes('old note')")
+    assert wb.post(client, "restore", id=old)[0] == 200
+    assert client.request(path + "/title", {"title": "second note"})[0] == 200
+    assert client.request(path + "/delete", {})[0] == 200
+    chrome_page.eval(f"{body}.querySelector('.btn:not(.danger)').click()")
+    chrome_page.wait_for(f"{body}?.textContent.includes('second note')")
+    assert chrome_page.eval("view.session") == current
+    assert wb.get(client, "trash")[1]["items"][0]["title"] == "second note"
+    chrome_page.eval(f"{body}.querySelector('.btn:not(.danger)').click()")
+    chrome_page.wait_for(f"view.session === {old!r} && !dialog.open")
+    assert not wb.get(client, "trash")[1]["items"]
+    assert not chrome_page.exceptions
+
+
+def test_delayed_trash_restore_cannot_take_over_a_different_conversation(client, chrome_page):
+    current, other, deleted = create(client), create(client), create(client)
+    assert client.request(f"/api/sessions/{deleted}/delete", {})[0] == 200
+    page = chrome_page
+    start(page, client, current)
+    page.eval("void openSettings('trash')")
+    button = "document.querySelector('.workbench[data-section=trash] .btn:not(.danger)')"
+    page.wait_for(f"Boolean({button})")
+    page.eval("""window.originalFetch = window.fetch;
+      window.fetch = async (path, init) => {
+        const response = await window.originalFetch(path, init);
+        if (String(path).endsWith('/workbench/restore')) await new Promise(r => { window.releaseRestore = r; });
+        return response;
+      }""")
+    page.eval(f"window.restoreButton = {button}; restoreButton.click()")
+    page.wait_for("Boolean(window.releaseRestore)")
+    page.eval(f"document.querySelector('.settings-close').click(); void openSession({other!r})")
+    page.wait_for(f"view.session === {other!r}")
+    page.eval("input.value = 'keep this draft'; input.dispatchEvent(new Event('input')); releaseRestore()")
+    page.wait_for("!restoreButton.disabled")
+    assert page.eval("[view.session, input.value, dialog.open]") == [other, "keep this draft", False]
+    assert not wb.get(client, "trash")[1]["items"]
+    assert not page.exceptions

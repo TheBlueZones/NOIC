@@ -647,3 +647,33 @@ def test_web_refuses_to_discard_a_live_shell_or_send_from_a_stale_window(tmp_pat
     with pytest.raises(ControlError, match="deleted"):
         c.shell("true")
     assert not c.dir.exists()
+
+
+def test_gc_dry_run_leaves_no_new_lock_or_profile_files(isolated_home):
+    isolated_home.mkdir(exist_ok=True)
+    before = set(isolated_home.iterdir())
+    assert cli.main(["gc", "--dry-run"]) == 0
+    assert set(isolated_home.iterdir()) == before
+
+
+def test_failed_trash_cleanup_preserves_its_trace_and_does_not_report_freed_space(isolated_home, monkeypatch, capsys):
+    folder = session.create(None, interactive=True)
+    trashed = session.trash(folder)
+    trace = isolated_home / "trace" / folder.name
+    trace.mkdir(parents=True)
+    (trace / "turns").write_text("keep")
+    real = shutil.rmtree
+
+    def denied(path, *args, **kwargs):
+        if path == trashed:
+            if kwargs.get("ignore_errors"):
+                return
+            raise PermissionError("read only")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", denied)
+    assert cli.main(["gc", "--days", "0"]) == 1
+    out = capsys.readouterr()
+    assert (trace / "turns").read_text() == "keep"
+    assert trashed.is_dir() and "Freed" not in out.out
+    assert "trash/" + folder.name in out.err

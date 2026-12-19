@@ -858,20 +858,34 @@ def removal_lock(d: Path) -> Iterator[None]:
         yield
 
 
+@contextlib.contextmanager
+def trash_lock() -> Iterator[None]:
+    """Protect moves between the two session lists, including from other servers and CLI cleanup."""
+    home = auth.home()
+    home.mkdir(parents=True, exist_ok=True)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(home / "trash.lock", flags, 0o600), "r+b") as lock:
+        if fcntl:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def trash(d: Path) -> Path:
     """Move a session out of the active list. A move back from trash restores it."""
     import shutil
-    with removal_lock(d):
+    with trash_lock(), removal_lock(d):
         target = auth.home() / "trash" / d.name
+        if target.parent.is_symlink():
+            raise RuntimeError("Cannot move a session into a linked Trash folder.")
         target.parent.mkdir(parents=True, exist_ok=True)
         stamp = int(time.time())
         # shutil.move would silently nest a conversation inside an existing directory.
         while target.exists() or target.is_symlink():
             target = target.with_name(f"{d.name}-{stamp}")
             stamp += 1
-        # Write the timestamp before the session becomes visible to gc.
+        # A fresh file identity distinguishes successive deletions even on coarse filesystem clocks.
         marker = d / TRASHED_AT
-        marker.touch()
+        write_existing_json(marker, {})
         try:
             shutil.move(str(d), str(target))
         except OSError:

@@ -1125,6 +1125,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def cmd_gc(args: argparse.Namespace) -> int:
     """Reclaim disk space under ~/.noic (old trash, orphan traces, stale snapshots, rotated logs, old outputs)."""
+    from contextlib import nullcontext
     from freehand import session
     home = auth.home()
     cutoff = time.time() - max(0.0, float(args.days)) * 86400.0
@@ -1132,48 +1133,55 @@ def cmd_gc(args: argparse.Namespace) -> int:
     freed = 0
     actions: list[str] = []
 
-    def remove(path: Path, label: str) -> None:
-        nonlocal freed
-        size = _dir_bytes(path)
+    failed = False
+
+    def remove(path: Path, label: str) -> bool:
+        nonlocal freed, failed
+        size = path.lstat().st_size if path.is_symlink() else _dir_bytes(path)
+        if not dry:
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"Could not remove {label}: {exc.strerror or type(exc).__name__}", file=sys.stderr)
+                failed = True
+                return False
         freed += size
         actions.append(f"  {'would remove' if dry else 'removed'} {label} ({_fmt_bytes(size)})")
-        if not dry:
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path, ignore_errors=True)
-            else:
-                path.unlink(missing_ok=True)
+        return True
 
     # 1. Trash entries older than --days
     trash = home / "trash"
     trashed_ids: set[str] = set()
-    if trash.is_dir():
-        for entry in sorted(trash.iterdir()):
-            try:
+    with nullcontext() if dry else session.trash_lock():
+        if trash.is_dir() and not trash.is_symlink():
+            for entry in sorted(trash.iterdir()):
                 try:
-                    trashed_at = (entry / session.TRASHED_AT).stat().st_mtime
-                except (FileNotFoundError, NotADirectoryError):
-                    trashed_at = entry.stat().st_mtime
-                if trashed_at < cutoff:
-                    remove(entry, f"trash/{entry.name}")
-                else:
-                    # A session in the trash can still be moved back, so its trace stays with it. A name clash in
-                    # the trash adds "-<unix time>" to the session's name.
-                    name = entry.name
-                    trashed_ids.add(name)
-                    head, _, tail = name.rpartition("-")
-                    if head and tail.isdigit() and len(tail) == 10:
-                        trashed_ids.add(head)
-            except OSError:
-                pass
-    # 2. Orphaned traces (session deleted)
-    sess_dir = session.sessions_dir()
-    known_ids = {d.name for d in sess_dir.iterdir() if d.is_dir()} if sess_dir.is_dir() else set()
-    known_ids |= trashed_ids
-    trace_root = home / "trace"
-    if trace_root.is_dir():
-        for entry in sorted(trace_root.iterdir()):
-            if entry.is_dir() and entry.name not in known_ids:
-                remove(entry, f"trace/{entry.name} (orphaned)")
+                    try:
+                        trashed_at = (entry / session.TRASHED_AT).lstat().st_mtime
+                    except (FileNotFoundError, NotADirectoryError):
+                        trashed_at = entry.stat().st_mtime
+                    if trashed_at < cutoff and remove(entry, f"trash/{entry.name}"):
+                        continue
+                except OSError:
+                    pass
+                # Keep traces even when removal failed. A name clash adds "-<unix time>" to the ID.
+                name = entry.name
+                trashed_ids.add(name)
+                head, _, tail = name.rpartition("-")
+                if head and tail.isdigit() and len(tail) == 10:
+                    trashed_ids.add(head)
+        # 2. Orphaned traces (session deleted)
+        sess_dir = session.sessions_dir()
+        known_ids = {d.name for d in sess_dir.iterdir() if d.is_dir()} if sess_dir.is_dir() else set()
+        known_ids |= trashed_ids
+        trace_root = home / "trace"
+        if trace_root.is_dir() and not trace_root.is_symlink() and not trash.is_symlink():
+            for entry in sorted(trace_root.iterdir()):
+                if entry.is_dir() and entry.name not in known_ids:
+                    remove(entry, f"trace/{entry.name} (orphaned)")
     # 3. Large tool outputs in sessions older than --days
     if sess_dir.is_dir():
         for entry in sorted(sess_dir.iterdir()):
@@ -1210,9 +1218,9 @@ def cmd_gc(args: argparse.Namespace) -> int:
     if actions:
         print("\n".join(actions))
         print(f"{'Would free' if dry else 'Freed'} {_fmt_bytes(freed)}.")
-    else:
+    elif not failed:
         print(f"Nothing to clean (threshold: {args.days:g} days).")
-    return 0
+    return 1 if failed else 0
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
