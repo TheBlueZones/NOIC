@@ -20,16 +20,29 @@ from freehand.runtime.agent import image_mime
 MAX_OUTPUT_LINES = 400
 
 
-def journal(d: Path) -> Iterator[dict[str, Any]]:
+# Large tool results are common. Only skip a record with an unambiguous, canonical non-message
+# prefix from the writer. Older, reordered and escaped formats still take the full decoder path.
+_NON_MESSAGE = re.compile(
+    rb'^\{(?:"ts": [\d.]+, "turn": \d+, )?"kind": "(?:tool_call|tool_result|reasoning|model_call|turn_end)"'
+)
+
+
+def journal(d: Path, *, messages_only: bool = False) -> Iterator[dict[str, Any]]:
+    # JSONL records end with LF. Unicode paragraph separators can appear inside a message.
     try:
-        lines = (d / "log" / "journal.jsonl").read_text(encoding="utf-8").splitlines()
+        stream = (d / "log" / "journal.jsonl").open("rb")
     except FileNotFoundError:
         return
-    for raw in lines:
-        try:
-            yield json.loads(raw)
-        except ValueError:
-            continue
+    with stream:
+        for raw in stream:
+            if messages_only and _NON_MESSAGE.match(raw):
+                continue
+            try:
+                event = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(event, dict):
+                yield event
 
 
 def _args(raw: str, known: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -69,10 +82,13 @@ def _known_calls(d: Path) -> dict[str, Any]:
     """Tool calls and replies still in transcript.json, keyed the way the old journal cut them, to restore them."""
     try:
         data = json.loads((d / "transcript.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     out: dict[str, Any] = {}
-    for it in (data.get("items") if isinstance(data, dict) else data) or []:
+    items = data.get("items") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return out
+    for it in items:
         if isinstance(it, dict) and it.get("role") == "assistant" and isinstance(it.get("content"), list):
             text = "".join(str(c.get("text") or "") for c in it["content"] if isinstance(c, dict))
             if len(text) > OLD_TEXT_CUT:
@@ -87,25 +103,34 @@ def _known_calls(d: Path) -> dict[str, Any]:
     return out
 
 
-def timeline(d: Path) -> Iterator[dict[str, Any]]:
+def _count(value: Any) -> int | None:
+    if isinstance(value, str) and value.isdecimal() and len(value) <= 12:
+        return int(value)
+    return value if type(value) is int and value >= 0 else None
+
+
+def timeline(d: Path, *, messages_only: bool = False) -> Iterator[dict[str, Any]]:
     """Entries: user, shared, assistant, reasoning, bash, apply_patch, view_image, finish, edit, interrupt, refusal,
     changes, checks, step, turn_end. A rewind (Esc Esc) takes back everything from the message it went back before."""
     out: list[dict[str, Any]] = []
-    for e in _timeline(d):
+    for e in _timeline(d, messages_only):
         if e["kind"] != "rewind":
             out.append(e)
             continue
         starts = [i for i, x in enumerate(out) if x["kind"] == "user" and not x.get("queued")]
-        n = int(e.get("users") or 0)
-        del out[starts[n] if n < len(starts) else len(out):]
+        n = _count(e.get("users"))
+        if n is not None and n < len(starts):
+            del out[starts[n]:]
     yield from out
 
 
-def _timeline(d: Path) -> Iterator[dict[str, Any]]:
+def _timeline(d: Path, messages_only: bool = False) -> Iterator[dict[str, Any]]:
     pending: dict[str, Any] | None = None
-    known = _known_calls(d)
-    for ev in journal(d):
+    known = None if messages_only else _known_calls(d)
+    for ev in journal(d, messages_only=messages_only):
         kind = ev.get("kind")
+        if messages_only and kind not in ("user", "assistant", "rewind"):
+            continue
         if kind in ("user", "interrupt", "assistant", "rewind") and pending:   # a tool call that never got a result
             pending["stopped"] = kind == "interrupt"
             yield pending
@@ -116,10 +141,12 @@ def _timeline(d: Path) -> Iterator[dict[str, Any]]:
                 yield {"kind": "shared", "text": text}
             else:
                 yield {"kind": "user", "text": user_text(text), "queued": bool(ev.get("queued")),
-                       "images": int(ev.get("images") or 0), "ts": ev.get("ts")}
+                       "images": _count(ev.get("images")) or 0, "ts": ev.get("ts")}
         elif kind == "assistant":
             text = str(ev.get("text", ""))
-            whole = known.get("text:" + text) if len(text) == OLD_TEXT_CUT else None
+            if len(text) == OLD_TEXT_CUT and known is None:
+                known = _known_calls(d)
+            whole = known.get("text:" + text) if known and len(text) == OLD_TEXT_CUT else None
             yield {"kind": "assistant", "text": whole or text, "partial": len(text) == OLD_TEXT_CUT and not whole,
                    "ts": ev.get("ts")}
         elif kind == "tool_call":

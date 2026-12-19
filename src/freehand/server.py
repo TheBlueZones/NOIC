@@ -38,6 +38,7 @@ from typing import Any
 from freehand import (__version__, attachments, connections, export, mcp, modelicons, session, ui, usercommands,
                       workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
+from freehand.conversation_search import SearchCache
 from freehand.html_preview import HTML_FILES, HTMLPreviews
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import plan_signs
@@ -247,6 +248,7 @@ class Hub:
         self.active = time.time()                    # the last request: a background server ends once idle
         self.workbench = workbench.Workbench(self)
         self.html_previews = HTMLPreviews()
+        self._search_cache = SearchCache()
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
 
     def issue_ticket(self, scope: str, held: str = "") -> str:
@@ -385,38 +387,31 @@ class Hub:
         session._atomic_write_json(path, data)
         c.emit({"type": "flags", "state": c.state()})       # the other tabs
 
-    def search(self, q: str, limit: int = 40) -> list[dict[str, Any]]:
-        """The sessions whose name, project or conversation (the person's messages and the replies) has *q* in it,
-        newest first, with the line it is in: the sidebar's search, which otherwise only sees the names it lists.
-        Archived sessions are found too, and say so."""
+    def search(self, q: str, limit: int = 40, *, found: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Search titles, project names and visible messages, including archived sessions, newest first."""
         needle = q.strip().lower()
-        if not needle:
+        if not needle or limit <= 0:
             return []
         hits: list[dict[str, Any]] = []
-        for s in session.all_sessions():
+        for s in session.all_sessions() if found is None else found:
             if not (s.get("interactive") and s.get("cwd")):
                 continue
-            title = s.get("title") or ""
+            row = self.row(s)
             line = ""
-            project = self.row(s)["project"]
-            if needle not in title.lower() and needle not in project.lower():
-                d = session.sessions_dir() / s["id"]
-                try:
-                    raw = (d / "log" / "journal.jsonl").read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                if needle not in raw.lower():                   # most sessions are passed over without parsing
-                    continue
-                said = (e.get("text") or "" for e in export.timeline(d) if e["kind"] in ("user", "assistant"))
-                line = next((ln.strip() for text in said for ln in text.splitlines() if needle in ln.lower()), "")
+            if needle not in row["title"].lower() and needle not in row["project"].lower():
+                line = self._search_cache.excerpt(s["path"], needle)
                 if not line:
-                    continue                                    # only in commands or their output
-                at = line.lower().index(needle)
-                line = ("…" if at > 40 else "") + line[max(0, at - 40):at + 80]
-            hits.append({**self.row(s), "line": line})
+                    continue
+            hits.append({**row, "line": line})
             if len(hits) >= limit:
                 break
         return hits
+
+    def search_results(self, q: str, cwd: Path | None) -> dict[str, Any]:
+        if not q.strip():
+            return {"hits": [], "projects": []}
+        found = self.listed_sessions()
+        return {"hits": self.search(q, found=found), "projects": self.found_projects(q, cwd, found=found)}
 
     def list_project(self, raw: Any, listed: bool) -> str:
         """Put a folder on the sidebar's list of projects, or take it off. Its sessions are not touched."""
@@ -430,13 +425,15 @@ class Hub:
                                               "hidden": hidden if listed else hidden + [path]})
         return path
 
-    def found_projects(self, q: str, cwd: Path | None) -> list[dict[str, Any]]:
+    def found_projects(self, q: str, cwd: Path | None, *,
+                       found: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """The sidebar's projects whose folder name has *q* in it, for the search to offer them."""
         needle = q.strip().lower()
         if not needle:
             return []
         return [{"path": p["path"], "name": p["name"], "count": p["count"]}
-                for p in self.projects(cwd, limit=10**6) if needle in p["name"].lower() and not p["missing"]][:10]
+                for p in self.projects(cwd, limit=10**6, found=found)
+                if needle in p["name"].lower() and not p["missing"]][:10]
 
     def overview(self, cwd: Path | None, limit: int = MAX_LISTED, every: Any = ()) -> dict[str, Any]:
         found = self.listed_sessions()
@@ -949,7 +946,7 @@ class Handler(BaseHTTPRequestHandler):
             self.json(hub.settings(hub.location(query)))
         elif parts == ["api", "search"]:
             q = str(query.get("q") or "")[:200]
-            self.json({"hits": hub.search(q), "projects": hub.found_projects(q, hub.location(query))})
+            self.json(hub.search_results(q, hub.location(query)))
         elif parts == ["api", "files"]:
             cwd = hub.location(query)
             self.json({"files": hub.files(cwd, query.get("q", "")) if cwd else []})
