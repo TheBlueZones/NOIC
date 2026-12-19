@@ -7,6 +7,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[path = "conversation_export.rs"]
+pub mod export;
+
 pub type Reply = Result<Value, String>;
 
 pub fn core_command() -> Command {
@@ -395,6 +398,20 @@ mod tests {
         assert_eq!(resumed.next().unwrap(), title);
         drop(resumed);
         assert_eq!(api.get(&path).unwrap()["state"]["title"], "本地工作区");
+        use export::{Export, Format};
+        for (kind, marker) in [(Format::Html, "<!doctype html>"), (Format::Markdown, "# 本地工作区")] {
+            let name = home.path().join(kind.name("本地工作区"));
+            let request = Export::new(id, name.clone(), kind).unwrap();
+            assert!(request.save(&api, Some("other-session")).is_err());
+            assert!(!name.exists());
+            assert_eq!(request.save(&api, Some(id)).unwrap(), name);
+            let body = std::fs::read_to_string(name).unwrap();
+            assert!(body.starts_with(marker) && body.contains("本地工作区") && body.contains("NOIC"));
+            assert!(!body.contains("Freehand"));
+            if matches!(kind, Format::Html) {
+                assert!(body.contains("返回顶部") && body.contains("Content-Security-Policy"));
+            }
+        }
         assert!(api.get("settings?no_project=1").unwrap()["credentials"].is_array());
         for archived in [true, false] {
             api.post(&format!("{path}/flag"), &json!({"name":"archived","on":archived}))

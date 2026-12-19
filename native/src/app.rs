@@ -21,12 +21,16 @@ mod branch;
 mod closing;
 #[path = "connection_picker.rs"]
 mod connection_picker;
+#[path = "conversation_menu.rs"]
+mod conversation_menu;
 #[path = "conversation_name.rs"]
 mod conversation_name;
 #[path = "draft_editor.rs"]
 mod draft_editor;
 #[path = "drafts.rs"]
 mod drafts;
+#[path = "export_ui.rs"]
+mod export_ui;
 #[path = "focus.rs"]
 mod focus;
 #[path = "folders.rs"]
@@ -193,6 +197,7 @@ pub struct App {
     selection: quote::Picker,
     drafts: std::collections::HashMap<String, drafts::Held>,
     closing: closing::State,
+    export: export_ui::State,
     local: drafts::Drafts,
     draft: Draft,
     editor: Option<draft_editor::Editor>,
@@ -275,6 +280,7 @@ impl App {
             selection: Default::default(),
             drafts: Default::default(),
             closing: Default::default(),
+            export: Default::default(),
             zoom: zoom::Zoom::load(ctx, &home),
             local: drafts::Drafts::new(&home),
             draft: Default::default(),
@@ -341,6 +347,9 @@ impl App {
         self.error = err;
         self.loading = false;
         self.workbench.abort_requests("连接已中断，请刷新确认操作是否生效");
+        if self.export.saving() {
+            self.export = export_ui::State::Failed("连接已中断，请检查导出文件后再重试。".into());
+        }
     }
 
     pub(super) fn dispatch(&mut self, action: Action) -> bool {
@@ -575,6 +584,7 @@ impl App {
                         self.withdrawn(entry, photos);
                     }
                 }
+                Update::Exported(result) => self.export = result.into(),
                 Update::Sent => self.sent(ctx),
                 Update::Recovering(active) => self.recovering = active && !self.disconnected,
                 Update::Offline(err) => self.mark_offline(err),
@@ -728,58 +738,7 @@ impl App {
                             MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                         );
                         let (_, menu_open) = menu.ui(ui, |ui| {
-                            ui.style_mut().visuals.button_frame = true;
-                            ui.set_max_width(265.);
-                            if ui.button("刷新").clicked() {
-                                self.dispatch(Action::Refresh);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui
-                                .add_enabled(self.can_attach(), caption(ui, "paperclip", "添加图片或文件"))
-                                .clicked()
-                            {
-                                ui.close();
-                                self.choose_files();
-                            }
-                            if ui.button("工作目录…").clicked() {
-                                ui.close();
-                                self.open_folders();
-                            }
-                            self.draft_settings(ui);
-                            if self.home["ready"] == false {
-                                login_command(ui, text(&self.home["login_method"]));
-                            }
-                            if ui.add(caption(ui, "flow", "离线画布")).clicked() {
-                                self.cards.open_studio(0);
-                                ui.close();
-                            }
-                            ui.small("普通消息会附加「先复述再执行」偏好").on_hover_text(RESTATE);
-                            ui.menu_button("模型与思考", |ui| self.models_menu(ui));
-                            if self.chat.state["id"].is_string() {
-                                ui.separator();
-                                self.rename_field(ui);
-                                let id = text(&self.chat.state["id"]);
-                                if let Some(line) = crate::api::cli_line(Some(id))
-                                    && ui.button("复制 CLI 实时接续命令").on_hover_text(&line).clicked()
-                                {
-                                    ui.ctx().copy_text(line);
-                                    ui.close();
-                                }
-                                let pinned = self.chat.state["pinned"] == true;
-                                if ui.button(if pinned { "取消置顶" } else { "置顶" }).clicked() {
-                                    self.dispatch(Action::Session("flag", json!({"name":"pinned","on":!pinned})));
-                                    ui.close();
-                                }
-                                let archived = self.chat.state["archived"] == true;
-                                if ui.button(if archived { "移出归档" } else { "归档" }).clicked() {
-                                    self.dispatch(Action::Session(
-                                        "flag",
-                                        json!({"name":"archived","on":!archived}),
-                                    ));
-                                    ui.close();
-                                }
-                            }
+                            self.conversation_menu(ui);
                         });
                         if menu_open.is_none() {
                             self.rename = None;
@@ -832,6 +791,7 @@ impl App {
     }
 
     fn composer(&mut self, ui: &mut Ui) {
+        self.export.receipt(ui);
         if !self.error.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 let auth_hint = self.error == LOGIN_HINT || self.error.starts_with("Not signed in");
@@ -1980,6 +1940,7 @@ mod tests {
             selection: Default::default(),
             drafts: Default::default(),
             closing: Default::default(),
+            export: Default::default(),
             zoom: zoom::Zoom::load(ctx, dir.path()),
             local: drafts::Drafts::new(dir.path()),
             draft: Default::default(),

@@ -2868,3 +2868,34 @@ fn renaming_does_not_change_the_header_until_saved_or_lose_its_draft_to_a_refres
     assert_eq!(app.title, "潮位监测日");
     assert!(!next.has("保存名称"));
 }
+
+#[test]
+fn a_short_window_keeps_export_and_archive_inside_the_menu_at_maximum_zoom() {
+    for size in [vec2(533., 353.), vec2(650., 470.), vec2(900., 620.)] {
+        let ctx = Context::default();
+        let (mut app, rx, tx, _dir) = test_app(&ctx);
+        app.sidebar = false;
+        app.home = json!({"ready":false});
+        tx.send((
+            0,
+            Update::Snapshot(json!({
+                "state":{"id":"one","title":"潮位日报交接"}, "history":[{"type":"user","text":"预报"}]
+            })),
+        ))
+        .unwrap();
+        frame_at(&ctx, &mut app, vec![], size);
+        let dots = frame_at(&ctx, &mut app, vec![], size).get("•••");
+        click_at(&ctx, &mut app, dots.center(), size);
+        let view = frame_at(&ctx, &mut app, vec![], size);
+        let window = Rect::from_min_size(Pos2::ZERO, size);
+        for label in ["导出会话", "模型与思考", "置顶", "归档"] {
+            assert!(window.contains_rect(view.get(label)), "{label} outside {size:?}");
+        }
+        click_at(&ctx, &mut app, view.get("归档").center(), size);
+        assert!(
+            rx.try_iter()
+                .any(|(_, action)| matches!(action, Action::Session("flag", body)
+            if body["name"] == "archived" && body["on"] == true))
+        );
+    }
+}

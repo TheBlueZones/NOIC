@@ -64,6 +64,7 @@ impl App {
 
     fn needs_close_review(&self) -> bool {
         self.pending.is_some()
+            || self.export.saving()
             || !self.draft.attachments.is_empty()
             || !self.draft.replies.is_empty()
             || self.local.unsaved(&self.draft.text)
@@ -98,6 +99,9 @@ impl App {
                 .id_salt("unsaved-drafts")
                 .max_height(height)
                 .show(ui, |ui| {
+                    if self.export.saving() {
+                        ui.weak("会话正在导出，关闭窗口可能会中断保存。");
+                    }
                     if pending {
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
@@ -119,7 +123,7 @@ impl App {
                                 back = Some(entry.location.clone());
                             }
                         }
-                    } else if !pending {
+                    } else if !pending && !self.export.saving() {
                         ui.weak("已没有待处理的草稿。");
                     }
                 });
@@ -145,4 +149,14 @@ impl App {
             self.closing = State::Idle;
         }
     }
+}
+
+#[test]
+fn an_unfinished_export_is_kept_visible_when_the_window_closes() {
+    let (mut app, _rx, _tx, _dir) = super::tests::test_app(&Context::default());
+    assert!(!app.needs_close_review());
+    app.export = export_ui::State::Saving;
+    assert!(app.needs_close_review());
+    app.export = export_ui::State::Saved("记录.md".into());
+    assert!(!app.needs_close_review());
 }

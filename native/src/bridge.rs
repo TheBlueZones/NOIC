@@ -49,6 +49,7 @@ pub enum Action {
     Send(Value, Recipient),
     Unqueue(Value),
     Branch(u64),
+    Export(api::export::Export),
     Picture(String),
     Session(&'static str, Value),
     Flag(String, &'static str, bool),
@@ -88,6 +89,7 @@ pub enum Update {
     Sent,
     Withdrawn(Value, Vec<(String, Photo)>),
     Branched(String),
+    Exported(Result<std::path::PathBuf, String>),
     Recovering(bool),
     Offline(String),
     Rejected(String),
@@ -415,6 +417,13 @@ impl Worker {
                 self.watch(id, None)?;
                 self.sink.send(Update::Overview(self.overview()?));
             }
+            Action::Export(target) => {
+                // The save dialog already committed to this session. Let navigation proceed independently.
+                let (api, id, sink) = (self.api.clone(), self.id.clone(), self.sink.clone());
+                std::thread::spawn(move || {
+                    sink.send_global(Update::Exported(target.save(&api, id.as_deref())));
+                });
+            }
             Action::Picture(name) => {
                 let _ = self
                     .background
@@ -623,6 +632,19 @@ mod tests {
             assert_eq!(worker.handle(action).unwrap_err(), "会话已更改，消息未发送");
             assert_eq!(worker.id, id);
         }
+    }
+
+    #[test]
+    fn export_rejection_follows_the_save_panel_across_views() {
+        let (mut worker, rx) = without_workers();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("会话.md");
+        let target = api::export::Export::new("original", file.clone(), api::export::Format::Markdown).unwrap();
+        worker.id = Some("switched".into());
+        worker.handle(Action::Export(target)).unwrap();
+        let event = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(event, (u64::MAX, Update::Exported(Err(_)))));
+        assert!(!file.exists());
     }
 
     #[test]
