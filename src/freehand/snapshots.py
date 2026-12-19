@@ -621,11 +621,15 @@ class Snapshots:
         current = self._tree(now, [path for path, *_ in steps])
         changes = [(_status(current.get(path), result), path) for path, _, result, _ in steps]
         self._check_restore(changes)
+        # Remove reviewed leaves before converting the directory containing them back into a file.
+        for path, _, result, _ in steps:
+            if result is None:
+                self._remove(path)
         by_source: dict[str, list[str]] = {}
         for path, _, result, source in steps:
             if result is None:
-                self._remove(path)
-            elif isinstance(result, bytes):
+                continue
+            if isinstance(result, bytes):
                 self._clear_dir(path)
                 (self.workdir / path).parent.mkdir(parents=True, exist_ok=True)
                 (self.workdir / path).write_bytes(result)
@@ -667,29 +671,49 @@ class Snapshots:
             raise error
 
         checked: set[Path] = set()
+        removing = {self.workdir / path for status, path in changes if status == "A"}
+        outside = None
         try:
-            for _, path in changes:
+            for status, path in changes:
                 target = self.workdir / path
-                # Old file paths can now be inside a repository, even when that repository is not selected.
-                for parent in target.parents:
-                    if parent == self.workdir or parent in checked:
+                # Walk down from the work tree. Do not inspect or write through a replaced ancestor.
+                for parent in reversed(target.parents):
+                    if parent in checked or not parent.is_relative_to(self.workdir) or parent == self.workdir:
+                        continue
+                    if parent.is_symlink() or parent.exists() and not parent.is_dir():
+                        if parent not in removing:
+                            outside = parent
                         break
                     check(parent)
                     checked.add(parent)
-                if target.is_dir() and not target.is_symlink():
-                    # Do not follow links: removing a link does not remove the repository it points to.
-                    for directory, _, _ in os.walk(target, onerror=unreadable, followlinks=False):
-                        check(Path(directory))
+                else:
+                    if target.is_symlink() or not target.is_dir():
+                        # A deletion in the snapshot can mask a newer, ignored file at the same path.
+                        if status == "D" and (target.is_symlink() or target.exists()):
+                            outside = target
+                        continue
+                    # A directory can contain ignored data and files omitted from a selective restore.
+                    for directory, folders, files in os.walk(target, onerror=unreadable, followlinks=False):
+                        here = Path(directory)
+                        check(here)
+                        children = itertools.chain(files, (name for name in folders if (here / name).is_symlink()))
+                        for name in children:
+                            child = here / name
+                            if child not in removing:
+                                outside = child
         except OSError as exc:
             raise SnapshotError(f"Cannot check restore paths: {exc}. "
                                 "No files were changed; checkpoints were kept.") from None
+        if outside is not None:
+            name = outside.relative_to(self.workdir).as_posix()
+            raise SnapshotError(f"Cannot replace {name}: the path is outside the restore selection. "
+                                "No files were changed; checkpoints were kept. Move it aside first.")
 
     def _remove(self, path: str) -> None:
-        import shutil
         target = self.workdir / path
         try:
             if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target)
+                self._clear_dir(path)
             else:
                 target.unlink()
         except FileNotFoundError:
@@ -700,22 +724,28 @@ class Snapshots:
             parent = parent.parent
 
     def _clear_dir(self, path: str) -> None:
-        import shutil
         target = self.workdir / path
-        if target.is_dir() and not target.is_symlink():
-            shutil.rmtree(target)
+        if target.is_symlink() or not target.is_dir():
+            return
+        # Never recursively delete files that appeared between preview and checkout.
+        try:
+            for directory, _, _ in os.walk(target, topdown=False, followlinks=False):
+                Path(directory).rmdir()
+            if target.exists():
+                target.rmdir()
+        except OSError as exc:
+            raise SnapshotError(f"Cannot replace directory {path}: {exc}. Checkpoints were kept.") from None
 
     def _restore(self, commit: str, changes: list[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
         if changes is None:
             changes = self.changes_since(commit)
         self._check_restore(changes)
-        to_checkout: list[str] = []
         for status, path in changes:
             if status == "A":
                 self._remove(path)
-            else:
-                self._clear_dir(path)
-                to_checkout.append(path)
+        to_checkout = [path for status, path in changes if status != "A"]
+        for path in to_checkout:
+            self._clear_dir(path)
         for i in range(0, len(to_checkout), 200):
             self._git("checkout", commit, "--", *(f":(literal){p}" for p in to_checkout[i:i + 200]))
         return changes

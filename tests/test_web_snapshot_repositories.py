@@ -76,3 +76,44 @@ def test_rewind_preview_explains_why_only_the_conversation_can_go_back(project, 
     page.wait_for("!dialog.open && input.value.includes('Update the homepage')")
     assert contents(c.cwd) == before and c.snaps.entries() == entries
     assert not c.messages() and not page.exceptions and c.agent.meta["model_calls"] == 0
+
+
+@pytest.mark.parametrize("risk,warning", [
+    ("directory", "未选中的文件"),
+    ("overlap", "工作时段重叠"),
+    ("missing", "快照索引不可用"),
+])
+def test_file_recovery_explains_unreviewed_edits_in_chinese(project, chrome_page, risk, warning):
+    from test_rewind_preview import conversation, message
+    c, page = conversation(project), chrome_page
+    file = c.cwd / "review.txt"
+    file.write_text("before")
+    start_turn = message(c, "修改说明")
+    if risk == "overlap":
+        peer = conversation(project)
+        other = peer.snaps.checkpoint("修改同一个文件")
+        file.write_text("both")
+        peer.report_changes(other)
+        project.hub.remove(peer.dir.name)
+    elif risk == "directory":
+        file.unlink()
+        file.mkdir()
+        (file / "notes.pyc").write_text("kept outside snapshots")
+    else:
+        file.write_text("changed")
+    c.report_changes(start_turn)
+    c.mine()
+    if risk == "missing":
+        (c.snaps.git_dir / "turns.sqlite3").unlink()
+    before, entries = contents(c.cwd), c.snaps.entries()
+    start(page, project, c.dir.name)
+    page.wait_for("view.stream?.readyState === EventSource.OPEN && sessionReady === null")
+    set_language(page, "zh")
+    open_changes(page)
+    click(page, ".undo-these")
+    page.wait_for("dialog.open && Boolean(dialog.querySelector('.row button:last-child'))")
+    click(page, "#dialog .row button:last-child")
+    page.wait_for("!dialog.open && document.querySelector('#notice').textContent.length > 5")
+    assert warning in page.eval("document.querySelector('#notice').textContent")
+    assert contents(c.cwd) == before and c.snaps.entries() == entries
+    assert not page.exceptions

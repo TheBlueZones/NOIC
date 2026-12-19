@@ -248,6 +248,17 @@
   };
   // strings with a number or a name in them
   const patterns = [
+    [new RegExp("^(?:The files could not be restored: )?Cannot replace ([\\s\\S]+): "
+      + "the path is outside the restore selection\\. No files were changed; checkpoints were kept\\. "
+      + "Move it aside first\\.$"),
+    "无法还原：操作会覆盖未选中的文件或目录「$1」。请先移走该项。文件和检查点均已保留。"],
+    [new RegExp("^(?:The files could not be restored: )?Another session overlapped this turn in the same folder\\. "
+      + "Authorship is ambiguous\\. Review the diff and restore individual changes in Git, "
+      + "or use separate worktrees for parallel work\\.$"),
+    "同一目录内有其他会话的工作时段重叠，无法分清各自的改动。请在 Git 中核对差异，逐项还原。"],
+    [new RegExp("^(?:The files could not be restored: )?The snapshot timing index is unavailable\\. "
+      + "File authorship cannot be established\\. Review individual changes in Git\\.$"),
+    "快照索引不可用，无法确定改动来自哪个会话。请在 Git 中逐项核对。"],
     [new RegExp("^(?:The files could not be restored: )?Cannot restore files: nested Git repository at "
       + "([\\s\\S]+)\\. The checkpoint does not contain its files or history\\. "
       + "No files were changed; checkpoints were kept\\. "

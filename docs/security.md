@@ -28,6 +28,8 @@ boundary around NOIC, and inside it every decision is the model's.
   order of start and finish events. It contains no prompts, conversation titles or file contents.
   Removing the index disables automatic recovery of those turns. For older turns NOIC can check only the
   session records still available. Keep independent tasks in separate worktrees.
+  When a file has become a directory, recovery checks its contents before replacing it. Move any ignored
+  or unselected files aside first. Forcing a merge conflict does not override that check.
 - **Local files.** `~/.noic` is private to you (mode 0700). Credentials (the sign-in and saved API keys) are
   stored in `~/.noic/auth.json` (mode 0600). Commands run as you, so they can read it too. Sessions in
   `~/.noic/sessions/` are plain text and contain everything the model saw, including any secret a command printed.

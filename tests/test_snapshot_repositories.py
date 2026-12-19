@@ -213,3 +213,114 @@ def test_repository_marker_uses_the_filesystems_case_rules(workspace):
     with pytest.raises(SnapshotError, match="nested Git repository.*inner"):
         snaps.undo(require_end=True)
     assert contents(inner) == before and snaps.entries() == entries
+
+
+@pytest.mark.parametrize("operation", ["undo", "force", "preview", "restore", "selected"])
+def test_directory_replacing_a_file_never_loses_unreviewed_contents(workspace, operation):
+    snaps, work = workspace, workspace.workdir
+    (work / ".gitignore").write_text("*.local\n")
+    start = snaps.checkpoint("replace a file with a directory")
+    target = work / "a.txt"
+    target.unlink()
+    target.mkdir()
+    (target / "generated").write_text("part of the turn")
+    (work / "added").write_text("unrelated change")
+    finish(snaps, start)
+    (target / "note.local").write_text("unsaved private notes")
+    before, entries = contents(work), snaps.entries()
+    with pytest.raises(SnapshotError, match="outside the restore"):
+        if operation == "selected":
+            snaps.restore_paths(start, ["a.txt", "added"])
+        elif operation == "restore":
+            snaps.restore(start)
+        elif operation == "preview":
+            snaps.preview_restore_to(start)
+        else:
+            snaps.undo(force=operation == "force")
+    assert contents(work) == before and snaps.entries() == entries
+
+
+def test_selective_restore_cannot_replace_a_directory_with_unselected_children(workspace):
+    snaps, work = workspace, workspace.workdir
+    start = snaps.checkpoint("change a file into a folder")
+    target = work / "a.txt"
+    target.unlink()
+    (target / "nested").mkdir(parents=True)
+    (target / "nested" / "note").write_text("stay")
+    finish(snaps, start)
+    before = contents(work)
+    with pytest.raises(SnapshotError, match="outside the restore"):
+        snaps.restore_paths(start, ["a.txt"])
+    assert contents(work) == before
+    snaps.undo()
+    assert target.read_text() == "before\n"
+
+
+def test_a_missing_child_is_not_written_through_a_replaced_parent(workspace):
+    snaps, work = workspace, workspace.workdir
+    folder = work / "section"
+    folder.mkdir()
+    (folder / "note.txt").write_text("old")
+    start = snaps.checkpoint("remove folder")
+    (folder / "note.txt").unlink()
+    folder.rmdir()
+    finish(snaps, start)
+    library = work.parent / "library"
+    library.mkdir()
+    (library / "note.txt").write_text("keep")
+    folder.symlink_to(library, target_is_directory=True)
+    with pytest.raises(SnapshotError, match="outside the restore"):
+        snaps.restore_paths(start, ["section/note.txt"])
+    assert folder.is_symlink() and (library / "note.txt").read_text() == "keep"
+
+
+def test_a_reviewed_conversion_between_a_folder_and_a_file_remains_reversible(workspace):
+    snaps, work = workspace, workspace.workdir
+    folder = work / "section"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "note.txt").write_text("old")
+    start = snaps.checkpoint("replace a directory with a file")
+    (folder / "sub" / "note.txt").unlink()
+    (folder / "sub").rmdir()
+    folder.rmdir()
+    folder.write_text("single")
+    finish(snaps, start)
+    with pytest.raises(SnapshotError, match="outside the restore"):
+        snaps.restore_paths(start, ["section/sub/note.txt"])
+    assert folder.read_text() == "single"
+    snaps.undo()
+    assert (folder / "sub" / "note.txt").read_text() == "old"
+
+
+def test_an_untracked_file_arriving_after_the_path_check_is_never_recursively_deleted(workspace, monkeypatch):
+    snaps, work = workspace, workspace.workdir
+    start = snaps.checkpoint("remove old file")
+    target = work / "a.txt"
+    target.unlink()
+    target.mkdir()
+    finish(snaps, start)
+    check = snaps._check_restore
+
+    def after_review(changes):
+        check(changes)
+        (target / "late.txt").write_text("newer data")
+
+    monkeypatch.setattr(snaps, "_check_restore", after_review)
+    with pytest.raises(SnapshotError, match="Cannot replace directory"):
+        snaps.undo()
+    assert (target / "late.txt").read_text() == "newer data"
+    assert snaps.entries()[-1]["commit"] == start
+
+
+def test_ignored_file_created_after_a_tracked_deletion_is_not_overwritten(workspace):
+    snaps, work = workspace, workspace.workdir
+    start = snaps.checkpoint("delete a tracked file")
+    target = work / "a.txt"
+    target.unlink()
+    (work / ".gitignore").write_text("a.txt\n")
+    finish(snaps, start)
+    target.write_text("ignored replacement")
+    before = contents(work)
+    with pytest.raises(SnapshotError, match="outside the restore"):
+        snaps.undo(force=True)
+    assert contents(work) == before
