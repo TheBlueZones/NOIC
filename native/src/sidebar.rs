@@ -829,11 +829,16 @@ impl App {
                         }
                     });
                 ui.add_space(6.);
-                if ripple::nav(ui, "inbox", "已归档", "", self.show_archive) {
-                    self.show_archive = true;
-                    self.archive = Value::Null;
-                    request = Some(Action::Archived);
-                }
+                ui.columns(2, |cols| {
+                    if ripple::nav(&mut cols[0], "gear", "设置", "", self.preferences.open) {
+                        self.preferences.show(ctx, false);
+                    }
+                    if ripple::nav(&mut cols[1], "inbox", "已归档", "", self.show_archive) {
+                        self.show_archive = true;
+                        self.archive = Value::Null;
+                        request = Some(Action::Archived);
+                    }
+                });
             });
         if let Some(action) = request {
             self.dispatch(action);

@@ -26,6 +26,7 @@ fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) -> View {
     };
     let output = ctx.run(input, |ctx| {
         app.updates(ctx);
+        app.preference_keys(ctx);
         if app.sidebar {
             app.sidebar(ctx);
         }
@@ -166,6 +167,88 @@ fn a_signed_out_user_can_copy_the_bundled_login_command_without_losing_a_draft()
     assert!(copied.has("已复制"));
     click(&ctx, &mut app, copied.get("刷新").center());
     assert!(matches!(rx.try_recv(), Ok((0, Action::Refresh))));
+}
+
+#[test]
+fn preferences_shortcuts_and_zoom_do_not_send_or_change_the_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.draft.text = "未完成的想法".into();
+    frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("界面缩放") && view.has("100%"));
+    frame(&ctx, &mut app, vec![key(Key::Equals, Modifiers::COMMAND)]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("110%") && (ctx.zoom_factor() - 1.1).abs() < 0.001);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("native-zoom")).unwrap().trim(),
+        "110"
+    );
+    frame(&ctx, &mut app, vec![key(Key::Num0, Modifiers::COMMAND)]);
+    frame(&ctx, &mut app, vec![key(Key::Slash, Modifiers::COMMAND)]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("切换侧栏") && (ctx.zoom_factor() - 1.).abs() < 0.001);
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("快捷键"));
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.draft.text, "未完成的想法");
+}
+
+#[test]
+fn system_theme_changes_are_observed_while_running_and_manual_override_stays_pinned() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    let mut refresh = |theme: Option<&str>, system: egui::Theme| {
+        if let Some(value) = theme {
+            tx.send((0, Update::Overview(json!({"theme":value,"ready":true}))))
+                .unwrap();
+        }
+        let input = RawInput {
+            system_theme: Some(system),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.updates(ctx));
+        assert_eq!(app.dark, ctx.style().visuals.dark_mode);
+        assert_eq!(app.palette.base, ctx.style().visuals.panel_fill);
+        app.dark
+    };
+    assert!(refresh(Some("system"), egui::Theme::Dark));
+    assert!(!refresh(None, egui::Theme::Light));
+    assert!(refresh(None, egui::Theme::Dark));
+    assert!(!refresh(Some("light"), egui::Theme::Dark));
+    assert!(!refresh(None, egui::Theme::Light));
+    assert!(!refresh(None, egui::Theme::Dark));
+}
+
+#[test]
+fn settings_live_in_the_footer_and_only_apply_explicit_changes() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"theme":"dark","ready":false,"login_method":"chatgpt","model":"Offline model"});
+    app.draft.text = "本地输入不发送".into();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.get("设置").top() > 940.);
+    click(&ctx, &mut app, view.get("设置").center());
+    let prefs = frame(&ctx, &mut app, vec![]);
+    assert!(prefs.has("本机保存文字草稿") && prefs.has("跟随系统"));
+    assert!(rx.try_recv().is_err());
+    let prefs = click(&ctx, &mut app, prefs.get("跟随系统").center());
+    let Ok((_, Action::Global("settings", body))) = rx.try_recv() else {
+        panic!("missing explicit theme change")
+    };
+    assert_eq!(body, json!({"key":"web_theme","value":"system"}));
+    let prefs = click(&ctx, &mut app, prefs.get("快捷键").center());
+    assert!(prefs.has("在当前对话中查找") && prefs.has("切换侧栏"));
+    let prefs = click(&ctx, &mut app, prefs.get("连接").center());
+    assert!(prefs.has("Offline model") && prefs.has("刷新连接状态"));
+    assert!(rx.try_recv().is_err() && !app.sending);
+    click(&ctx, &mut app, prefs.get("刷新连接状态").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::RefreshDefaults))));
+    assert!(rx.try_recv().is_err() && !app.sending);
+    assert_eq!(app.draft.text, "本地输入不发送");
 }
 
 #[test]

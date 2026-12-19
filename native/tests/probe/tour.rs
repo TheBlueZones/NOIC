@@ -153,6 +153,18 @@ const EVIDENCE: &[Step] = &[
 
 const STEPS: &[Step] = &[
     Shot("start", "新建对话"),
+    Click("设置"),
+    Shot("preferences", "本机保存文字草稿"),
+    Shortcut(Key::Equals),
+    Shot("preferences-scale", "110%"),
+    Shortcut(Key::Num0),
+    See("100%"),
+    Click("连接"),
+    Click("刷新连接状态"),
+    Shot("preferences-connection", "已刷新"),
+    Shortcut(Key::Slash),
+    Shot("preferences-shortcuts", "在当前对话中查找"),
+    Press(Key::Escape),
     Click("@plus"),
     Shot("project", "新建项目"),
     Click("创建"),
@@ -346,6 +358,9 @@ const STEPS: &[Step] = &[
     See("1"),
     See("这是一条离线测试回复。"),
     Resize,
+    Shortcut(Key::Comma),
+    Shot("compact-preferences", "界面缩放"),
+    Press(Key::Escape),
     Click("@plus"),
     Shot("compact-project", "新建项目"),
     Press(Key::Escape),
@@ -820,11 +835,22 @@ impl App {
                     }
                     if matches!(*name, "start" | "main-menu") {
                         assert!(
-                            !controls.iter().any(|(s, _)| {
-                                matches!(s.as_str(), "设置" | "@gear" | "本地工作区" | "@activity")
-                            }),
-                            "unexpected sidebar footer"
+                            !controls
+                                .iter()
+                                .any(|(s, _)| matches!(s.as_str(), "本地工作区" | "@activity")),
+                            "unexpected workspace or activity footer"
                         );
+                        // Keep preferences on the archive row without taking height from the conversation list.
+                        let one = |label: &str| {
+                            let mut hits = controls.iter().filter(|(name, _)| name == label);
+                            let center = hits.next().expect("missing sidebar control").1;
+                            assert!(hits.next().is_none(), "duplicate {label}");
+                            center
+                        };
+                        let prefs = one("设置");
+                        let archive = one("已归档");
+                        assert!(one("@gear").x < prefs.x && prefs.x < archive.x);
+                        assert!((prefs.y - archive.y).abs() < 4.);
                     }
                     if *name == "studio-source" {
                         assert!(

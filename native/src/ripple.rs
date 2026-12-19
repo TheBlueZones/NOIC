@@ -52,6 +52,7 @@ pub fn palette(ui: &Ui) -> Palette {
 }
 
 pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
+    ctx.set_theme(if dark { egui::Theme::Dark } else { egui::Theme::Light });
     let p = Palette::new(dark);
     let mut v = if dark {
         egui::Visuals::dark()

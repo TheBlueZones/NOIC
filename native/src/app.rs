@@ -24,6 +24,8 @@ mod library;
 mod local_state;
 #[path = "navigation.rs"]
 mod navigation;
+#[path = "preferences.rs"]
+mod preferences;
 #[path = "queue.rs"]
 mod queue;
 #[path = "quote.rs"]
@@ -38,6 +40,8 @@ mod signin;
 mod transcript;
 #[path = "turn_result.rs"]
 mod turn_result;
+#[path = "zoom.rs"]
+mod zoom;
 use search::Field;
 use sidebar::{History, Projects};
 
@@ -141,6 +145,8 @@ pub struct App {
     bridge: Bridge,
     home: Value,
     signin: signin::SignIn,
+    preferences: preferences::Preferences,
+    zoom: zoom::Zoom,
     chat: Conversation,
     navigation: navigation::Navigation,
     archive: Value,
@@ -214,6 +220,7 @@ impl App {
             probe: window::Probe::default(),
             home: Value::Null,
             signin: Default::default(),
+            preferences: Default::default(),
             chat: Conversation::default(),
             navigation: Default::default(),
             archive: Value::Null,
@@ -232,6 +239,7 @@ impl App {
             next_poll: Instant::now(),
             selection: Default::default(),
             drafts: Default::default(),
+            zoom: zoom::Zoom::load(ctx, &home),
             local: drafts::Drafts::new(&home),
             draft: Default::default(),
             paste: crate::paste::Paste::new(ctx),
@@ -282,6 +290,7 @@ impl App {
         }
         self.disconnected = true;
         self.signin = Default::default();
+        self.preferences.refreshed(false);
         self.library.close();
         self.error = err;
         self.sending = false;
@@ -407,15 +416,7 @@ impl App {
         while let Some(msg) = self.bridge.next() {
             match msg {
                 Update::Overview(data) => {
-                    let dark = match text(&data["theme"]) {
-                        "light" => false,
-                        "system" => ctx.system_theme() != Some(egui::Theme::Light),
-                        _ => true,
-                    };
-                    if dark != self.dark {
-                        self.dark = dark;
-                        self.palette = style(ctx, dark);
-                    }
+                    self.preferences.refreshed(true);
                     if data["ready"] == true
                         && (self.error == LOGIN_HINT || self.error.starts_with("Not signed in"))
                     {
@@ -463,7 +464,10 @@ impl App {
                 }
                 Update::Tasks(Err(e)) => self.task_error = e,
                 Update::SignIn(op, reply) => self.signin_reply(ctx, op, reply),
-                Update::DefaultsFailed => self.error = "未能读取新的连接设置，请刷新".into(),
+                Update::DefaultsFailed => {
+                    self.preferences.refreshed(false);
+                    self.error = "未能读取新的连接设置，请刷新".into();
+                }
                 Update::Snapshot(data) => {
                     let id = text(&data["state"]["id"]);
                     if self.sending
@@ -579,6 +583,7 @@ impl App {
                 }
             }
         }
+        self.apply_appearance(ctx);
         self.cards.index(&self.chat);
     }
 
@@ -598,7 +603,12 @@ impl App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if !self.sidebar && tool(ui, "side", "展开侧栏  ⌘B") {
+                    let hint = if cfg!(target_os = "macos") {
+                        "展开侧栏  ⌘B"
+                    } else {
+                        "展开侧栏  Ctrl+B"
+                    };
+                    if !self.sidebar && tool(ui, "side", hint) {
                         self.sidebar = true;
                     }
                     let title = if self.title.is_empty() {
@@ -1286,6 +1296,7 @@ impl App {
     }
 
     fn panels(&mut self, ctx: &Context) {
+        self.preferences_panel(ctx);
         self.signin_panel(ctx);
         self.project_dialog(ctx);
         self.branch_dialog(ctx);
@@ -1613,6 +1624,7 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
+        self.preference_keys(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && (self.workbench.prevent_leave() || !self.cards.close())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2027,6 +2039,7 @@ mod tests {
             probe: window::Probe::default(),
             home: Value::Null,
             signin: Default::default(),
+            preferences: Default::default(),
             chat: Conversation::default(),
             navigation: Default::default(),
             archive: Value::Null,
@@ -2045,6 +2058,7 @@ mod tests {
             next_poll: Instant::now(),
             selection: Default::default(),
             drafts: Default::default(),
+            zoom: zoom::Zoom::load(ctx, dir.path()),
             local: drafts::Drafts::new(dir.path()),
             draft: Default::default(),
             paste: crate::paste::Paste::new(ctx),

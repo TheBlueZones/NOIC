@@ -91,6 +91,7 @@ impl SignIn {
 
 impl App {
     pub(super) fn begin_signin(&mut self) {
+        self.preferences.open = false;
         self.signin.open = true;
         if self.signin.request.is_some() || self.signin.attempt.is_some() {
             return;
