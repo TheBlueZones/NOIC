@@ -211,8 +211,10 @@ class Controller:
         self.stopping = False
         self._interrupted_event: dict[str, Any] | None = None
         self.worker: threading.Thread | None = None
-        self.queued: list[str] = []
         self.waiting: list[dict[str, Any]] = []
+        self._waiting_images: dict[str, bytes] = {}
+        # The native preview route expects numeric names. Avoid reusing stale URLs when a session reopens.
+        self._picture_serial = 100_000_000_000 + uuid.uuid4().int % 800_000_000_000
         self.deferred: list[tuple[str, list[tuple[str, bytes]]]] = []
         self.shell_proc: list[Any] | None = None       # the `!command` running, for Esc to stop
         self.shell_cancel: threading.Event | None = None
@@ -351,7 +353,7 @@ class Controller:
         cfg, m = self.agent.cfg, self.agent.meta
         info = session.info(self.dir)
         with self.lock:
-            queued, waiting = list(self.queued), list(self.waiting)
+            queued, waiting = self.queued, list(self.waiting)
         return {"id": self.dir.name, "title": info.get("title") or "", "cwd": str(self.cwd), "busy": self.busy,
                 "project": session.project_path(info), "stopping": self.stopping,
                 "retry": self.retry, "transport_notice": self.transport_notice,
@@ -577,6 +579,19 @@ class Controller:
         threading.Thread(target=read, name="freehand-tail", daemon=True).start()
 
     # ---- turns ---------------------------------------------------------------------------------------------------- #
+    @property
+    def queued(self) -> list[str]:
+        return [entry["text"] for entry in self.waiting]
+
+    def queued_picture(self, name: str) -> bytes | None:
+        with self.lock:
+            return self._waiting_images.get(name)
+
+    def _remove_waiting(self, entry: dict[str, Any]) -> None:
+        self.waiting.remove(entry)
+        for image in entry["images"]:
+            self._waiting_images.pop(image["picture"], None)
+
     def send(self, text: str, images: list[tuple[str, bytes]] | None = None, mode: str = "steer") -> str:
         """Start a turn, steer the running one, or defer a separate turn until it finishes.
         Returns "started" or "queued". Raises ControlError when there is nothing to sign a request with."""
@@ -588,14 +603,17 @@ class Controller:
         text = text or "(see the image)"
         with self.lock:
             if self.busy:
-                parts = [image_part(data) for _, data in images or []]
-                attachments = [{"name": name, "picture": export.store_image(self.dir / ".state" / "queue", data).name}
-                               for name, data in images or []]
-                self.queued.append(text)
+                attachments = []
+                for name, data in images or []:
+                    self._picture_serial += 1
+                    picture = f"{self._picture_serial}{export.image_suffix(data)}"
+                    self._waiting_images[picture] = data
+                    attachments.append({"name": name, "picture": picture})
                 self.waiting.append({"id": uuid.uuid4().hex, "text": text, "mode": mode, "images": attachments})
                 if mode == "queue":
                     self.deferred.append((text, list(images or [])))
                 else:
+                    parts = [image_part(data) for _, data in images or []]
                     self.agent.queue_message(text, [p for p in parts if p])
                 self.emit({"type": "queue_changed", "state": self.state()})
                 return "queued"
@@ -618,11 +636,10 @@ class Controller:
 
     def forget_waiting(self, text: str, mode: str, latest: bool = False) -> dict[str, Any] | None:
         """Delivery and withdrawal must not consume an identical message queued in the other mode."""
-        indices = range(len(self.waiting) - 1, -1, -1) if latest else range(len(self.waiting))
-        entry = next((self.waiting.pop(i) for i in indices
-                      if self.waiting[i]["text"] == text and self.waiting[i]["mode"] == mode), None)
-        if entry is not None and text in self.queued:
-            self.queued.remove(text)
+        entries = reversed(self.waiting) if latest else iter(self.waiting)
+        entry = next((e for e in entries if e["text"] == text and e["mode"] == mode), None)
+        if entry is not None:
+            self._remove_waiting(entry)
         return entry
 
     def unqueue(self, text: str, queue_id: str = "") -> None:
@@ -639,11 +656,9 @@ class Controller:
                               if (deferred[i]["id"] == queue_id if queue_id else self.deferred[i][0] == text)), None)
                 if index is not None:
                     del self.deferred[index]
-                    removed = deferred[index] if index < len(deferred) else None
-                    if removed:
-                        self.waiting.remove(removed)
-                    self.queued.remove(text)
-                    self.emit({"type": "unqueued", "text": text, "queue_id": removed["id"] if removed else None,
+                    removed = deferred[index]
+                    self._remove_waiting(removed)
+                    self.emit({"type": "unqueued", "text": text, "queue_id": removed["id"],
                                "state": self.state()})
                     return
             if entry is not None:
@@ -700,7 +715,7 @@ class Controller:
                 pending = self.agent.take_pending()
                 steer_names = iter(img.get("name") or "image" for e in self.waiting
                                    if e.get("mode") == "steer" for img in e.get("images") or [])
-                queued_left = list(self.queued)
+                queued_left = self.queued
                 returned_texts: list[str] = []
                 returned_images: list[dict[str, Any]] = []
                 for queued_text, parts in pending:
@@ -719,8 +734,8 @@ class Controller:
                 if returned_texts or returned_images:
                     # A failed turn returns undelivered follow-ups so none stay stranded in the inbox or vanish.
                     self.emit({"type": "returned", "texts": returned_texts, "images": returned_images})
-                self.queued.clear()
                 self.waiting.clear()
+                self._waiting_images.clear()
                 self.deferred.clear()
                 problem = self.apply_pending()
                 state = self.state()

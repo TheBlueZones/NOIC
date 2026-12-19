@@ -364,10 +364,14 @@ def store_parts(d: Path, parts: list[dict[str, Any]]) -> list[str]:
     return names
 
 
+def image_suffix(data: bytes) -> str:
+    suffixes = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+    return suffixes.get(image_mime(data), ".bin")
+
+
 def store_image(d: Path, data: bytes, *, after: int | None = None) -> Path:
     folder = d / "images"
-    suffixes = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
-    ext = suffixes.get(image_mime(data), ".bin")
+    ext = image_suffix(data)
     number = (_last_picture(d) if after is None else after) + 1
     while True:
         path = folder / f"{number:04d}{ext}"

@@ -109,6 +109,30 @@ class ApiError(Exception):
         self.status, self.payload = status, {"error": message, "code": code, **extra}
 
 
+def saved_picture(c: Controller, name: str, limit: int) -> bytes:
+    path = export.stored_image(c.dir, name)
+    if path is not None:
+        try:
+            size = path.stat().st_size
+            if size > limit:
+                raise ApiError(413, f"An image is larger than {limit // 1_000_000} MB.")
+            with path.open("rb") as f:
+                data = f.read(size + 1)
+            if len(data) == size:
+                return data
+        except OSError:
+            pass
+    raise ApiError(404, "An image of that message is no longer there.")
+
+
+def checked_picture(name: str, data: bytes) -> tuple[str, bytes]:
+    if len(data) > IMAGE_MAX:
+        raise ApiError(413, f"{name} is larger than 4 MB.")
+    if not attachments.image_mime(data):
+        raise ApiError(400, f"{name} is not a PNG, JPEG, GIF or WebP image.")
+    return name, data
+
+
 # A reply may point at a document, not launch a program. Unknown types can still be revealed or downloaded.
 PREVIEW_FILES = {".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".heic"}
 OPEN_FILES = PREVIEW_FILES | {".txt", ".md", ".csv", ".tsv", ".json", ".log", ".rtf", ".docx", ".xlsx", ".pptx",
@@ -799,16 +823,6 @@ class Hub:
         project = c.agent.cfg.get("project_instructions", True) is not False
         return usercommands.expand(c.cwd, text, project, PAGE_COMMANDS) or text
 
-    def pictures(self, c: Controller, names: Any) -> list[tuple[str, bytes]]:
-        """Images kept with the session, by name, to send again (a message tried again or edited)."""
-        found = []
-        for name in (names if isinstance(names, list) else [])[:IMAGES_MAX]:
-            path = export.stored_image(c.dir, str(name))
-            if path is None:
-                raise ApiError(404, "An image of that message is no longer there.")
-            found.append((str(name), path.read_bytes()))
-        return found
-
     def create(self, cwd: Path | None, worktree: Any = None) -> Controller:
         """A new session in *cwd*, started as the terminal interface starts one: whether the folder's AGENTS.md and
         skills are loaded follows whether it is trusted, and a folder nobody has decided about is asked about first
@@ -1045,14 +1059,16 @@ class Handler(BaseHTTPRequestHandler):
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
-            folder = hub.controller(parts[2]).dir
+            c = hub.controller(parts[2])
             if parts[3] == "queued-images":
-                folder = folder / ".state" / "queue"
-            path = export.stored_image(folder, parts[4])
-            if path is None:
-                raise ApiError(404, "No such image.")
-            kind = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
-            self.reply(200, path.read_bytes(), kind[path.suffix[1:]], {"Cache-Control": "private, max-age=86400"})
+                body = c.queued_picture(parts[4])
+                if body is None or not (mime := attachments.image_mime(body)):
+                    raise ApiError(404, "No such image.")
+                self.reply(200, body, mime, {"Cache-Control": "no-store"})
+            else:
+                body = saved_picture(c, parts[4], attachments.INPUT_MAX)
+                kind = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
+                self.reply(200, body, kind[parts[4].split(".")[-1]], {"Cache-Control": "private, max-age=86400"})
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "file":
             data, kind = hub.controller(parts[2]).image_file(query.get("path", ""))
             self.reply(200, data, kind, {"Cache-Control": "no-store"})
@@ -1314,21 +1330,25 @@ class Handler(BaseHTTPRequestHandler):
                 linked_file_action(path, action, browser_url=url, editor=str(data.get("editor", "code")))
                 return {"ok": True}
             if action == "message":
+                uploads = data.get("images", [])
+                pictures = data.get("pictures", [])
+                if not isinstance(uploads, list) or not isinstance(pictures, list):
+                    raise ApiError(400, "Expected lists of images and pictures.")
+                if len(uploads) + len(pictures) > IMAGES_MAX:
+                    raise ApiError(400, f"Send at most {IMAGES_MAX} images per message.")
                 images = []
-                for img in (data.get("images") or [])[:IMAGES_MAX]:
+                for img in uploads:
                     try:
                         raw = base64.b64decode(str(img.get("data") or ""), validate=True)
                     except (binascii.Error, ValueError, AttributeError):
                         raise ApiError(400, "An image could not be read.") from None
-                    if len(raw) > IMAGE_MAX:
-                        raise ApiError(413, f"{img.get('name') or 'An image'} is larger than 4 MB.")
-                    images.append((str(img.get("name") or "image"), raw))
-                images += hub.pictures(c, data.get("pictures"))       # kept with the session: sent once more
+                    images.append(checked_picture(str(img.get("name") or "image"), raw))
+                for name in pictures:
+                    images.append(checked_picture(str(name), saved_picture(c, str(name), IMAGE_MAX)))
                 mode = data.get("mode", "steer")
                 if mode not in ("steer", "queue"):
                     raise ApiError(400, "Message mode must be steer or queue.")
-                return {"result": c.send(hub.expand(c, str(data.get("text") or "")),
-                                         images[:IMAGES_MAX], mode=mode)}
+                return {"result": c.send(hub.expand(c, str(data.get("text") or "")), images, mode=mode)}
             if action == "shell":
                 return c.shell(str(data.get("command") or ""), share=data.get("share") is not False)
             if action == "revert-files":

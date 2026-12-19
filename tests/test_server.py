@@ -1262,6 +1262,7 @@ def test_images_sent_while_working_reach_the_next_call_and_history(project, monk
         image = {"name": "shot.png", "data": base64.b64encode(png).decode()}
         assert project.request(at + "/message", {"text": text, "images": [image]}) == (200, {"result": "queued"})
         assert not (c.dir / "images").exists()  # a withdrawn image must not shift history's image numbering
+        queued_name = c.state()["queued_messages"][0]["images"][0]["picture"]
         release.set()
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="the image follow-up")
         assert len(srv.requests) == 2
@@ -1277,6 +1278,8 @@ def test_images_sent_while_working_reach_the_next_call_and_history(project, monk
         followup = [e for e in history if e["type"] == "user"][-1]
         assert followup["images"] == 1 and len(followup["pictures"]) == 1
         assert project.raw(at + "/images/" + followup["pictures"][0])[1] == png
+        assert not (c.dir / ".state" / "queue").exists()
+        assert project.request(at + "/queued-images/" + queued_name)[0] == 404
         entry = [e for e in server.export.journal(c.dir) if e.get("kind") == "user"][-1]
         assert entry["pictures"] == followup["pictures"]
         if delivered.get("pictures"):
@@ -1303,8 +1306,10 @@ def test_queued_images_can_be_withdrawn_or_returned_on_stop(project, mode):
         assert project.request(at + "/unqueue", {"text": "look"})[0] == 200
         assert project.request(at)[1]["state"]["queued"] == []
         assert project.request(at + "/message", body)[1] == {"result": "queued"}
+        name = project.hub.controller(sid).state()["queued_messages"][0]["images"][0]["picture"]
         assert project.request(at + "/interrupt", {})[0] == 200
         wait_until(lambda: any(e["type"] == "idle" for e in seen), what="stop with the image pending")
+        assert project.request(at + "/queued-images/" + name)[0] == 404
         end = next(e for e in seen if e["type"] == "turn_end")
         assert end["not_sent"] == end["give_back"] == ["look"]
         assert end["returned_images"][0]["data"] == data
@@ -1820,8 +1825,13 @@ def test_saved_image_routes_accept_large_numbers_but_never_follow_links(client, 
     folder.mkdir(parents=True, exist_ok=True)
     prefix = f"/api/sessions/{sid}/{route}/"
     (folder / "10000.webp").write_bytes(b"sample")
-    headers, data = client.raw(prefix + "10000.webp")
-    assert data == b"sample" and headers["Content-Type"] == "image/webp"
+    if route == "images":
+        headers, data = client.raw(prefix + "10000.webp")
+        assert data == b"sample" and headers["Content-Type"] == "image/webp"
+    else:
+        # Leftovers from older clients must not be served as previews or deleted.
+        assert client.request(prefix + "10000.webp")[0] == 404
+        assert (folder / "10000.webp").read_bytes() == b"sample"
     for name in ("0.png", "0000.png", "00305.png", "0001.txt"):
         (folder / name).write_bytes(b"invalid")
         assert client.request(prefix + name)[0] == 404
@@ -1881,3 +1891,33 @@ def test_a_turn_that_never_reaches_the_journal_returns_text_and_images_once(clie
     photo = event["returned_images"][0]
     assert photo["name"] == "chart.png" and base64.b64decode(photo["data"]) == png
     assert not any(e["type"] == "returned" for e in seen)
+
+
+def test_invalid_or_too_many_pictures_do_not_queue_a_partial_message(client):
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    c = client.hub.controller(sid)
+    at = f"/api/sessions/{sid}"
+    c.busy = True
+    try:
+        good = {"name": "ok.png", "data": base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()}
+        bad = {"name": "bad.jpg", "data": base64.b64encode(b"<html>not a photo</html>").decode()}
+        for extra in ({"images": [good, bad]}, {"images": 1}, {"pictures": "0001.png"},
+                      {"images": [good] * 9}, {"images": [good], "pictures": ["0001.png"] * 8}):
+            status, _ = client.request(at + "/message", {"text": "with attachments", **extra})
+            assert status == 400, extra
+            assert c.waiting == []
+        folder = c.dir / "images"
+        folder.mkdir(exist_ok=True)
+        path = folder / "0001.png"
+        path.write_bytes(b"not a picture any more")
+        assert client.request(at + "/message", {"pictures": ["0001.png"]})[0] == 400
+        path.write_bytes(b"\x89PNG\r\n\x1a\n")
+        with path.open("r+b") as f:
+            f.truncate(server.IMAGE_MAX + 1)
+        assert client.request(at + "/message", {"pictures": ["0001.png"]})[0] == 413
+        with path.open("r+b") as f:
+            f.truncate(server.attachments.INPUT_MAX + 1)
+        assert client.request(at + "/images/0001.png")[0] == 413
+        assert c.waiting == [] and c.agent.take_pending() == []
+    finally:
+        c.busy = False
