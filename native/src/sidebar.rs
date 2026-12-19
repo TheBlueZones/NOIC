@@ -8,7 +8,7 @@ pub(super) use order::Order;
 #[path = "recent.rs"]
 mod recent;
 use recent::Status;
-pub(super) use recent::{History, elapsed};
+pub(super) use recent::{History, age_minutes, elapsed};
 
 type Groups = BTreeMap<String, Vec<String>>;
 

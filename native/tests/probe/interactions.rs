@@ -1559,3 +1559,100 @@ fn comparing_draft_versions_is_explicit_and_rechecks_both_sides_before_replacing
     assert_eq!(app.local.hint(&app.draft.text), Some("正文已暂存"));
     assert!(!rx.try_iter().any(|(_, m)| matches!(m, Action::Send(_))));
 }
+
+#[test]
+fn saved_drafts_are_previewed_only_on_selection_and_removed_only_after_confirmation() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.tasks = json!({"items":[{"id":"one","title":"Dashboard design"},{"id":"two","title":"Other notes"}]});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "saved copy of other conversation".into();
+    app.leave_draft();
+    app.chat.state = json!({"id":"two"});
+    app.restore_draft();
+    app.draft.text = "keep typing".into();
+    app.draft.replies.push(("Quote".into(), "Answer".into()));
+    app.local.flush(&app.draft.text);
+    let folder = dir.path().join("native-drafts");
+    let unknown = folder.join("manual.txt");
+    std::fs::write(&unknown, "unrelated").unwrap();
+    let count = || {
+        std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|s| s == "txt"))
+            .count()
+    };
+    assert_eq!(count(), 3);
+    app.sidebar = false;
+    frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
+    let act = |a: &mut App, label: &str| {
+        for _ in 0..15 {
+            let view = frame(&ctx, a, vec![]);
+            if let Some((_, r)) = view.0.iter().find(|(s, _)| s == label) {
+                click(&ctx, a, r.center());
+                return frame(&ctx, a, vec![]);
+            }
+            std::thread::yield_now();
+        }
+        panic!("missing {label}")
+    };
+    let view = act(&mut app, "草稿");
+    assert!(!view.has("unrelated") && !view.has("saved copy of other conversation"));
+    let view = act(&mut app, "Dashboard design");
+    assert!(view.has("saved copy of other conversation"));
+    act(&mut app, "删除…");
+    act(&mut app, "取消");
+    assert_eq!(count(), 3);
+    act(&mut app, "删除…");
+    act(&mut app, "确认删除");
+    assert_eq!(count(), 2);
+    assert_eq!(app.draft.text, "keep typing");
+    act(&mut app, "Other notes");
+    act(&mut app, "删除…");
+    act(&mut app, "确认删除");
+    assert!(app.draft.text.is_empty());
+    assert_eq!(app.draft.replies[0].1, "Answer");
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(count(), 1);
+    assert_eq!(std::fs::read_to_string(unknown).unwrap(), "unrelated");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn saved_draft_list_uses_the_full_settings_height_after_loading() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.sidebar = false;
+    let mut rows = vec![];
+    for n in 0..18 {
+        let id = format!("chat{n}");
+        app.chat.state = json!({"id":id});
+        app.restore_draft();
+        app.draft.text = "pending".into();
+        app.leave_draft();
+        rows.push(json!({"id":id,"title":format!("Saved conversation {n}")}));
+    }
+    app.tasks = json!({"items":rows});
+    frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
+    let settings = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, settings.get("草稿").center());
+    let mut shown = 0;
+    for _ in 0..12 {
+        let view = frame(&ctx, &mut app, vec![]);
+        shown = view
+            .0
+            .iter()
+            .filter(|(name, _)| name.starts_with("Saved conversation "))
+            .count();
+        if shown > 5 {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert!(shown > 5, "only {shown} draft rows at desktop size");
+    assert!(shown < 18, "only visible rows should be laid out");
+}

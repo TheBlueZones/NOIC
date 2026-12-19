@@ -15,6 +15,12 @@ const TOO_LARGE: &str = "正文超过 2 MB，未保存本机草稿";
 
 #[path = "draft_review.rs"]
 mod review;
+#[path = "draft_shelf.rs"]
+mod shelf;
+
+fn draft_path(folder: &Path, key: &str) -> PathBuf {
+    folder.join(format!("{:x}.txt", Sha256::digest(key)))
+}
 
 struct Binding {
     key: String,
@@ -31,6 +37,7 @@ pub(super) struct Drafts {
     enabled: bool,
     warning: Option<&'static str>,
     review: Option<review::Review>,
+    shelf: Option<shelf::Shelf>,
 }
 
 fn read(path: &Path) -> Result<String, &'static str> {
@@ -130,6 +137,7 @@ impl Drafts {
             restored: false,
             warning: None,
             review: None,
+            shelf: None,
         }
     }
 
@@ -146,7 +154,7 @@ impl Drafts {
             self.warning = Some(reason);
             return;
         }
-        let path = self.folder.join(format!("{:x}.txt", Sha256::digest(&key)));
+        let path = draft_path(&self.folder, &key);
         let saved = match read(&path) {
             Ok(body) => body,
             Err(e) => {
@@ -176,6 +184,7 @@ impl Drafts {
         match enabled(&self.folder) {
             Err(DISABLED) => {
                 self.enabled = false;
+                self.shelf = None;
                 self.current = None;
                 self.review = None;
                 self.warning = None;

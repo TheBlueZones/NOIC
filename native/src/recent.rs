@@ -188,7 +188,10 @@ fn updated(row: &Value) -> f64 {
 
 pub(super) fn age(row: &Value) -> String {
     let seconds = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs_f64() - updated(row);
-    let minutes = (seconds / 60.) as u64;
+    age_minutes((seconds / 60.) as u64)
+}
+
+pub(in crate::app) fn age_minutes(minutes: u64) -> String {
     match minutes {
         0 => "刚刚".into(),
         1..60 => format!("{minutes}m"),

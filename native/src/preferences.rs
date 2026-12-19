@@ -6,6 +6,7 @@ use egui::{Align, Layout, Modifiers};
 enum Tab {
     #[default]
     General,
+    Drafts,
     Connection,
     Shortcuts,
 }
@@ -210,6 +211,7 @@ impl App {
             ui.horizontal(|ui| {
                 for (tab, label) in [
                     (Tab::General, "通用"),
+                    (Tab::Drafts, "草稿"),
                     (Tab::Connection, "连接"),
                     (Tab::Shortcuts, "快捷键"),
                 ] {
@@ -220,20 +222,29 @@ impl App {
                 });
             });
             ui.separator();
-            ScrollArea::vertical()
-                .id_salt(("settings-tab", self.preferences.tab))
-                .auto_shrink([false, false])
-                .max_height((ctx.content_rect().height() - 214.).clamp(96., 327.))
-                .show(ui, |ui| {
-                    ui.add_space(6.);
-                    match self.preferences.tab {
-                        Tab::General => self.general_preferences(ui),
-                        Tab::Connection => self.connection_preferences(ui),
-                        Tab::Shortcuts => shortcuts(ui),
-                    }
-                });
+            let height = (ctx.content_rect().height() - 214.).clamp(96., 327.);
+            ui.scope(|ui| {
+                // The first pass can contain just a spinner. Reserve the same space on every tab and zoom.
+                ui.set_height(height);
+                let content: fn(&mut Self, &mut Ui) = match self.preferences.tab {
+                    Tab::General => Self::general_preferences,
+                    Tab::Connection => Self::connection_preferences,
+                    Tab::Shortcuts => |_, ui| shortcuts(ui),
+                    Tab::Drafts => return self.draft_shelf(ui, height),
+                };
+                self.hide_shelf();
+                ScrollArea::vertical()
+                    .id_salt(("settings-tab", self.preferences.tab))
+                    .auto_shrink([false, false])
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.add_space(6.);
+                        content(self, ui);
+                    });
+            });
         });
         if close {
+            self.hide_shelf();
             self.preferences.open = false;
             if let Some(id) = self.preferences.focus.take() {
                 ctx.memory_mut(|m| m.request_focus(id));

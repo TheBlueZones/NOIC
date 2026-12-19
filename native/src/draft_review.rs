@@ -17,6 +17,18 @@ pub(super) struct Review {
     error: Option<&'static str>,
 }
 
+pub(super) fn preview(ui: &mut Ui, text: &str) {
+    if text.is_empty() {
+        ui.weak("（空正文）");
+    } else {
+        let end = text.char_indices().nth(4800).map_or(text.len(), |(end, _)| end);
+        ui.add(egui::Label::new(&text[..end]).selectable(true).wrap());
+        if end < text.len() {
+            ui.weak("预览到此为止，复制使用全文。");
+        }
+    }
+}
+
 impl Review {
     fn selected(&self) -> &str {
         match self.version {
@@ -59,17 +71,7 @@ impl Review {
             .id_salt(("review", &self.path, self.version))
             .max_height(height)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if text.is_empty() {
-                    ui.weak("（空正文）");
-                } else {
-                    let end = text.char_indices().nth(4800).map_or(text.len(), |(end, _)| end);
-                    ui.add(egui::Label::new(&text[..end]).selectable(true).wrap());
-                    if end < text.len() {
-                        ui.weak("预览到此为止，复制和保存均使用全文。");
-                    }
-                }
-            });
+            .show(ui, |ui| preview(ui, text));
         ui.separator();
         if let Some(error) = self.error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
