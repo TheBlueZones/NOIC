@@ -1,7 +1,10 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
+#[path = "session_order.rs"]
+mod order;
+pub(super) use order::Order;
 #[path = "recent.rs"]
 mod recent;
 use recent::Status;
@@ -13,6 +16,8 @@ type Groups = BTreeMap<String, Vec<String>>;
 pub(super) struct Projects {
     file: PathBuf,
     groups: Groups,
+    membership: HashMap<String, String>,
+    revision: u64,
 }
 
 impl Projects {
@@ -22,7 +27,23 @@ impl Projects {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Groups::new(),
             Err(_) => return Err("无法读取项目索引".into()),
         };
-        Ok(Self { file, groups })
+        let mut projects = Self {
+            file,
+            ..Default::default()
+        };
+        projects.replace(groups);
+        Ok(projects)
+    }
+
+    fn replace(&mut self, groups: Groups) {
+        self.membership.clear();
+        for (name, members) in &groups {
+            for id in members {
+                self.membership.entry(id.clone()).or_insert_with(|| name.clone());
+            }
+        }
+        self.groups = groups;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     fn save(&mut self, groups: Groups) -> Result<(), String> {
@@ -33,16 +54,12 @@ impl Projects {
             return Err("其他窗口修改了项目，请重新载入后再试".into());
         }
         tmp.persist(&self.file).map_err(|_| "项目保存失败")?;
-        self.groups = groups;
+        self.replace(groups);
         Ok(())
     }
 
     pub(super) fn group(&self, id: &str) -> &str {
-        self.groups
-            .iter()
-            .find(|(_, list)| list.iter().any(|s| s == id))
-            .map(|(name, _)| name.as_str())
-            .unwrap_or_default()
+        self.membership.get(id).map(String::as_str).unwrap_or_default()
     }
 
     pub(super) fn first_group(&self, tasks: &Value) -> Option<&str> {
@@ -114,26 +131,6 @@ enum Entry<'a> {
 
 pub(super) const PAGE: usize = 5;
 
-fn page_end(tasks: &[&Value], current: &Value, limit: usize) -> usize {
-    let active = tasks
-        .iter()
-        .position(|task| task["id"] == *current)
-        .map_or(0, |i| i + 1);
-    limit.max(active).min(tasks.len())
-}
-
-fn recent(tasks: &mut Vec<&Value>) {
-    tasks.retain(|task| task["archived"] != true);
-    tasks.sort_by(|a, b| {
-        (b["pinned"] == true).cmp(&(a["pinned"] == true)).then_with(|| {
-            b["updated"]
-                .as_f64()
-                .unwrap_or_default()
-                .total_cmp(&a["updated"].as_f64().unwrap_or_default())
-        })
-    });
-}
-
 // Keep the status in its own gutter so starting a task never moves the title.
 pub(super) fn busy_dot(ui: &Ui, center: egui::Pos2) {
     let mut mesh = egui::Mesh::default();
@@ -167,6 +164,10 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
     let id = ui.id();
     let project = matches!(entry, Entry::Project(..));
     let (_, mut rect) = ui.allocate_space(vec2(ui.available_width(), 32.));
+    if !ui.is_rect_visible(rect) && !egui::Popup::is_any_open(ui.ctx()) {
+        let expanded = !project || ui.data(|d| d.get_temp(id.with("collapse"))).unwrap_or(true);
+        return (false, expanded);
+    }
     if matches!(entry, Entry::Session(_, _, _, true, _)) {
         rect.min.x += 18.;
     }
@@ -501,32 +502,19 @@ impl App {
         let mut move_to = None;
         let mut create = None;
         let items = rows(&self.tasks["items"]);
-        let mut groups = BTreeMap::<&str, Vec<&Value>>::new();
-        let mut pinned = Vec::new();
-        for task in items {
-            if task["pinned"] == true && task["archived"] != true {
-                pinned.push(task);
-            }
-            groups
-                .entry(self.projects.group(text(&task["id"])))
-                .or_default()
-                .push(task);
-        }
-        recent(&mut pinned);
-        for group in groups.values_mut() {
-            recent(group);
-        }
         let tickets = rows(&self.tasks["development"]);
-        let mut linked = BTreeMap::new();
-        for ticket in tickets {
-            let mut members = items
-                .iter()
-                .filter(|t| rows(&ticket["sessions"]).contains(&t["id"]))
-                .collect();
-            recent(&mut members);
-            linked.insert(text(&ticket["id"]), members);
+        if self
+            .sidebar_order
+            .as_ref()
+            .is_some_and(|order| !order.fresh(&self.projects, &self.history))
+        {
+            self.sidebar_order = None;
         }
-        let recent_rows = self.history.list(items);
+        let order = self
+            .sidebar_order
+            .get_or_insert_with(|| Order::new(items, tickets, &self.projects, &self.history));
+        let active = order.by_id.get(text(&self.chat.state["id"])).copied();
+        let recent_rows: Vec<_> = order.recent.iter().map(|&(i, status)| (&items[i], status)).collect();
         egui::SidePanel::left("projects")
             .default_width(270.)
             .width_range(202.0..=330.)
@@ -611,6 +599,14 @@ impl App {
                             } else {
                                 None
                             };
+                            let y = ui.next_widget_position().y;
+                            if number.is_none()
+                                && (y + 32. < ui.clip_rect().top() || y > ui.clip_rect().bottom())
+                                && !egui::Popup::is_any_open(ui.ctx())
+                            {
+                                ui.allocate_space(vec2(ui.available_width(), 32.));
+                                return;
+                            }
                             ui.push_id(id, |ui| {
                                 let menu = |ui: &mut Ui| {
                                     let pinned = row["pinned"] == true;
@@ -646,11 +642,12 @@ impl App {
                             });
                         };
                         let mut changed = false;
-                        if !pinned.is_empty() {
+                        if !order.pinned.is_empty() {
                             changed |= section(ui, "置顶", &mut self.history.pins_collapsed, &[]);
                             if !self.history.pins_collapsed {
                                 ui.push_id("pinned", |ui| {
-                                    for row in pinned {
+                                    for &i in &order.pinned {
+                                        let row = &items[i];
                                         session(ui, row, self.history.status(row), None, false, None);
                                     }
                                 });
@@ -736,9 +733,9 @@ impl App {
                                 self.linked.is_none() && self.group == name
                             };
                             let members = if ticket.is_some() {
-                                linked.get(name)
+                                order.linked.get(name)
                             } else {
-                                groups.get(name)
+                                order.groups.get(name)
                             };
                             let tasks = members.map(Vec::as_slice).unwrap_or_default();
                             if name.is_empty() && tasks.is_empty() && !selected {
@@ -767,9 +764,9 @@ impl App {
                                 }
                                 let key = ui.id().with("limit");
                                 let limit = ui.data(|d| d.get_temp(key)).unwrap_or(PAGE);
-                                let current = &self.chat.state["id"];
-                                let end = page_end(tasks, current, limit);
-                                for row in &tasks[..end] {
+                                let (shown, extra) = order::page(tasks, active, limit);
+                                for i in shown.iter().copied().chain(extra) {
+                                    let row = &items[i];
                                     session(
                                         ui,
                                         row,
@@ -779,17 +776,15 @@ impl App {
                                         ticket.map(|_| name.to_owned()),
                                     );
                                 }
+                                let more = shown.len() + usize::from(extra.is_some()) < tasks.len();
                                 if tasks.is_empty() && selected {
                                     ui.horizontal(|ui| {
                                         ui.add_space(29.);
                                         ui.weak("暂无会话");
                                     });
-                                } else if end < tasks.len() && ripple::nav(ui, "down", "加载更多", "", false) {
-                                    ui.data_mut(|d| d.insert_temp(key, end + PAGE));
-                                } else if end == tasks.len()
-                                    && limit > PAGE
-                                    && page_end(tasks, current, PAGE) < end
-                                    && ripple::nav(ui, "up", "收起更多", "", false)
+                                } else if more && ripple::nav(ui, "down", "加载更多", "", false) {
+                                    ui.data_mut(|d| d.insert_temp(key, limit.saturating_add(PAGE)));
+                                } else if !more && limit > PAGE && ripple::nav(ui, "up", "收起更多", "", false)
                                 {
                                     ui.data_mut(|d| d.insert_temp(key, PAGE));
                                 }
@@ -939,23 +934,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn projects_page_pinned_and_recent_sessions_without_hiding_the_active_one() {
-        let items: Vec<_> = (0..13)
-            .map(|i| json!({"id":i,"updated":i,"pinned":i==0,"archived":i==11}))
-            .collect();
-        let mut tasks = items.iter().collect();
-        recent(&mut tasks);
-        assert_eq!(tasks.len(), 12);
-        assert_eq!(tasks[0]["id"], 0);
-        assert_eq!(tasks[1]["id"], 12);
-        assert_eq!(tasks[2]["id"], 10);
-        assert_eq!(page_end(&tasks, &Value::Null, PAGE), 5);
-        assert_eq!(page_end(&tasks, &json!(12), 2 * PAGE), 10);
-        assert_eq!(page_end(&tasks, &json!(1), PAGE), 12);
-        assert_eq!(page_end(&[], &Value::Null, PAGE), 0);
-    }
 
     #[test]
     fn status_and_pin_leave_room_for_long_session_titles() {

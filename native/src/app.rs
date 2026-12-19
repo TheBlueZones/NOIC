@@ -147,6 +147,7 @@ pub struct App {
     linked: Option<String>,
     history: History,
     projects: Projects,
+    sidebar_order: Option<sidebar::Order>,
     edit_group: Option<sidebar::ProjectDialog>,
     tasks: Value,
     task_error: String,
@@ -218,6 +219,7 @@ impl App {
             linked: None,
             history,
             projects,
+            sidebar_order: None,
             edit_group: None,
             tasks: Value::Null,
             task_error: String::new(),
@@ -447,6 +449,7 @@ impl App {
                         self.error = err.into();
                     }
                     self.library.refresh_recents(&data, &self.projects);
+                    self.sidebar_order = None;
                     self.tasks = data;
                     self.task_error.clear();
                 }
@@ -1946,6 +1949,7 @@ mod tests {
             linked: None,
             history: History::default(),
             projects: Projects::load(dir.path().join("native-projects.json")).unwrap(),
+            sidebar_order: None,
             edit_group: None,
             tasks: Value::Null,
             task_error: String::new(),

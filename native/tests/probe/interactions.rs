@@ -1037,3 +1037,51 @@ fn find_targets_a_quoted_item_inside_a_long_markdown_list() {
             .any(|(text, rect)| text.contains("component_0161") && mark.intersects(*rect))
     );
 }
+
+#[test]
+fn opening_an_old_search_hit_does_not_expand_thousands_of_unrelated_sidebar_rows() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"s1199"});
+    let items: Vec<_> = (0..1200)
+        .map(|n| json!({"id":format!("s{n}"), "title":format!("Thread {n}"), "updated":2000-n}))
+        .collect();
+    tx.send((0, Update::Tasks(Ok(json!({"items":items}))))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("Thread 1199") && view.has("加载更多"));
+    assert!(view.get("@selected-session").contains(view.get("Thread 1199").center()));
+    assert!(!view.has("Thread 125"));
+    let page = click(&ctx, &mut app, view.get("加载更多").center());
+    assert!(page.has("Thread 9") && !page.has("Thread 10"));
+    assert_eq!(page.0.iter().filter(|(label, _)| label == "Thread 1199").count(), 1);
+}
+
+#[test]
+fn project_rows_follow_renames_moves_and_equal_size_task_refreshes() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.projects.rename("", "A folder").unwrap();
+    app.projects.rename("", "B folder").unwrap();
+    app.projects.assign("id", "A folder").unwrap();
+    let send = |name: &str, pin: bool| {
+        let item = json!({"id":"id", "title":name, "updated":1, "pinned":pin});
+        tx.send((0, Update::Tasks(Ok(json!({"items":[item]}))))).unwrap();
+    };
+    send("First title", false);
+    let view = frame(&ctx, &mut app, vec![]);
+    let view = click(&ctx, &mut app, view.get("最近会话").center());
+    assert!(view.get("First title").bottom() < view.get("B folder").top());
+    app.projects.assign("id", "B folder").unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.get("First title").top() > view.get("B folder").bottom());
+    app.projects.rename("B folder", "C renamed").unwrap();
+    send("Second title", true);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("First title") && !view.has("B folder"));
+    assert!(view.has("置顶") && view.has("C renamed"));
+    assert_eq!(view.0.iter().filter(|(name, _)| name == "Second title").count(), 2);
+    app.projects.delete("C renamed").unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("C renamed") && view.has("未分类"));
+}
