@@ -1726,6 +1726,29 @@ fn returned_followups_survive_either_order_between_stream_events_and_http_acknow
 }
 
 #[test]
+fn reconnecting_keeps_the_draft_editable_and_waits_for_an_explicit_send_after_replay() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "还没发送".into();
+    tx.send((0, Update::Recovering(true))).unwrap();
+    app.updates(&ctx);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("正在恢复连接") && !app.disconnected);
+    app.send(Submit::Steer);
+    assert!(app.pending.is_none());
+    app.draft.text.push_str("，再补一句");
+    tx.send((0, Update::Recovering(false))).unwrap();
+    app.updates(&ctx);
+    assert!(!frame(&ctx, &mut app, vec![]).has("正在恢复连接"));
+    assert!(rx.try_iter().all(|(_, action)| !matches!(action, Action::Send(..))));
+    app.send(Submit::Steer);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Send(body, _)))
+        if text(&body["text"]).contains("还没发送，再补一句")));
+}
+
+#[test]
 fn a_late_send_receipt_after_disconnect_does_not_erase_new_typing() {
     let ctx = Context::default();
     let (mut app, _rx, tx, _dir) = test_app(&ctx);

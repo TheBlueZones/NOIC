@@ -88,6 +88,7 @@ pub enum Update {
     Sent,
     Withdrawn(Value, Vec<(String, Photo)>),
     Branched(String),
+    Recovering(bool),
     Offline(String),
     Rejected(String),
     LoadFailed(String),

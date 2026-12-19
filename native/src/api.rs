@@ -248,12 +248,17 @@ impl Api {
                 break;
             }
         }
-        let mut events = Events { reader, resumed: false };
+        let mut events = Events {
+            reader,
+            resumed: false,
+            head: 0,
+        };
         let hello = events.next()?;
         if hello["type"] != "hello" || hello["state"]["id"].as_str().is_some_and(|session| session != id) {
             return Err("未收到会话确认".to_string());
         }
         events.resumed = hello["resumed"] == true;
+        events.head = hello["seq"].as_u64().unwrap_or_default();
         // The core sends a heartbeat every 15 seconds. A silent half-open socket must not freeze the page forever.
         let _ = events.reader.get_ref().set_read_timeout(Some(Duration::from_secs(45)));
         Ok(Some((events, abort)))
@@ -270,6 +275,7 @@ impl EventAbort {
 pub struct Events {
     reader: BufReader<TcpStream>,
     pub resumed: bool,
+    pub head: u64,
 }
 impl Events {
     // The service sends one JSON value per data line, with comment heartbeats between turns.

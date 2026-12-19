@@ -9,6 +9,16 @@ struct Progress {
     socket: Option<EventAbort>,
     delivered: u64,
     pending: Option<Value>,
+    recovering: bool,
+}
+
+impl Progress {
+    fn set_recovering(&mut self, sink: &Sink, active: bool) {
+        if self.recovering != active {
+            self.recovering = active;
+            sink.send(Update::Recovering(active));
+        }
+    }
 }
 
 struct Watch {
@@ -35,6 +45,7 @@ impl WatchGuard {
                 socket: Some(abort),
                 delivered,
                 pending: None,
+                recovering: false,
             }),
             stopped: Condvar::new(),
             sink,
@@ -91,6 +102,9 @@ impl Watch {
                     if let Some(snapshot) = progress.pending.take_if(|data| data["seq"] == seq) {
                         self.sink.send(Update::Snapshot(snapshot));
                     }
+                    if progress.recovering && seq >= events.head {
+                        progress.set_recovering(&self.sink, false);
+                    }
                     continue;
                 }
                 // An out-of-sequence frame is as recoverable as a transport failure.
@@ -105,7 +119,11 @@ impl Watch {
 
     fn recover(&self, api: &Api, id: &str, failures: &mut usize) -> Option<Events> {
         // The cancellation handle holds a cloned descriptor. Close both halves before asking for another stream.
-        self.progress.lock().unwrap().socket.as_ref()?.abort();
+        {
+            let mut progress = self.progress.lock().unwrap();
+            progress.socket.as_ref()?.abort();
+            progress.set_recovering(&self.sink, true);
+        }
         // Count successful handshakes followed by an immediate close against the same retry budget.
         const RETRY_MS: &[u64] = &[100, 350, 1_000];
         while let Some(&delay) = RETRY_MS.get(*failures) {
@@ -141,6 +159,12 @@ impl Watch {
                 progress.delivered = snapshot["seq"].as_u64()?;
                 progress.pending = None;
                 self.sink.send(Update::Snapshot(snapshot));
+            }
+            // Don't offer Send until the replay has caught up with the head announced in hello.
+            let mut progress = self.progress.lock().unwrap();
+            progress.socket.as_ref()?;
+            if progress.delivered >= next.head {
+                progress.set_recovering(&self.sink, false);
             }
             return Some(next);
         }
@@ -254,9 +278,12 @@ mod tests {
         });
         worker.watch("s1".into(), None).unwrap();
         assert!(matches!(receive(&inbox), Update::Snapshot(data) if data["seq"] == 4));
-        for seq in [5, 6, 7] {
+        assert!(matches!(receive(&inbox), Update::Event(data) if data["seq"] == 5));
+        assert!(matches!(receive(&inbox), Update::Recovering(true)));
+        for seq in [6, 7] {
             assert!(matches!(receive(&inbox), Update::Event(data) if data["seq"] == seq));
         }
+        assert!(matches!(receive(&inbox), Update::Recovering(false)));
         worker.live = None;
         server.join().unwrap();
         assert!(inbox.try_recv().is_err());
@@ -285,10 +312,12 @@ mod tests {
                 .unwrap();
         });
         worker.watch("s1".into(), None).unwrap();
-        for seq in [3, 641] {
-            assert!(matches!(receive(&inbox), Update::Snapshot(data) if data["seq"] == seq));
-        }
+        assert!(matches!(receive(&inbox), Update::Snapshot(data) if data["seq"] == 3));
+        assert!(matches!(receive(&inbox), Update::Recovering(true)));
+        assert!(matches!(receive(&inbox), Update::Snapshot(data) if data["seq"] == 641));
+        assert!(matches!(receive(&inbox), Update::Recovering(false)));
         assert!(matches!(receive(&inbox), Update::Event(data) if data["delta"] == "after"));
+        assert!(matches!(receive(&inbox), Update::Recovering(true)));
         assert!(matches!(receive(&inbox), Update::Event(data) if data["type"] == "deleted"));
         server.join().unwrap();
     }
@@ -306,6 +335,12 @@ mod tests {
         });
         worker.watch("s1".into(), None).unwrap();
         assert!(matches!(receive(&inbox), Update::Snapshot(_)));
+        assert!(matches!(receive(&inbox), Update::Recovering(true)));
+        for _ in 0..3 {
+            // At the head there is no backlog to wait for, but a fresh handshake does not reset the retry count.
+            assert!(matches!(receive(&inbox), Update::Recovering(false)));
+            assert!(matches!(receive(&inbox), Update::Recovering(true)));
+        }
         assert!(matches!(receive(&inbox), Update::Offline(_)));
         server.join().unwrap();
         assert!(inbox.try_recv().is_err());
@@ -330,6 +365,7 @@ mod tests {
         });
         worker.watch("s1".into(), None).unwrap();
         assert!(matches!(receive(&inbox), Update::Snapshot(_)));
+        assert!(matches!(receive(&inbox), Update::Recovering(true)));
         pending.recv_timeout(TIMEOUT).unwrap();
         worker.live = None;
         release.send(()).unwrap();
@@ -357,9 +393,11 @@ mod tests {
         });
         worker.watch("s1".into(), None).unwrap();
         assert!(matches!(receive(&inbox), Update::Snapshot(_)));
+        assert!(matches!(receive(&inbox), Update::Recovering(true)));
         for value in ["first", "second"] {
             assert!(matches!(receive(&inbox), Update::Event(data) if data["delta"] == value));
         }
+        assert!(matches!(receive(&inbox), Update::Recovering(false)));
         assert!(matches!(receive(&inbox), Update::Event(data) if data["type"] == "deleted"));
         server.join().unwrap();
     }

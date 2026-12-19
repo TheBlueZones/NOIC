@@ -209,6 +209,7 @@ pub struct App {
     queue_open: bool,
     branch: Option<usize>,
     disconnected: bool,
+    recovering: bool,
     error: String,
     sidebar: bool,
     drawer: bool,
@@ -290,6 +291,7 @@ impl App {
             queue_open: false,
             branch: None,
             disconnected: false,
+            recovering: false,
             error,
             sidebar: true,
             drawer: false,
@@ -324,6 +326,7 @@ impl App {
     fn mark_offline(&mut self, err: String) {
         self.reject_pending();
         self.disconnected = true;
+        self.recovering = false;
         self.archive = Archive::default();
         self.models = Default::default();
         self.signin = Default::default();
@@ -361,6 +364,7 @@ impl App {
             return false;
         }
         self.leave_draft();
+        self.recovering = false;
         self.begin_opening(&action);
         self.selection = Default::default();
         self.chat = Conversation::default();
@@ -516,6 +520,7 @@ impl App {
                             self.return_event(data, "texts", "images");
                         }
                         "deleted" => {
+                            self.recovering = false;
                             self.reject_pending();
                             self.leave_draft();
                             self.loading = true;
@@ -564,6 +569,7 @@ impl App {
                     }
                 }
                 Update::Sent => self.sent(ctx),
+                Update::Recovering(active) => self.recovering = active && !self.disconnected,
                 Update::Offline(err) => self.mark_offline(err),
                 Update::Rejected(err) => {
                     if self.pending.is_none() {
@@ -871,7 +877,9 @@ impl App {
                 }
             });
         }
-        let keys = if self.chat.busy() {
+        let keys = if self.recovering {
+            "正在恢复连接，可继续编辑草稿"
+        } else if self.chat.busy() {
             if cfg!(target_os = "macos") {
                 "Enter 补充 · ⌘Enter 排队 · Shift+Enter 换行"
             } else {
@@ -991,8 +999,12 @@ impl App {
                     let has_content = !self.draft.text.trim().is_empty()
                         || !self.draft.attachments.is_empty()
                         || !self.draft.replies.is_empty();
-                    let can_send =
-                        has_content && editable && !self.disconnected && !needs_trust && self.draft.check().is_ok();
+                    let can_send = has_content
+                        && editable
+                        && !self.disconnected
+                        && !self.recovering
+                        && !needs_trust
+                        && self.draft.check().is_ok();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if busy {
                             let enabled = editable && !self.disconnected && self.chat.state["stopping"] != true;
@@ -1982,6 +1994,7 @@ mod tests {
             queue_open: false,
             branch: None,
             disconnected: false,
+            recovering: false,
             error: String::new(),
             sidebar: true,
             drawer: false,
