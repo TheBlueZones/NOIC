@@ -201,7 +201,9 @@ class Snapshots:
             raise SnapshotError("Snapshots unavailable.")
         with self._locked(), tempfile.TemporaryDirectory(dir=self.git_dir) as temp:
             index = Path(temp) / "index"
-            shutil.copyfile(self.git_dir / "index", index)
+            # Git rechecks same-size files whose timestamp ties the index ("racy Git"). Giving
+            # the copy a later timestamp can silently reuse an old blob on coarse filesystems.
+            shutil.copy2(self.git_dir / "index", index)
             self._stage(index)
             return self._git("write-tree", index=index).strip()
 

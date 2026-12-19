@@ -1,5 +1,6 @@
 """Compare the working folder with a test run, without rerunning the command or touching the user's index."""
 import json
+import os
 import subprocess
 
 import pytest
@@ -180,3 +181,29 @@ def test_missing_test_tree_does_not_silently_fall_back_to_the_end_of_the_turn(pr
         c.snaps._save(checks)
         status, error = project.request(f"{at}/check-changes?id={runs[0]['id']}")
         assert status == 409 and "unavailable" in error["error"]
+
+
+def test_a_probe_preserves_gits_racy_timestamp_check_for_a_same_size_edit(tmp_path):
+    folder = tmp_path / "work"
+    session_dir = tmp_path / "session"
+    folder.mkdir()
+    session_dir.mkdir()
+    snaps = snapshots.Snapshots(session_dir, folder)
+    amount = folder / "amount"
+    amount.write_text("7")
+    stamp = 1_600_000_000
+    os.utime(amount, (stamp, stamp))
+    before = snaps.checkpoint("start")
+    assert before
+    # Simulate a coarse filesystem where two saves and the checkpoint all have the same timestamp.
+    snaps._git("config", "core.trustctime", "false")
+    index = snaps.git_dir / "index"
+    os.utime(index, (stamp, stamp))
+    original = index.read_bytes()
+    amount.write_text("8")
+    os.utime(amount, (stamp, stamp))
+    for _ in range(2):
+        tree = snaps.probe_tree()
+        assert snaps._git("show", tree + ":amount") == "8"
+    assert index.read_bytes() == original and index.stat().st_mtime == stamp
+    assert snaps._git("show", before + ":amount") == "7"
