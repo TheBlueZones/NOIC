@@ -10,6 +10,7 @@ from typing import Any, Iterator
 from freehand.runtime import auth
 
 LIMIT = 48_000_000
+TOTAL_LIMIT = 96_000_000
 
 
 @contextlib.contextmanager
@@ -87,8 +88,13 @@ def patch(changes: dict[str, Any], client: str = "", seq: int = 0) -> dict[str, 
                 db.execute("INSERT OR REPLACE INTO ui VALUES (?, ?)", (key, value))
             else:
                 raise ValueError("UI state is too large or invalid.")
-        size = db.execute("SELECT COALESCE(SUM(length(CAST(value AS BLOB))), 0) FROM ui").fetchone()[0]
-        if size > 96_000_000:
+        # octet_length reads a column's byte count from the record header. Casting to a BLOB first
+        # loads every attachment into memory, even when the patch only updates a few words.
+        if sqlite3.sqlite_version_info >= (3, 43, 0):
+            size = db.execute("SELECT COALESCE(SUM(octet_length(value)), 0) FROM ui").fetchone()[0]
+        else:
+            size = db.execute("SELECT COALESCE(SUM(length(CAST(value AS BLOB))), 0) FROM ui").fetchone()[0]
+        if size > TOTAL_LIMIT:
             raise ValueError("Saved drafts exceed 96 MB. Remove some attachments before saving more.")
     return {"ok": True}
 
