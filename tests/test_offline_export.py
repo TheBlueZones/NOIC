@@ -109,3 +109,25 @@ def test_offline_conversation_can_navigate_and_open_tools_without_page_overflow(
     page.wait_for("location.hash && !!document.querySelector(':target')")
     assert "列出明细" in page.eval("document.querySelector(':target').textContent")
     assert not page.exceptions
+
+
+def test_export_keeps_the_conversation_if_some_usage_counters_are_unreadable(tmp_path):
+    d = recorded(tmp_path)
+    (d / ".state").mkdir(exist_ok=True)
+    (d / ".state" / "meta.json").write_text(json.dumps({"model_calls": 7, "input_tokens": "?", "output_tokens": [],
+                                                       "cost_usd": "not recorded", "cached_tokens": None}))
+    html = export.export_html(d)
+    md = session.export_markdown(d)
+    for text in (html, md):
+        assert "本次复核完成。" in text and "unknown" in text and "$0.00" not in text
+    assert "7 model calls" in md
+
+
+def test_chinese_export_uses_localized_details_and_keeps_command_results(tmp_path):
+    d = recorded(tmp_path)
+    with (d / "log" / "journal.jsonl").open("a") as stream:
+        stream.write(json.dumps({"kind": "compaction", "tokens_before": 3250, "estimated_tokens_after": 861}) + "\n")
+        stream.write(json.dumps({"kind": "transcript_edit", "viewed": [{"w": 240, "h": 160}]}) + "\n")
+    for text in (session.export_markdown(d, zh=True), export.export_html(d, zh=True)):
+        assert "已中断" in text and "上下文已压缩" in text and "3,250" in text
+        assert "1 张图片" in text and "240×160" in text and "cat sample/" in text

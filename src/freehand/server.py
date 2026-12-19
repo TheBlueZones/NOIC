@@ -1111,15 +1111,18 @@ class Handler(BaseHTTPRequestHandler):
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "export":
             c = hub.controller(parts[2])
             md = query.get("format") == "md"
-            body = session.export_markdown(c.dir) if md else export.export_html(c.dir)
+            zh = query.get("lang") == "zh"
+            body = session.export_markdown(c.dir, zh=zh) if md else export.export_html(c.dir, zh=zh)
             ext = "md" if md else "html"
             # named after the session's title, cleaned of what a file name cannot hold; an ASCII name for old browsers
-            title = re.sub(r"[\s.]+", "-", re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "", session.info(c.dir).get("title")
-                                                  or "")).strip("-_")[:80]
+            title = session.info(c.dir).get("title") or ""
+            clean = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+', "", title)
+            title = re.sub(r"[\s.]+", "-", clean).strip("-_")[:80]
+            title = title.encode("utf-8")[:200].decode("utf-8", errors="ignore").rstrip("-_")
             plain = re.sub(r"[^A-Za-z0-9_-]+", "", title).strip("-_") or c.dir.name
-            wide = urllib.parse.quote(f"freehand-{title or c.dir.name}.{ext}", safe="")
+            wide = urllib.parse.quote(f"noic-{title or c.dir.name}.{ext}", safe="")
             self.reply(200, body.encode("utf-8"), "text/markdown; charset=utf-8" if md else "text/html; charset=utf-8",
-                       {"Content-Disposition": f'attachment; filename="freehand-{plain}.{ext}"; '
+                       {"Content-Disposition": f'attachment; filename="noic-{plain}.{ext}"; '
                                                f"filename*=UTF-8''{wide}",
                         "Content-Security-Policy": "sandbox"})
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "models":

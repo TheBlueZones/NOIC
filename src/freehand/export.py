@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import html
 import json
+import math
 import re
 import time
 from pathlib import Path
@@ -257,7 +258,7 @@ def bash_output(entry: dict[str, Any]) -> str:
     return "".join(_bash_chunks(entry))
 
 
-def bash_preview(entry: dict[str, Any], limit: int, *, lines: int | None = None) -> str:
+def bash_preview(entry: dict[str, Any], limit: int, *, lines: int | None = None, zh: bool = False) -> str:
     """The start and end of a command without retaining the whole log, even for a single giant line."""
     head = tail = ""
     size = pending = 0
@@ -279,7 +280,8 @@ def bash_preview(entry: dict[str, Any], limit: int, *, lines: int | None = None)
         if lines:
             rows = head.splitlines()
             if len(rows) > lines:
-                mark = f"… {len(rows) - lines} lines …"
+                count = len(rows) - lines
+                mark = f"… 省略 {count} 行 …" if zh else f"… {count} lines …"
                 rows = rows[:lines // 2] + [mark] + rows[-lines // 2:]
             return "\n".join(rows)
         return head
@@ -287,7 +289,9 @@ def bash_preview(entry: dict[str, Any], limit: int, *, lines: int | None = None)
     if lines:
         head = "".join(head.splitlines(keepends=True)[:lines // 2]).rstrip("\n")
         tail = "".join(tail.splitlines(keepends=True)[-lines // 2:]).lstrip("\n")
-    return head + f"\n… {size - len(head) - len(tail):,} characters …\n" + tail
+    count = size - len(head) - len(tail)
+    marker = f"… 省略 {count:,} 个字符 …" if zh else f"… {count:,} characters …"
+    return head + "\n" + marker + "\n" + tail
 
 
 def stored_image(d: Path, name: str) -> Path | None:
@@ -330,14 +334,14 @@ def store_image(d: Path, data: bytes) -> Path:
 WEB = Path(__file__).with_name("web")
 
 
-def _markdown() -> Callable[[str], str]:
+def _markdown(zh: bool) -> Callable[[str], str]:
     from markdown_it import MarkdownIt
 
     def image(renderer, tokens, index, options, env):
         # Reading an offline conversation must not contact image hosts or load arbitrary local files.
         token = tokens[index]
         alt = renderer.renderInlineAsText(token.children or [], options, env)
-        label = html.escape(alt or "Image")
+        label = html.escape(alt or ("图片" if zh else "Image"))
         url = token.attrGet("src") or ""
         if url.lower().startswith(("https://", "http://")):
             return f'<a href="{html.escape(url)}" rel="noreferrer">{label}</a>'
@@ -403,7 +407,62 @@ def project_name(s: dict[str, Any]) -> str:
     return Path(session.project_path(s) or "").name
 
 
-def export_html(d: Path) -> str:
+def command_status(result: dict[str, Any], zh: bool) -> str:
+    if not result:
+        return "已中断" if zh else "interrupted"
+    if result.get("killed"):
+        return "超时终止" if zh else "killed (timeout)"
+    return ("退出码 " if zh else "exit ") + str(result.get("exit_code"))
+
+
+def usage(meta: dict[str, Any], zh: bool) -> list[tuple[str, str]]:
+    """Render what is known, even when a saved session has incomplete usage data."""
+    if not meta:
+        return []
+
+    def count(key: str) -> str:
+        number = _count(meta.get(key))
+        return f"{number:,}" if number is not None else "–"
+
+    inp = _count(meta.get("input_tokens"))
+    hits = _count(meta.get("cached_tokens"))
+    cached = f"{100 * hits / inp:.0f}%" if inp and hits is not None and hits <= inp else "–"
+    price = meta.get("cost_usd")
+    cost = "未知" if zh else "unknown"
+    estimated = meta.get("auth") == "chatgpt"
+    if meta.get("cost_known", True) and type(price) in (int, float) and 0 <= price < math.inf:
+        cost = ("≈" if estimated else "") + f"${price:.2f}"
+    fee = "费用" if zh else "Cost"
+    if estimated:
+        fee = "按 API 价格估算" if zh else "Cost at API prices"
+    return [("模型调用" if zh else "Model calls", count("model_calls")),
+            ("工具调用" if zh else "Tool calls", count("tool_calls")),
+            ("输入词元" if zh else "Input tokens", count("input_tokens")),
+            ("缓存命中" if zh else "Cached", cached),
+            ("输出词元" if zh else "Output tokens", count("output_tokens")),
+            (fee, cost), ("上下文编辑" if zh else "Context edits", count("transcript_edits"))]
+
+
+def context_note(entry: dict[str, Any], zh: bool) -> str:
+    from freehand.ui import compaction_note, edit_note, viewed_note
+
+    if entry["kind"] != "edit":
+        if not zh:
+            return compaction_note(entry)
+        if entry.get("error"):
+            return "已跳过上下文压缩 · " + str(entry["error"])
+        before = _count(entry.get("tokens_before")) or 0
+        after = _count(entry.get("estimated_tokens_after")) or 0
+        return f"上下文已压缩 · {before:,} → 约 {after:,} 词元，原记录已归档"
+    if viewed := entry.get("viewed"):
+        return viewed_note(viewed, zh=zh)
+    who = "You edited the context" if entry["you"] else "The model edited its context"
+    if zh:
+        who = "你编辑了上下文" if entry["you"] else "模型编辑了上下文"
+    return f"{who} · {edit_note(entry, zh=zh)}"
+
+
+def export_html(d: Path, *, zh: bool = False) -> str:
     s = session.info(d)
     meta = s.get("meta") or {}
     cfg = settings(d)
@@ -414,22 +473,26 @@ def export_html(d: Path) -> str:
         p = Path(path)
         return str(p.relative_to(cwd)) if p.is_absolute() and p.is_relative_to(cwd) else path
 
-    render = _markdown()
+    render = _markdown(zh)
+    back = "返回顶部" if zh else "Back to top"
+    you = "你" if zh else "You"
+    queued = " · 等待时发送" if zh else " · sent while the model worked"
     questions: list[str] = []
     out: list[str] = []
     for e in timeline(d, with_pictures=True):
         k = e["kind"]
         if k == "user":
             pics = "".join(_img(d / "images" / name) for name in e["pictures"])
-            label = "You" + (" · sent while the model worked" if e.get("queued") else "")
+            label = you + (queued if e.get("queued") else "")
             index = len(questions) + 1
-            caption = session.clip_title(" ".join(e["text"][:120].split())) or "Attachment"
+            caption = session.clip_title(" ".join(e["text"][:120].split())) or ("附件" if zh else "Attachment")
             questions.append(f'<li><a href="#question-{index}">{html.escape(caption)}</a></li>')
             out.append(f'<div class="entry question" id="question-{index}">'
-                       f'<div class="label"><a href="#top" title="Back to top">{label}</a></div>'
+                       f'<div class="label"><a href="#top" title="{back}">{label}</a></div>'
                        f'<div class="you" dir="auto">{html.escape(e["text"])}</div>{pics}</div>')
         elif k == "shared":
-            out.append(f'<div class="entry"><div class="label">You · shared output</div><pre class="out">'
+            label = "你 · 共享输出" if zh else "You · shared output"
+            out.append(f'<div class="entry"><div class="label">{label}</div><pre class="out">'
                        f'{html.escape(e["text"])}</pre></div>')
         elif k == "assistant":
             out.append(f'<div class="entry reply">{render(e["text"])}</div>')
@@ -437,9 +500,10 @@ def export_html(d: Path) -> str:
             r = e.get("result") or {}
             command = str(e["args"].get("command") or e["args"].get("_truncated") or "")    # _truncated: unreadable
             ok = r.get("exit_code") == 0 and not r.get("killed")
-            side = ("killed (timeout)" if r.get("killed") else f"exit {r.get('exit_code')}") + (
-                f" · {r.get('duration_s')}s" if r.get("duration_s") is not None else "") if r else "interrupted"
-            output = bash_preview(e, MAX_OUTPUT_CHARS, lines=MAX_OUTPUT_LINES)
+            side = command_status(r, zh)
+            if r.get("duration_s") is not None:
+                side += f" · {r['duration_s']}s"
+            output = bash_preview(e, MAX_OUTPUT_CHARS, lines=MAX_OUTPUT_LINES, zh=zh)
             body = (f'<pre class="out"><code>$ {html.escape(command)}</code></pre>'
                     + (f'<pre class="out">{html.escape(output)}</pre>' if output else ""))
             out.append('<div class="entry">' + _tool("" if ok else "bad", "Bash", command.splitlines()[0] if command else "",
@@ -453,62 +517,54 @@ def export_html(d: Path) -> str:
             dels = sum(1 for ln in patch.splitlines() if ln.startswith("-"))
             ok = r.get("ok", True) is not False
             body = _diff(patch) + ("" if ok else f'<pre class="out">{html.escape(str(r.get("error", "")))}</pre>')
-            out.append('<div class="entry">' + _tool("" if ok else "bad", "Edit", ", ".join(rel(f) for f in files),
-                                                     f"+{adds} −{dels}",
-                                                     body) + "</div>")
+            names = ", ".join(rel(f) for f in files)
+            tool = _tool("" if ok else "bad", "编辑" if zh else "Edit", names, f"+{adds} −{dels}", body)
+            out.append(f'<div class="entry">{tool}</div>')
         elif k == "view_image":
             r = e.get("result") or {}
             path = Path(str(r.get("path") or e["args"].get("path") or ""))
             ok = r.get("ok", True) is not False
-            out.append('<div class="entry">' + _tool("" if ok else "bad", "View", rel(str(path)), "", _img(path) if ok else "")
-                       + "</div>")
+            tool = _tool("" if ok else "bad", "查看" if zh else "View", rel(str(path)), "", _img(path) if ok else "")
+            out.append(f'<div class="entry">{tool}</div>')
         elif k == "finish":
-            cut = '<p class="note">… the rest of this reply was not kept in the log</p>' if e.get("partial") else ""
+            missing = "… 日志没有保存其余回复" if zh else "… the rest of this reply was not kept in the log"
+            cut = f'<p class="note">{missing}</p>' if e.get("partial") else ""
             out.append(f'<div class="entry done reply">{render(e["summary"])}{cut}</div>')
         elif k == "edit" and e.get("viewed"):
-            from freehand.ui import viewed_note
-            out.append('<div class="entry">' + _tool("", "View", viewed_note(e["viewed"]), "", "") + "</div>")
-        elif k == "edit":
-            who = "You edited the context" if e["you"] else "The model edited its context"
-            from freehand.ui import edit_note
-            out.append(f'<div class="note">✂ {who}: {html.escape(edit_note(e))}</div>')
-        elif k in ("compaction", "compaction_failed"):
-            from freehand.ui import compaction_note
-            out.append(f'<div class="note">{html.escape(compaction_note(e))}</div>')
+            tool = _tool("", "查看" if zh else "View", context_note(e, zh), "", "")
+            out.append(f'<div class="entry">{tool}</div>')
+        elif k in ("edit", "compaction", "compaction_failed"):
+            out.append(f'<div class="note">{html.escape(context_note(e, zh))}</div>')
         elif k == "interrupt":
-            out.append('<div class="note">Interrupted</div>')
+            out.append(f'<div class="note">{"已中断" if zh else "Interrupted"}</div>')
         elif k == "refusal":
-            out.append('<div class="note">The model declined to continue</div>')
-    stats = []
-    if meta:
-        inp = int(meta.get("input_tokens") or 0)
-        cached = f"{100 * int(meta.get('cached_tokens') or 0) / inp:.0f}%" if inp else "–"
-        cost = (("≈" if meta.get("auth") == "chatgpt" else "") + f"${float(meta.get('cost_usd') or 0):.2f}"
-                if meta.get("cost_known", True) else "unknown")
-        stats = [("Model calls", str(meta.get("model_calls", 0))), ("Tool calls", str(meta.get("tool_calls", 0))),
-                 ("Input tokens", f"{inp:,}"), ("Cached", cached), ("Output tokens", f"{int(meta.get('output_tokens') or 0):,}"),
-                 ("Cost at API prices" if meta.get("auth") == "chatgpt" else "Cost", cost),
-                 ("Context edits", str(meta.get("transcript_edits", 0)))]
+            note = "模型拒绝继续" if zh else "The model declined to continue"
+            out.append(f'<div class="note">{note}</div>')
+    stats = usage(meta, zh)
     started = str(s.get("created") or "").replace("T", " ")[:16]
     info = [project_name(s), cfg.get("model"), cfg.get("reasoning_effort"), started]
     metadata = html.escape(" · ".join(str(value) for value in info if value))
     index = ""
     if len(questions) > 1:
-        index = (f'<nav aria-label="Questions"><details><summary>{len(questions)} questions</summary>'
+        label = f"提问目录 · {len(questions)}" if zh else f"{len(questions)} questions"
+        index = (f'<nav aria-label="{label}"><details><summary>{label}</summary>'
                  f'<ol>{"".join(questions)}</ol></details></nav>')
     if stats:
         items = "".join(f'<div class="stat"><b>{html.escape(v)}</b>{html.escape(k)}</div>' for k, v in stats)
-        index += f'<details><summary>Usage</summary><div class="stats">{items}</div></details>'
+        label = "用量" if zh else "Usage"
+        index += f'<details><summary>{label}</summary><div class="stats">{items}</div></details>'
     head = (f'<header>{_brand()}<h1 dir="auto">{html.escape(title)}</h1>'
             f'<div class="meta">{metadata}</div><div class="index">{index}</div></header>')
     policy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
     css = (WEB / "export.css").read_text(encoding="utf-8")
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    lang = "zh-CN" if zh else "en"
+    date = time.strftime("%Y-%m-%d %H:%M")
+    foot = f"导出自 NOIC {__version__} · {date}" if zh else f"Exported from NOIC {__version__} on {date}"
+    return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
             '<meta name="referrer" content="no-referrer"><link rel="icon" href="data:,">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{html.escape(title)} · NOIC</title><style>{css}</style></head><body><main id="top">{head}'
             + "\n".join(out)
-            + f'<footer>Exported from NOIC {__version__} on {time.strftime("%Y-%m-%d %H:%M")} · '
-              f'{html.escape(d.name)} · <a href="#top">Back to top ↑</a>'
+            + f'<footer>{foot} · {html.escape(d.name)} · <a href="#top">{back} ↑</a>'
               "</footer></main></body></html>\n")

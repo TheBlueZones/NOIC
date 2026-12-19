@@ -649,15 +649,23 @@ def test_a_session_is_exported_and_deleted_and_files_are_found_for_a_mention(pro
         srv.close()
     project.request(f"/api/sessions/{sid}/title", {"title": "Cart: fix / tidy"})
     headers, page = project.raw(f"/api/sessions/{sid}/export")        # named after its title, cleaned
-    assert 'filename="freehand-Cart-fix-tidy.html"' in headers["Content-Disposition"] and b"hi there" in page
+    assert 'filename="noic-Cart-fix-tidy.html"' in headers["Content-Disposition"] and b"hi there" in page
     project.request(f"/api/sessions/{sid}/title", {"title": "购物车 修复"})
     headers, _ = project.raw(f"/api/sessions/{sid}/export")            # beyond ASCII: the UTF-8 name, and the id
-    assert f'filename="freehand-{sid}.html"' in headers["Content-Disposition"]
-    wide = "filename*=UTF-8''freehand-%E8%B4%AD%E7%89%A9%E8%BD%A6-%E4%BF%AE%E5%A4%8D.html"
+    assert f'filename="noic-{sid}.html"' in headers["Content-Disposition"]
+    wide = "filename*=UTF-8''noic-%E8%B4%AD%E7%89%A9%E8%BD%A6-%E4%BF%AE%E5%A4%8D.html"
     assert wide in headers["Content-Disposition"]
     assert headers["Content-Security-Policy"] == "sandbox"
     headers, text = project.raw(f"/api/sessions/{sid}/export?format=md")
     assert headers["Content-Type"].startswith("text/markdown") and b"Hello." in text
+    translated = project.raw(f"/api/sessions/{sid}/export?lang=zh")[1].decode()
+    assert '<html lang="zh-CN">' in translated and "模型调用" in translated and "返回顶部" in translated
+    markdown = project.raw(f"/api/sessions/{sid}/export?format=md&lang=zh")[1].decode()
+    assert "## 你" in markdown and "## 助手" in markdown and "Hello." in markdown
+    project.request(f"/api/sessions/{sid}/title", {"title": "🌙" * 80 + ".png"})
+    headers, _ = project.raw(f"/api/sessions/{sid}/export")
+    title = urllib.parse.unquote(headers["Content-Disposition"].split("UTF-8''")[1])
+    assert len(title.encode("utf-8")) <= 255 and title.endswith(".html") and "�" not in title
 
     assert project.request(f"/api/sessions/{sid}/delete", {}) == (200, {"ok": True})
     assert project.request("/api/state")[1]["sessions"] == [] and project.request(f"/api/sessions/{sid}")[0] == 404

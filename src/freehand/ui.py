@@ -162,25 +162,28 @@ def kfmt(n: float) -> str:
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.1f}K" if n >= 1e3 else f"{int(n)}"
 
 
-def edit_note(data: dict[str, Any]) -> str:
+def edit_note(data: dict[str, Any], *, zh: bool = False) -> str:
     """What a context edit did, in tokens: "48.2K → ≈9.6K tokens (-80%)"; in items when no request has reported
     usage yet."""
     t0, t1 = int(data.get("tokens_before") or 0), data.get("tokens_after_est")
     if t0 and t1 is not None:
-        note = f"{kfmt(t0)} → ≈{kfmt(t1)} tokens ({100 * (t1 - t0) / t0:+.0f}%)"
+        unit = "词元" if zh else "tokens"
+        note = f"{kfmt(t0)} → ≈{kfmt(t1)} {unit} ({100 * (t1 - t0) / t0:+.0f}%)"
     else:
-        note = f"{data['before']} → {data['after']} items"
+        note = f"{data['before']} → {data['after']}" + (" 项" if zh else " items")
     images = int(data.get("images_after") or 0) - int(data.get("images_before") or 0)
     if images:
-        note += f" · {images:+d} image{'s' if abs(images) != 1 else ''}"
+        unit = "张图片" if zh else ("images" if abs(images) != 1 else "image")
+        note += f" · {images:+d} {unit}"
     return note
 
 
-def viewed_note(viewed: list[dict[str, Any]]) -> str:
+def viewed_note(viewed: list[dict[str, Any]], *, zh: bool = False) -> str:
     """The images a model put into its context to view them: "2 images · 1400×954, 1400×954"."""
     sizes = [f"{v['w']}×{v['h']}" if v.get("w") else f"{v.get('kb', 0)} KB" for v in viewed]
     shown = ", ".join(sizes[:3]) + (f", +{len(sizes) - 3}" if len(sizes) > 3 else "")
-    return f"{len(viewed)} image{'s' if len(viewed) != 1 else ''} · {shown}"
+    unit = "张图片" if zh else ("images" if len(viewed) != 1 else "image")
+    return f"{len(viewed)} {unit} · {shown}"
 
 
 def cost_text(agent: Agent, long: bool = True) -> str:
@@ -2570,7 +2573,7 @@ class Interactive:
             else:
                 self.say("Usage: /rename <title>", "dim")
         elif cmd == "/export":
-            target = Path(arg).expanduser() if arg else self.cwd / f"freehand-{self.dir.name}.html"
+            target = Path(arg).expanduser() if arg else self.cwd / f"noic-{self.dir.name}.html"
             text = session.export_markdown(self.dir) if target.suffix.lower() in (".md", ".markdown") else export.export_html(self.dir)
             target.write_text(text, encoding="utf-8")
             link = Text("Saved ")

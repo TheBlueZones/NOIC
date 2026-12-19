@@ -163,8 +163,18 @@ const refreshAssetTicket = async (id) => {
 };
 const exportSession = async (id, format = "") => {
   try {
-    const blob = await fetchBlob(`/api/sessions/${id}/export${format ? `?format=${format}` : ""}`);
-    saveBlob(blob, `freehand-${id}.${format || "html"}`);
+    const ext = format === "md" ? "md" : "html";
+    const lang = document.documentElement.lang === "zh-CN" ? "zh" : "en";
+    const file = await fetchFile(`/api/sessions/${id}/export?format=${ext}&lang=${lang}`);
+    const encoded = (file.headers.get("Content-Disposition") || "").match(/filename\*=UTF-8''([^;]+)/i);
+    let name = `noic-${id}.${ext}`;
+    if (encoded) {
+      try {
+        const title = decodeURIComponent(encoded[1]);
+        if (title.startsWith("noic-") && !/[\\/\x00-\x1f]/.test(title) && title.endsWith("." + ext)) name = title;
+      } catch { /* The ID is safe even when an older service sends a broken filename. */ }
+    }
+    saveBlob(await file.blob(), name);
   } catch (err) {
     notice(err.message);
   }
@@ -176,7 +186,8 @@ const downloadFile = async (sid, path, name) => {
     notice(err.message);
   }
 };
-const fetchBlob = async (path) => {
+const fetchBlob = async (path) => (await fetchFile(path)).blob();
+const fetchFile = async (path) => {
   let response;
   try {
     response = await fetch(path, { headers: window.freehandAuthHeaders() });
@@ -188,7 +199,7 @@ const fetchBlob = async (path) => {
     throw Object.assign(new Error(data.error || `The server answered ${response.status}.`), data,
                           { httpStatus: response.status });
   }
-  return response.blob();
+  return response;
 };
 const saveURL = (url, name) => {
   const a = el("a");

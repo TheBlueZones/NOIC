@@ -7,6 +7,7 @@ import pytest
 
 import test_web_daily as journeys
 import test_web_e2e as e2e
+from repl_driver import wait_until
 from test_web_e2e_more import PNG
 import test_workbench as wb
 
@@ -109,3 +110,20 @@ def test_an_open_restore_prompt_closes_when_the_session_changes(daily, client):
     page.eval(f"openSession({json.dumps(second)})")
     assert not page.eval("dialog.open")
     assert page.eval("held.length") == 0
+
+
+def test_saved_conversation_uses_the_title_format_and_selected_interface_language(daily, client, tmp_path):
+    page = daily
+    sid = page.eval("view.state.id")
+    assert client.request(f"/api/sessions/{sid}/title", {"title": "岸线：清单 / 一"})[0] == 200
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    page.call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(downloads)})
+    page.eval("document.documentElement.lang = 'zh-CN'")
+    page.eval("exportSession(view.state.id)")
+    page.eval("exportSession(view.state.id, 'md')")
+    files = [downloads / f"noic-岸线：清单-一.{ext}" for ext in ("html", "md")]
+    wait_until(lambda: all(p.exists() for p in files), what="both session downloads")
+    html, md = [p.read_text(encoding="utf-8") for p in files]
+    assert '<html lang="zh-CN">' in html and "返回顶部" in html
+    assert "岸线：清单 / 一" in md and "NOIC" in md

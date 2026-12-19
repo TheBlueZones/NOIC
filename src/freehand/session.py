@@ -927,15 +927,15 @@ def clean_title(reply: str) -> str:
     return line.rstrip(".。!！").strip()[:80]
 
 
-def export_markdown(d: Path, max_output_lines: int = 60) -> str:
+def export_markdown(d: Path, max_output_lines: int = 60, *, zh: bool = False) -> str:
     """The same messages as replay and HTML, including context edits but excluding withdrawn turns."""
     from freehand import export
 
     s = info(d)
     meta = s.get("meta") or {}
     cfg = export.settings(d)
-    details = [f"NOIC session `{d.name}`", export.project_name(s), cfg.get("provider"), cfg.get("model"),
-               f"started {s['created']}" if s.get("created") else None]
+    topic = "NOIC 会话" if zh else "NOIC session"
+    details = [f"{topic} `{d.name}`", export.project_name(s), cfg.get("provider"), cfg.get("model"), s.get("created")]
     out = [f"# {s.get('title') or d.name}", "", " · ".join(str(v) for v in details if v), ""]
 
     def code(language: str, text: str) -> None:
@@ -948,48 +948,41 @@ def export_markdown(d: Path, max_output_lines: int = 60) -> str:
         kind = ev["kind"]
         if kind == "user":
             label = "## You" + (" (queued while the model worked)" if ev["queued"] else "")
+            if zh:
+                label = "## 你" + ("（等待时发送）" if ev["queued"] else "")
             out.extend([label, "", ev["text"], ""])
         elif kind == "shared":
-            out.extend(["## You (shared)", ""])
+            out.extend(["## 你（共享输出）" if zh else "## You (shared)", ""])
             code("text", ev["text"])
         elif kind == "assistant" and ev["text"]:
-            out.extend(["## Model", "", ev["text"], ""])
+            out.extend(["## 助手" if zh else "## Model", "", ev["text"], ""])
         elif kind == "bash":
             args = ev["args"]
             rows = [f"$ {args.get('command') or args.get('_truncated') or ''}"]
             if result := ev.get("result"):
-                body = export.bash_preview(ev, export.MAX_OUTPUT_CHARS, lines=max_output_lines)
+                body = export.bash_preview(ev, export.MAX_OUTPUT_CHARS, lines=max_output_lines, zh=zh)
                 if body:
                     rows.append(body)
-                status = "killed (timeout)" if result.get("killed") else f"exit {result.get('exit_code')}"
+                status = export.command_status(result, zh)
                 rows.append(f"[{status}, {result.get('duration_s')}s]")
             code("console", "\n".join(rows))
         elif kind == "apply_patch":
             code("diff", str(ev["args"].get("patch", "")).strip())
         elif kind == "finish":
-            out.extend([f"**Finished:** {ev['summary']}", ""])
+            done = "完成" if zh else "Finished"
+            out.extend([f"**{done}:** {ev['summary']}", ""])
         elif kind in ("view_image", "other_tool"):
             code("text", f"{ev.get('tool', kind)} {json.dumps(ev['args'], ensure_ascii=False)}")
-        elif kind == "edit" and ev.get("viewed"):
-            from freehand.ui import viewed_note
-            out.extend([f"> ◉ The model viewed {viewed_note(ev['viewed'])}", ""])
-        elif kind == "edit":
-            from freehand.ui import edit_note
-            who = "You edited" if ev["you"] else "The model edited"
-            out.extend([f"> ↺ {who} the context: {edit_note(ev)}", ""])
-        elif kind in ("compaction", "compaction_failed"):
-            from freehand.ui import compaction_note
-            out.extend([f"> {compaction_note(ev)}", ""])
+        elif kind in ("edit", "compaction", "compaction_failed"):
+            prefix = ("模型查看了 " if zh else "The model viewed ") if ev.get("viewed") else ""
+            out.extend([f"> {prefix}{export.context_note(ev, zh)}", ""])
         elif kind == "interrupt":
-            out.extend(["> ⏹ interrupted", ""])
+            out.extend(["> ⏹ 已中断" if zh else "> ⏹ interrupted", ""])
         elif kind == "refusal":
-            out.extend(["> The model declined to continue", ""])
-    m = meta
-    if m:
-        cached = 100 * m.get("cached_tokens", 0) / m["input_tokens"] if m.get("input_tokens") else 0
-        out += ["---", "", f"{m.get('model_calls', 0)} model calls · {m.get('tool_calls', 0)} tool calls · input "
-                f"{m.get('input_tokens', 0):,} tokens ({cached:.0f}% cached) · output {m.get('output_tokens', 0):,} · "
-                + (f"${m.get('cost_usd', 0):.2f} at API prices" if m.get("cost_known", True) else "cost unknown"), ""]
+            out.extend(["> 模型拒绝继续" if zh else "> The model declined to continue", ""])
+    if stats := export.usage(meta, zh):
+        report = [f"{v} {k.lower()}" if k in ("Model calls", "Tool calls") else f"{k} {v}" for k, v in stats]
+        out.extend(["---", "", " · ".join(report), ""])
     return "\n".join(out)
 
 
