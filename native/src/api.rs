@@ -139,6 +139,29 @@ impl Api {
         self.query("archived", &[scope])
     }
 
+    /// Read an explicitly selected project asset through the service's scoped file route.
+    pub fn project_asset(&self, id: &str, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+        let error = "无法读取项目文件，请刷新后重试";
+        let mut bytes = Vec::new();
+        // The linked-file API accepts URL-escaped Markdown destinations in addition to the
+        // query string unescaping. A literal percent sign in a filename must survive both.
+        self.client
+            .get(format!("{}/api/sessions/{id}/download", self.origin))
+            .query(&[("path", path.replace('%', "%25"))])
+            .bearer_auth(&self.bearer)
+            .timeout(Duration::from_secs(25))
+            .send()
+            .and_then(Response::error_for_status)
+            .map_err(|_| error)?
+            .take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| error)?;
+        if bytes.len() > limit {
+            return Err("文件过大，请使用系统应用查看".into());
+        }
+        Ok(bytes)
+    }
+
     pub fn picture(&self, id: &str, name: &str) -> Result<Vec<u8>, &'static str> {
         self.read_picture(id, "images", name)
     }

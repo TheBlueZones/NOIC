@@ -64,6 +64,7 @@ pub enum Update {
     Settings(Value),
     Models(Reply),
     Inspection(u64, Reply),
+    PreviewImage(u64, crate::workbench::LoadedImage),
     Written(u64, Reply),
     Search(u64, Reply),
     Archived(Reply),
@@ -152,7 +153,15 @@ fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Si
                         .as_deref()
                         .ok_or_else(|| "未打开会话".into())
                         .and_then(|id| page.load(&api, id));
+                    let image = reply.as_ref().is_ok_and(|data| data["kind"] == "image");
                     sink.send(Update::Inspection(generation, reply));
+                    if image
+                        && let (Page::Preview(path), Some(id)) = (page, id)
+                        && sink.view == current.load(Ordering::Acquire)
+                    {
+                        let result = crate::workbench::Picture::load(&sink.ctx, &api, &id, &path);
+                        sink.send(Update::PreviewImage(generation, result));
+                    }
                 }
                 SlowJob::Write(ticket, op) => {
                     let reply = id

@@ -1,4 +1,5 @@
 //! All reads and writes use the active session's workbench. A preview is never an editable buffer.
+mod assets;
 mod editor;
 mod files;
 mod find;
@@ -16,6 +17,7 @@ use crate::api::{Api, Reply};
 use crate::bridge::{Action, Bridge};
 use crate::chat::{rows, text};
 use crate::ripple;
+pub use assets::{LoadedImage, Picture};
 use editor::Editor;
 use eframe::egui::{self, ScrollArea, Ui};
 use files::{Files, Folder};
@@ -31,6 +33,7 @@ pub enum Page {
     Check(usize, String),
     Folder(Folder),
     Preview(String),
+    Extracted(String),
     Document(String),
     Revision(String),
     Git,
@@ -52,10 +55,8 @@ impl Page {
             }
             Self::Changes => api.get(&format!("sessions/{id}/changes")),
             Self::Folder(folder) => folder.load(api, id),
-            Self::Preview(path) => api.query(
-                &format!("sessions/{id}/file-preview"),
-                &[("path", &path.replace('%', "%25"))],
-            ),
+            Self::Preview(path) => assets::load(api, id, path),
+            Self::Extracted(path) => assets::extract(api, id, path),
             Self::Document(path) | Self::Revision(path) => {
                 api.query("workbench/document", &[session, ("path", path)])
             }
@@ -88,6 +89,9 @@ pub struct Write {
 
 impl Write {
     pub fn apply(mut self, api: &Api, id: &str) -> Reply {
+        if self.route == "file-action" {
+            return api.post(&format!("sessions/{id}/file-action"), &self.body);
+        }
         self.body["session"] = json!(id);
         if self.route == "git" {
             if !self.body["guard"].is_string() {
@@ -148,17 +152,35 @@ fn sheet_note(data: &Value) -> Option<&'static str> {
     })
 }
 
-fn preview(ui: &mut Ui, path: &str, data: &Value, mut reader: Option<&mut Reader>) -> Option<ActionUi> {
+fn preview(
+    ui: &mut Ui,
+    path: &str,
+    data: &Value,
+    mut reader: Option<&mut Reader>,
+    picture: Option<&mut LoadedImage>,
+) -> Option<ActionUi> {
     let mut next = None;
     ui.horizontal_wrapped(|ui| {
         if ui.button("返回所在目录").clicked() {
             next = parent(path);
         }
-        if reader.is_some() && ui.button("编辑文本").clicked() {
-            next = Some(ActionUi::Visit(Page::Document(path.into())));
-        }
-        if let Some(action) = external(ui, path) {
-            next = Some(action);
+        if data["kind"] == "extracted" {
+            if ui.button("返回原文件").clicked() {
+                next = Some(ActionUi::Visit(Page::Preview(path.into())));
+            }
+            ui.weak("提取文字 · 只读");
+        } else {
+            if reader.is_some() && ui.button("编辑文本").clicked() {
+                next = Some(ActionUi::Visit(Page::Document(path.into())));
+            }
+            if reader.is_some()
+                && let Some(action) = external(ui, path)
+            {
+                next = Some(action);
+            }
+            if let Some(action) = assets::tools(ui, path, data) {
+                next = Some(action);
+            }
         }
         if let Some(r) = &mut reader {
             r.tools(ui);
@@ -180,7 +202,7 @@ fn preview(ui: &mut Ui, path: &str, data: &Value, mut reader: Option<&mut Reader
         }
         reader.show(ui);
     } else {
-        ui.weak("当前仅预览文本文件与表格。");
+        next = assets::show(ui, path, data, picture).or(next);
     }
     next
 }
@@ -251,10 +273,12 @@ pub struct Workbench {
     files: Files,
     editor: Option<Editor>,
     reader: Option<Reader>,
+    picture: Option<LoadedImage>,
     git: GitPanel,
     confirm: Option<ActionUi>,
     new_chat: Option<String>,
     writing: Option<(u64, Write)>,
+    write_ticket: u64,
     error: String,
     notice: String,
 }
@@ -348,6 +372,7 @@ impl Workbench {
         }
         self.editor = None;
         self.reader = None;
+        self.picture = None;
         self.result = None;
         self.notice.clear();
         self.error.clear();
@@ -368,6 +393,15 @@ impl Workbench {
             && let Some(page) = self.inspection.take()
         {
             self.loaded(page, reply);
+        }
+    }
+
+    pub fn picture(&mut self, ticket: u64, result: LoadedImage) {
+        if self.open
+            && self.generation == ticket
+            && matches!(&self.result, Some((Page::Preview(_), Ok(data))) if data["kind"] == "image")
+        {
+            self.picture = Some(result);
         }
     }
 
@@ -486,12 +520,11 @@ impl Workbench {
                 }
                 // Keep the exact submission until acknowledgement. A delayed or duplicate reply
                 // must not clear a newer operation, even if both targeted the same path.
-                self.generation = self.generation.wrapping_add(1);
-                self.inspection = None;
-                self.writing = Some((self.generation, op.clone()));
+                self.write_ticket = self.write_ticket.wrapping_add(1);
+                self.writing = Some((self.write_ticket, op.clone()));
                 self.notice.clear();
                 self.error.clear();
-                if !bridge.go(Action::Write(self.generation, op)) {
+                if !bridge.go(Action::Write(self.write_ticket, op)) {
                     self.writing = None;
                     self.error = "未发送操作，请重新连接。".into();
                 }
@@ -530,13 +563,25 @@ impl Workbench {
         let data = match reply {
             Err(msg) => {
                 ui.colored_label(ui.visuals().error_fg_color, msg);
+                if let Page::Extracted(path) = page
+                    && ui.button("返回原文件").clicked()
+                {
+                    return Some(ActionUi::Visit(Page::Preview(path.clone())));
+                }
+                if let Page::Preview(path) = page
+                    && ui.button("返回所在目录").clicked()
+                {
+                    return parent(path);
+                }
                 return nav;
             }
             Ok(data) => data,
         };
         nav.or_else(|| match page {
             Page::Folder(_) => self.files.folder(ui, data),
-            Page::Preview(path) => preview(ui, path, data, self.reader.as_mut()),
+            Page::Preview(path) | Page::Extracted(path) => {
+                preview(ui, path, data, self.reader.as_mut(), self.picture.as_mut())
+            }
             Page::Document(_) => self.editor.as_mut()?.show(ui),
             Page::Git => self.git.show(ui, data),
             _ => patch(ui, page, data, self.reader.as_mut()),
@@ -594,6 +639,7 @@ impl Workbench {
             });
         if !open && !self.prevent_leave() {
             self.open = false;
+            self.picture = None;
             self.confirm = None;
             return;
         }

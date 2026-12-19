@@ -191,7 +191,7 @@ impl Loader {
     }
 }
 
-fn decode(data: &[u8], format: ImageFormat) -> Result<DynamicImage, &'static str> {
+pub(crate) fn decode(data: &[u8], format: ImageFormat) -> Result<DynamicImage, &'static str> {
     let mut reader = ImageReader::with_format(Cursor::new(data), format);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256_000_000);

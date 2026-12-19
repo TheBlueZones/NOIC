@@ -154,5 +154,22 @@ fn native_save_commit_and_publish() {
     record.saved(&copy, &result).unwrap();
     assert_eq!(fs::read_to_string(log).unwrap(), final_text);
     assert_eq!(fs::read_to_string(&record.path).unwrap(), final_text + "四\r\n");
+    let picture = format!("{folder}/照片 50%20.png");
+    image::RgbImage::from_pixel(30, 20, image::Rgb([12, 34, 56]))
+        .save(&picture)
+        .unwrap();
+    let data = Page::Preview(picture.clone()).load(&api, id).unwrap();
+    assert_eq!(data["kind"], "image");
+    assert!(super::Picture::load(&ctx, &api, id, &picture).is_ok());
+    assert!(api.project_asset(id, &picture, 12).is_err());
+    let notes = format!("{folder}/记录 50%20.docx");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&notes).unwrap());
+    zip.start_file("word/document.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    std::io::Write::write_all(&mut zip, "<d><p><t>核对日期</t></p></d>".as_bytes()).unwrap();
+    zip.finish().unwrap();
+    assert!(Page::Preview(notes.clone()).load(&api, id).unwrap()["unavailable"].is_string());
+    let info = Page::Extracted(notes).load(&api, id).unwrap();
+    assert_eq!(info["text"], "核对日期");
     api.post("shutdown", &json!({})).unwrap();
 }

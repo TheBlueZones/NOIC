@@ -2210,11 +2210,18 @@ fn browsing_a_filtered_folder_keeps_the_query_when_returning_from_a_preview() {
         panic!()
     };
     assert_eq!(path, "/repo/src/记录1999.rs");
-    tx.send((0, Update::Inspection(ticket, Ok(json!({"text":"你好"})))))
-        .unwrap();
+    tx.send((
+        0,
+        Update::Inspection(
+            ticket,
+            Ok(json!({"text":"你好","can_open":true,"reveal_label":"Show in folder"})),
+        ),
+    ))
+    .unwrap();
     frame(&ctx, &mut app, vec![]);
     let preview = frame(&ctx, &mut app, vec![]);
     assert!(preview.has("记录1999.rs") && preview.has("你好"));
+    assert!(preview.has("文件操作"));
     frame(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)]);
     let bar = frame(&ctx, &mut app, vec![]);
     assert!(bar.has("查找此页") && !bar.has("查找当前对话"));

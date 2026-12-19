@@ -23,7 +23,7 @@ pub(super) struct Reader {
 impl Reader {
     pub fn load(page: &Page, data: &mut Value) -> Option<Self> {
         let (body, language) = match page {
-            Page::Preview(path) => {
+            Page::Preview(path) | Page::Extracted(path) => {
                 if data["rows"].is_array() {
                     let table = rows(&data["rows"])
                         .iter()
