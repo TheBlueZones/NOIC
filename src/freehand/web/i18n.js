@@ -168,7 +168,9 @@
     "Copied": "已复制",
     "Copy image": "复制图片", "Download image": "下载图片", "Save image as…": "图片另存为…",
     "Image copied": "图片已复制", "Could not save this image.": "无法保存此图片。",
-    "Copy reply": "复制回复",
+    "Copy reply": "复制回复", "Copy code": "复制代码", "Wrap lines": "自动换行", "Unwrap lines": "取消自动换行",
+    "Go back to before this message": "回到这条消息之前", "Branch in new chat": "在新会话中分支",
+    "now": "刚刚", "working": "进行中", "finished since you last looked": "有新的回复", "draft in its input": "有草稿",
     "Show it whole": "完整显示", "Image preview": "图片预览", "Preview image": "预览图片",
     "Previous image": "上一张", "Next image": "下一张",
     "Zoom in": "放大", "Zoom out": "缩小", "Zoom level": "缩放比例", "Actual size": "原始大小",
@@ -263,6 +265,7 @@
     [/^(\d+) stopped$/, "$1 条已停止"], [/^Ran (\d+) commands?$/, "运行了 $1 条命令"], [/^· (\d+) failed$/, "· $1 条失败"],
     [/^(\d+) files? changed$/, "$1 个文件有改动"], [/^(\d+) files?$/, "$1 个文件"],
     [/^Show (\d+) more$/, "再显示 $1 个"], [/^(\d+)m$/, "$1 分钟"], [/^(\d+)h$/, "$1 小时"],
+    [/^(\d+)d$/, "$1 天"], [/^Menu of (.+)$/, "$1 的菜单"],
     [/^Turn (\d+): (.*)$/, "第 $1 轮，$2"], [/^Turns (\d+)–(\d+): (.*)$/, "第 $1 至 $2 轮，$3"],
     [/^(\d+) of (\d+)$/, "第 $1 轮，共 $2 轮"],
     [/^(.{1,80} · )?(\d+) turns · (\d+)–(\d+) of (\d+)$/, "$1$2 轮 · 第 $3 至 $4 轮，共 $5 轮"],
@@ -550,6 +553,9 @@
   const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,#log .welcome,"
     + "#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
     + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest,.timeline,.timeline-preview";
+  // Controls live inside messages that are otherwise completely literal. Translate only their attributes.
+  const messageControl = "#input,#log .you > .acts button,#log .say > .copy-all,#log .say > .foot button,"
+    + "#log .code-tools > :is(button[data-copy],button[data-wrap])";
   const attributes = ["placeholder", "aria-label", "title"];
   const attributeSelector = attributes.map((key) => "[" + key + "]").join(",");
   function localized(node, key, value) {
@@ -582,7 +588,12 @@
   function localizeTree(root) {
     if (root.nodeType !== Node.TEXT_NODE && root.nodeType !== Node.ELEMENT_NODE) return;
     const element = root.nodeType === Node.TEXT_NODE ? root.parentElement : root;
-    if (!element?.isConnected || element.closest(excluded)) return;
+    if (!element?.isConnected) return;
+    if (element === root && element.closest("#log")) {
+      if (element.matches(messageControl)) localizeAttributes(element);
+      if (element.firstElementChild) element.querySelectorAll(messageControl).forEach(localizeAttributes);
+    }
+    if (element.closest(excluded)) return;
     if (!element.closest(roots)) {
       // A whole turn can arrive in one insertion, with a few controls among many lines of raw text.
       if (element === root) for (const child of element.querySelectorAll(roots)) localizeTree(child);
@@ -609,7 +620,9 @@
       if (!parent) localizeTree(node);
     }
     for (const node of relabeled) {
-      if (node.isConnected && node.closest(roots) && !node.closest(excluded)) localizeAttributes(node);
+      if (node.isConnected && (node.matches(messageControl) || (node.closest(roots) && !node.closest(excluded)))) {
+        localizeAttributes(node);
+      }
     }
     added.clear();
     relabeled.clear();
@@ -619,7 +632,14 @@
     for (const change of records) {
       const target = change.target;
       const element = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
-      if (!element?.isConnected || element.closest?.(excluded)) continue;
+      if (!element?.isConnected) continue;
+      if (element.closest(excluded)) {
+        if (change.type === "attributes" && element.matches(messageControl)) relabeled.add(element);
+        if (change.type === "childList" && element.closest("#log")) {
+          for (const node of change.addedNodes) if (node.nodeType === Node.ELEMENT_NODE) added.add(node);
+        }
+        continue;
+      }
       if (change.type === "attributes") relabeled.add(target);
       else if (change.type === "characterData") added.add(target);
       else for (const node of change.addedNodes) added.add(node);
@@ -637,6 +657,7 @@
     document.documentElement.lang = value === "zh" ? "zh-CN" : "en";
     if (wasChinese || language === "zh") {
       for (const root of document.querySelectorAll(roots)) localizeTree(root);
+      document.querySelectorAll(messageControl).forEach(localizeAttributes);
     }
     if (language === "zh") observer.observe(document.body, {
       childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: attributes,

@@ -104,3 +104,53 @@ def test_new_localized_controls_leave_literal_models_branches_and_files_intact(p
     page.eval("freehandLanguage('en'); freehandLanguage('zh'); freehandLanguage('en')")
     assert page.eval(labels) == ["Files", "Copy", "Settings", "Delete"]
     assert page.eval("document.querySelector('.test-bar .toggle').title") == "Copy"
+
+
+def test_message_controls_translate_without_touching_the_draft_code_or_model_text(page):
+    page.eval("input.value = 'Delete'; freehandLanguage('zh')")
+    assert page.eval("input.getAttribute('aria-label')") == "发给模型的消息"
+    assert page.eval("input.placeholder") == "问个问题，或描述你想完成的任务"
+    events = timeline.history(1)
+    events[0]["text"] = "Copy"
+    events[1]["text"] = "Delete\n\n```text\nWrap lines\n```"
+    timeline.draw(page, events)
+    frames(page)
+    assert page.eval("input.value") == "Delete"
+    assert page.eval("document.querySelector('#log .say p').textContent") == "Delete"
+    assert page.eval("document.querySelector('#log .you').textContent") == "Copy"
+    assert page.eval("document.querySelector('#log pre code').textContent.trim()") == "Wrap lines"
+    assert page.eval("document.querySelector('.you .acts .back').title") == "回到这条消息之前"
+    assert page.eval("document.querySelector('.say .copy-all').title") == "复制回复"
+    assert page.eval("document.querySelector('.foot .act:last-of-type').title") == "在新会话中分支"
+    assert page.eval("document.querySelector('[data-copy]').getAttribute('aria-label')") == "复制代码"
+    assert page.eval("document.querySelector('[data-wrap]').getAttribute('aria-label')") == "自动换行"
+    page.eval("document.querySelector('[data-wrap]').click()")
+    frames(page)
+    assert page.eval("document.querySelector('[data-wrap]').title") == "取消自动换行"
+    page.eval("freehandLanguage('en')")
+    frames(page)
+    assert page.eval("document.querySelector('[data-wrap]').title") == "Unwrap lines"
+    assert page.eval("document.querySelector('.foot .act:last-of-type').title") == "Branch in new chat"
+    assert page.eval("input.placeholder") == "Ask anything, or describe a task"
+    assert page.eval("input.value") == "Delete"
+
+
+def test_elapsed_sidebar_labels_change_language_without_translating_a_matching_project_name(page):
+    page.eval("""(() => {
+      const group = {name:"now", path:"/now", sessions:[], count:3};
+      const now = Date.now()/1000;
+      for (const [id, delay] of [["one", 20], ["two", 45*60], ["three", 3*86400]]) {
+        group.sessions.push({id,title:"working", asked:now-delay,updated:now-delay,project:"now"});
+      }
+      view.overview.projects = [group];
+      view.overview.pinned = [group.sessions[0]];
+      drawSessions();
+      window.labels = () => Array.from(document.querySelectorAll(".proj .row .meta"), e => e.textContent);
+    })()""")
+    assert page.eval("labels()") == ["now", "45m", "3d"]
+    page.eval("freehandLanguage('zh')")
+    assert page.eval("labels()") == ["刚刚", "45 分钟", "3 天"]
+    assert page.eval("document.querySelector('#pinned-list .row .meta').textContent") == "now"
+    assert page.eval("document.querySelector('#project-list .row .name').textContent") == "working"
+    page.eval("freehandLanguage('en')")
+    assert page.eval("labels()") == ["now", "45m", "3d"]
