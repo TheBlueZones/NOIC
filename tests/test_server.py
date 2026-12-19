@@ -1525,3 +1525,37 @@ def test_session_snapshot_includes_seq_and_delete_closes_sse_stream(project):
     assert project.request(f"/api/sessions/{sid}/delete", {})[0] == 200
     assert closed.wait(5)
     assert any(e["type"] == "deleted" for e in events)
+
+
+def test_shutdown_replies_before_releasing_the_background_service(client, monkeypatch):
+    phases = []
+    finished = threading.Event()
+    reply = server.Handler.reply
+
+    def observe(self, *args, **kwargs):
+        reply(self, *args, **kwargs)
+        phases.append("reply")
+
+    def shutdown():
+        phases.append("stop")
+        finished.set()
+
+    monkeypatch.setattr(server.Handler, "reply", observe)
+    client.hub.on_shutdown = shutdown
+    assert client.request("/api/shutdown", {}) == (200, {"ok": True})
+    assert finished.wait(3)
+    assert phases == ["reply", "stop"]
+
+
+@pytest.mark.parametrize("activity", ["terminal", "sign-in"])
+def test_build_replacement_cannot_stop_an_active_terminal_or_signin(client, monkeypatch, activity):
+    stops = []
+    client.hub.on_shutdown = lambda: stops.append(True)
+    assert client.request("/api/ping")[1]["busy"] is False
+    if activity == "terminal":
+        monkeypatch.setattr(client.hub.workbench, "terminals_running", lambda: True)
+    else:
+        monkeypatch.setattr(client.hub, "_signing_in", lambda: True)
+    assert client.request("/api/ping")[1]["busy"] is True
+    assert client.request("/api/shutdown", {})[0] == 409
+    assert not stops

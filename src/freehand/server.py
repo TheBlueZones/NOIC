@@ -301,14 +301,16 @@ class Hub:
         return False
 
     def busy(self) -> bool:
+        """A build replacement must not interrupt a turn, a terminal or a browser sign-in."""
         with self.lock:
-            return any(c.busy for c in self.controllers.values())
+            running = any(c.busy for c in self.controllers.values())
+        return running or self.workbench.terminals_running() or self._signing_in()
 
     def idle_for(self) -> float:
         """How long nothing has run and no page has been open (0 while either)."""
         with self.lock:
             watched = any(c.listeners for c in self.controllers.values())
-        if self.busy() or watched or self.workbench.terminals_running() or self._signing_in():
+        if self.busy() or watched:
             self.active = time.time()
             return 0.0
         return time.time() - self.active
@@ -992,7 +994,7 @@ class Handler(BaseHTTPRequestHandler):
                        "Content-Security-Policy": "sandbox; frame-ancestors 'self'"})
         elif parts == ["api", "ping"]:              # desktop heartbeat and build replacement safety
             self.json({"build": hub.build, "version": __version__,
-                       "busy": hub.busy() or hub.workbench.terminals_running(), "pid": os.getpid()})
+                       "busy": hub.busy(), "pid": os.getpid()})
         elif parts == ["api", "state"]:
             limit = int(query["projects"]) if str(query.get("projects") or "").isdigit() else MAX_LISTED
             every = [p for p in str(query.get("all") or "").split("\n") if p]
@@ -1195,7 +1197,12 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": "This request did not come from Freehand's own page.", "code": "forbidden"}, 403)
             return
         try:
-            self.json(self.post([p for p in urllib.parse.urlsplit(self.path).path.split("/") if p], self.body()))
+            parts = [p for p in urllib.parse.urlsplit(self.path).path.split("/") if p]
+            body = self.body()
+            if parts == ["api", "shutdown"]:
+                self.shutdown()
+            else:
+                self.json(self.post(parts, body))
         except ApiError as exc:
             if exc.status in (400, 413):              # perhaps refused before the body was read: as above
                 self.close_connection = True
@@ -1206,6 +1213,22 @@ class Handler(BaseHTTPRequestHandler):
             self.json({"error": str(exc), "code": "refused", "detail": getattr(exc, "detail", "")}, 409)
         except Exception as exc:  # noqa: BLE001
             self.json(unexpected(exc), 500)
+
+    def shutdown(self) -> None:
+        stop = self.hub.on_shutdown
+        if stop is None:
+            raise ApiError(404, "Not found.")
+        if self.hub.busy():
+            raise ApiError(409, "Something is running here.")
+        # The request thread is daemonic. Once the main loop exits it may never write the response.
+        self.close_connection = True
+        try:
+            self.json({"ok": True})
+            self.wfile.flush()
+        except OSError:
+            pass  # the caller already requested shutdown and disconnected
+        finally:
+            stop()
 
     def post(self, parts: list[str], data: dict[str, Any]) -> dict[str, Any]:
         hub = self.hub
@@ -1220,13 +1243,6 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(exc, workbench.WorkbenchError):
                     raise
                 raise workbench.WorkbenchError(str(exc)) from None
-        if parts == ["api", "shutdown"]:             # a background server being replaced by a newer build
-            if hub.on_shutdown is None:
-                raise ApiError(404, "Not found.")
-            if hub.busy():
-                raise ApiError(409, "Something is running here.")
-            hub.on_shutdown()
-            return {"ok": True}
         if parts == ["api", "trust"]:
             session.set_trust(hub.folder(data.get("cwd")), bool(data.get("trusted")))
             return {"ok": True}
