@@ -17,8 +17,12 @@ def checks(home, _request):
     wait_until((home / "withdrawn").is_file, timeout=40, what="withdrawal")
     command = ("printf '%s\\n' 'import unittest' 'class Check(unittest.TestCase):' "
                "'    def test_one(self): pass' '    @unittest.skip(\"offline\")' '    def test_two(self): pass' "
-               "> test_check.py && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_check")
-    return [call("bash", 1, command=command, description="运行两项单元测试")]
+               "> test_check.py")
+    check = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest test_check"
+    later = command.replace("test_one(self): pass", "test_one(self): self.fail()")
+    return [call("bash", 1, command=command, description="写入测试"),
+            call("bash", 2, command=check, description="运行两项单元测试"),
+            call("bash", 3, command=later, description="模拟测试后继续修改文件")]
 
 
 def tour(theme, exe, build, evidence=False):
@@ -32,7 +36,7 @@ def tour(theme, exe, build, evidence=False):
             if evidence:
                 (home / "screenshot.png").write_bytes(png([(39, 89, 121), (76, 165, 173), (171, 231, 211)]))
                 (home / "说明.txt").write_text("文档内容")
-                server.script = [lambda request: checks(home, request), [say("一项通过，一项跳过。")]]
+                server.script = [lambda request: checks(home, request), [say("一项通过，一项跳过。文件随后有修改。")]]
             config = {"api_base": server.url, "web_theme": theme, "session_titles": "off", "next_question": False,
                       "native_diagram_guide": False}
             (home / "config.json").write_text(json.dumps(config))
@@ -48,7 +52,7 @@ def tour(theme, exe, build, evidence=False):
                 if evidence:
                     assert len(server.requests) == 2
                     assert all("核对这两个附件" not in json.dumps(r, ensure_ascii=False) for r in server.requests)
-                    print(f"{theme}: withdrawal with image and text, actual test totals and turn diff OK", flush=True)
+                    print(f"{theme}: withdrawal, test totals, post-test comparison and turn diff OK", flush=True)
                     return
                 assert len(server.requests) == len(questions), f"expected 15 requests, got {len(server.requests)}"
                 for i, body in enumerate(server.requests, 1):
