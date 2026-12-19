@@ -1319,6 +1319,9 @@ fn turn_status(ui: &mut Ui, chat: &Conversation, queue_open: &mut bool) {
     ui.horizontal(|ui| {
         ui.add(egui::Spinner::new().size(14.).color(p.accent));
         queue::controls(ui, chat, queue_open);
+        if let Some(duration) = sidebar::elapsed(&chat.state) {
+            ui.label(RichText::new(duration).size(12.).color(p.muted));
+        }
         ui.add(egui::Label::new(RichText::new(status).size(13.).color(p.muted)).truncate());
     });
 }

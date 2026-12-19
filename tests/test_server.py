@@ -1089,6 +1089,33 @@ def test_a_refused_post_closes_its_connection_so_the_next_request_is_not_read_fr
     assert resp.status == 200 and json.loads(resp.read())["pid"]
 
 
+def test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command(project, monkeypatch):
+    from freehand import control
+
+    monkeypatch.setattr(control, "TAIL_EVERY_S", 0.01)
+    monkeypatch.setattr(control, "OUTPUT_MAX", 6)
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    seen = []
+    c.listeners.append(seen.append)
+    c.agent.out_dir.mkdir(parents=True, exist_ok=True)
+    c.follow_output()
+    old = c.tail
+    try:
+        (c.agent.out_dir / "live").write_text("x\n第一条输出有很多字符\n", encoding="utf-8")
+        wait_until(lambda: len(seen), what="first preview")
+        assert [x["delta"] for x in seen] == ["第一条输出有"]
+        c.follow_output()
+        c.emit({"type": "tool_output", "delta": "late"}, tail=old)
+        c.tail.set()
+        c.emit({"type": "tool_output", "delta": "stopped"}, tail=c.tail)
+        assert len(seen) == 1 and c.replay_after(seen[0]["seq"]) == []
+    finally:
+        old.set()
+        c.tail.set()
+
+
 def test_the_persons_own_command_is_stopped_by_an_interrupt(tmp_path):
     from freehand import server as srv_mod
     hub = srv_mod.Hub(tmp_path)

@@ -16,6 +16,7 @@ enum Outcome {
 struct Step {
     title: String,
     output: String,
+    streams: bool,
     status: String,
     outcome: Outcome,
     check: Option<Check>,
@@ -54,6 +55,7 @@ impl Activity {
         self.steps.push(Step {
             title: title.to_owned(),
             output: String::new(),
+            streams: event["name"] == "bash",
             status: String::new(),
             outcome: Outcome::Running,
             check: if event["name"] == "bash" {
@@ -74,9 +76,27 @@ impl Activity {
         self.steps.last().is_some_and(|step| step.outcome == Outcome::Running)
     }
 
+    pub fn preview(&mut self, delta: &str) {
+        const LIMIT: usize = 16 * 1024;
+        let Some(step) = self.steps.last_mut() else { return };
+        if !step.streams || step.outcome != Outcome::Running || delta.is_empty() {
+            return;
+        }
+        step.output.push_str(delta);
+        if step.output.len() > LIMIT {
+            let mut first = step.output.len() - LIMIT;
+            while !step.output.is_char_boundary(first) {
+                first += 1;
+            }
+            step.output.drain(..first);
+        }
+    }
+
     pub fn finish(&mut self, event: &Value) {
         let Some(step) = self.steps.last_mut() else { return };
-        step.output = text(&event["output"]).into();
+        if matches!(text(&event["type"]), "tool" | "tool_end") {
+            step.output = text(&event["output"]).into();
+        }
         step.status = text(&event["status"]).into();
         step.outcome = if event["done"] == false
             || matches!(step.status.as_str(), "no result" | "stopped")
@@ -343,6 +363,22 @@ mod tests {
         assert!(group.summary().ends_with("正在检查输出。"));
         group.finish(&json!({"type":"tool_end", "ok":true}));
         assert!(!group.summary().contains("正在"));
+    }
+
+    #[test]
+    fn interrupted_preview_preserves_only_a_bounded_utf8_tail_and_confirms_nothing() {
+        let mut group = Activity::default();
+        group.start(&json!({"type":"tool_start","name":"bash","args":{"command":"cargo test"}}));
+        group.preview(&"日志".repeat(10000));
+        group.preview(" last output");
+        group.finish(&json!({"type":"interrupt"}));
+        group.preview(" late");
+        let step = group.steps.last().unwrap();
+        assert!(step.output.len() <= 16384 && step.output.ends_with("志 last output"));
+        assert!(!group.running() && group.summary().contains("未收到结果"));
+        group.start(&json!({"type":"tool_start","name":"apply_patch"}));
+        group.preview("late");
+        assert!(group.steps.last().unwrap().output.is_empty());
     }
 
     #[test]

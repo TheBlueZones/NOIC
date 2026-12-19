@@ -249,7 +249,7 @@ class Controller:
         threading.Thread(target=self.watch, name="freehand-watch", daemon=True).start()
 
     # ---- what listeners get --------------------------------------------------------------------------------------- #
-    def emit(self, event: dict[str, Any]) -> None:
+    def emit(self, event: dict[str, Any], *, tail: threading.Event | None = None) -> None:
         if event.get("type") == "turn_end":
             self.suggestion_turn = uuid.uuid4().hex if event.get("status") in ("replied", "done") else None
             try:
@@ -260,6 +260,9 @@ class Controller:
             except OSError:
                 pass  # An optional inbox marker must not make an otherwise completed turn fail.
         with self.lock:
+            # A slow read may finish after the next command starts. Don't put it in the replay buffer.
+            if tail is not None and (tail is not self.tail or tail.is_set()):
+                return
             kind = event.get("type")
             if kind == "retry":
                 self.retry = dict(event)
@@ -518,8 +521,9 @@ class Controller:
                     elif not skipped:
                         text = ""
                     if text and not done:
+                        text = text[:OUTPUT_MAX - sent]
                         sent += len(text)
-                        self.emit({"type": "tool_output", "delta": text})
+                        self.emit({"type": "tool_output", "delta": text}, tail=stop)
                 if done:
                     return
 

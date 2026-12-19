@@ -144,6 +144,33 @@ fn demo(history: Value) -> Value {
 }
 
 #[test]
+fn command_preview_is_opt_in_and_yields_to_the_final_result() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
+    app.chat.state = json!({"id":"s1","busy":true,"since":now-129.});
+    for e in [
+        json!({"type":"user","n":1,"text":"Check the files"}),
+        json!({"type":"tool_start","name":"bash","args":{"command":"pytest -q"}}),
+        json!({"type":"tool_output","delta":"第 3 "}),
+        json!({"type":"tool_output","delta":"项进行中"}),
+    ] {
+        app.chat.apply(&e);
+    }
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("第 3 项进行中"));
+    let details = click(&ctx, &mut app, view.get("查看详情").center());
+    assert!(details.has("第 3 项进行中"));
+    assert!(details.has("2m"));
+    app.chat
+        .apply(&json!({"type":"tool_end","name":"bash","ok":false,"output":"test_large failed"}));
+    app.chat.apply(&json!({"type":"tool_output","delta":"late chunk"}));
+    let done = frame(&ctx, &mut app, vec![]);
+    assert!(done.has("test_large failed") && !done.has("第 3 项进行中") && !done.has("late chunk"));
+}
+
+#[test]
 fn results_belong_to_the_right_turn_and_show_skips_even_if_the_command_succeeded() {
     let ctx = Context::default();
     let (mut app, _rx, _tx, _dir) = test_app(&ctx);

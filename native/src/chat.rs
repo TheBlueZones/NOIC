@@ -154,12 +154,16 @@ impl Conversation {
         // The core runs tools serially, but a user correction may land before the result.
         if matches!(
             kind,
-            "tool_end" | "interrupt" | "idle" | "turn_end" | "tool_start" | "deleted"
+            "tool_output" | "tool_end" | "interrupt" | "idle" | "turn_end" | "tool_start" | "deleted"
         ) && let Some(Message::Tools(group)) =
             self.messages.iter_mut().rev().find(|m| matches!(m, Message::Tools(_)))
             && group.running()
         {
-            group.finish(event);
+            if kind == "tool_output" {
+                group.preview(text(&event["delta"]));
+            } else {
+                group.finish(event);
+            }
         }
         if let Some(turn) = self.turns.last_mut() {
             if kind == "changes" {

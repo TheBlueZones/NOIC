@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 #[path = "recent.rs"]
 mod recent;
-pub(super) use recent::History;
 use recent::Status;
+pub(super) use recent::{History, elapsed};
 
 type Groups = BTreeMap<String, Vec<String>>;
 
