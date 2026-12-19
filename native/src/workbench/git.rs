@@ -286,8 +286,12 @@ impl GitPanel {
         .inner
     }
 
-    fn worktrees(&mut self, ui: &mut Ui, data: &Value) -> Option<Write> {
-        let mut next = self.new_branch(ui, data, true);
+    pub(super) fn select_worktrees(&mut self) {
+        self.tab = Tab::Worktrees;
+    }
+
+    fn worktrees(&mut self, ui: &mut Ui, data: &Value) -> Option<ActionUi> {
+        let mut next = self.new_branch(ui, data, true).map(ActionUi::Write);
         let trees = rows(&data["worktrees"]);
         if let Some(main) = trees.first()
             && main["worktree"] != data["root"]
@@ -295,13 +299,13 @@ impl GitPanel {
         {
             let target = text(&main["worktree"]);
             let branch = text(&main["branch"]);
-            next = Some(git(
+            next = Some(ActionUi::Write(git(
                 data,
                 "merge-back",
                 "合并回主目录",
                 json!({}),
                 format!("将当前分支合并到 {target} · {branch}"),
-            ));
+            )));
         }
         for tree in trees {
             let path = text(&tree["worktree"]);
@@ -310,11 +314,27 @@ impl GitPanel {
                 ui.strong(text(&tree["branch"]).trim_start_matches("refs/heads/"));
                 if data["root"] == path {
                     ui.weak("当前目录");
-                } else if trees.first() == Some(tree) {
-                    ui.weak("主目录");
-                } else if ui.small_button("移除…").clicked() {
-                    let detail = format!("仅可移除无活动会话的干净工作树，分支保留。\n{path}");
-                    next = Some(git(data, "worktree-remove", "移除工作树", json!({"path":path}), detail));
+                } else {
+                    let main = trees.first() == Some(tree);
+                    if main {
+                        ui.weak("主目录");
+                    }
+                    if tree.get("prunable").is_none()
+                        && tree.get("bare").is_none()
+                        && std::path::Path::new(path).is_absolute()
+                        && !path.chars().any(char::is_control)
+                        && ui
+                            .small_button("在此新建对话")
+                            .on_hover_text("保留当前会话，使用这个工作目录")
+                            .clicked()
+                    {
+                        next = Some(ActionUi::NewChat(path.into()));
+                    }
+                    if !main && ui.small_button("移除…").clicked() {
+                        let detail = format!("仅可移除无活动会话的干净工作树，分支保留。\n{path}");
+                        let op = git(data, "worktree-remove", "移除工作树", json!({"path":path}), detail);
+                        next = Some(ActionUi::Write(op));
+                    }
                 }
                 ui.label(path);
             });
@@ -473,7 +493,7 @@ impl GitPanel {
                     .id_salt("git-panel")
                     .show(ui, |ui| match tab {
                         Tab::Branches => self.branches(ui, data).map(ActionUi::Write),
-                        Tab::Worktrees => self.worktrees(ui, data).map(ActionUi::Write),
+                        Tab::Worktrees => self.worktrees(ui, data),
                         Tab::Remotes => self.remotes(ui, data).map(ActionUi::Write),
                         _ => self.history(ui, data),
                     })

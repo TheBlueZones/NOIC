@@ -171,6 +171,19 @@ def git(cwd: Path, *args: str, timeout: int = 20) -> str:
     return run(cwd, [*GIT, *literal, *args], timeout)
 
 
+def registered_trees(cwd: Path, timeout: int = 20) -> list[dict[str, str]]:
+    # The line-based format can quote paths. An incomplete record may be missing a prunable or bare flag.
+    listing = git(cwd, "worktree", "list", "--porcelain", "-z", timeout=timeout)
+    require(len(listing) < 1_000_000 and listing.endswith("\0\0"),
+            "Incomplete Git worktree list. Refresh before continuing.", 409)
+    entries = []
+    for block in listing[:-2].split("\0\0"):
+        fields = dict(line.partition(" ")[::2] for line in block.split("\0"))
+        if fields.get("worktree"):
+            entries.append(fields)
+    return entries
+
+
 def in_related_worktree(cwd: Path, path: Path) -> bool:
     """Allow a resolved reply file only in another live, registered worktree of cwd's repository."""
     def identity(folder: Path) -> tuple[Path, Path] | None:
@@ -180,16 +193,10 @@ def in_related_worktree(cwd: Path, path: Path) -> bool:
         return (folder / lines[0]).resolve(), (folder / lines[1]).resolve()
 
     try:
-        listing = git(cwd, "worktree", "list", "--porcelain", "-z", timeout=2)
-        # NUL framing preserves spaces, quotes and Unicode; truncated output must not grant access.
-        if not listing.endswith("\0\0"):
-            return False
-        for block in listing.split("\0\0"):
-            fields = dict(field.split(" ", 1) if " " in field else (field, "") for field in block.split("\0"))
-            raw = fields.get("worktree")
-            if not raw or "bare" in fields or "prunable" in fields:
+        for fields in registered_trees(cwd, timeout=2):
+            if "bare" in fields or "prunable" in fields:
                 continue
-            root = Path(raw).resolve()
+            root = Path(fields["worktree"]).resolve()
             if root not in path.parents:
                 continue
             source = identity(cwd)
@@ -220,11 +227,7 @@ def git_status(cwd: Path, *, guard: bool = False) -> dict:
         rows.append({"index": row[0], "worktree": row[1], "path": row[3:], "from": old})
     branch = git(root, "branch", "--show-current").strip()
     branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
-    worktrees = []
-    for block in git(root, "worktree", "list", "--porcelain").strip().split("\n\n"):
-        entry = dict(line.partition(" ")[::2] for line in block.splitlines())
-        if entry.get("worktree"):
-            worktrees.append(entry)
+    worktrees = registered_trees(root)
     log = git(root, "log", "-30", "--format=%h%x09%an%x09%ar%x09%s") if branches else ""
     upstream, ahead, behind = "", 0, 0
     try:

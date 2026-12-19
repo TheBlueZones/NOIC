@@ -297,6 +297,27 @@ def test_stash_removes_untracked_entries_without_interpreting_selected_globs(cli
     assert (cwd / "a.txt").read_text() == "a.txt" and (cwd / "[a].txt").read_text() == "[a].txt"
 
 
+def test_list_worktrees_keeps_real_paths_and_rejects_incomplete_records(client, monkeypatch):
+    sid = create(client)
+    root = client.hub.cwd
+    git(root, "init", "-b", "main")
+    git(root, "commit", "--allow-empty", "-m", "initial")
+    other = root.parent / "分支 测试"
+    git(root, "worktree", "add", "-b", "isolated", str(other))
+    git(root, "config", "core.quotePath", "true")
+    code, data = get(client, "git", sid)
+    assert code == 200
+    assert [t["worktree"] for t in data["worktrees"]] == [str(root.resolve()), str(other.resolve())]
+    real = workbench.git
+
+    def truncated(cwd, *args, **kwargs):
+        out = real(cwd, *args, **kwargs)
+        return out[:-1] if args[:2] == ("worktree", "list") else out
+
+    monkeypatch.setattr(workbench, "git", truncated)
+    assert get(client, "git", sid)[0] == 409
+
+
 def test_git_operations_and_isolated_worktree(client):
     sid = create(client)
     cwd = client.hub.cwd

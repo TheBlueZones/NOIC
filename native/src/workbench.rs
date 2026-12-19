@@ -90,6 +90,7 @@ impl Write {
 
 enum ActionUi {
     Visit(Page),
+    NewChat(String),
     Create(String),
     DropDraft,
     Write(Write),
@@ -283,6 +284,7 @@ pub struct Workbench {
     editor: Option<Editor>,
     git: GitPanel,
     confirm: Option<ActionUi>,
+    new_chat: Option<String>,
     writing: Option<(&'static str, &'static str, String)>,
     error: String,
     notice: String,
@@ -336,6 +338,16 @@ impl Workbench {
     pub fn show_check(&mut self, n: usize, key: &str, bridge: &mut Bridge) {
         self.open = true;
         self.visit(Page::Check(n, key.to_owned()), bridge);
+    }
+
+    pub fn show_worktrees(&mut self, bridge: &mut Bridge) {
+        self.open = true;
+        self.git.select_worktrees();
+        self.visit(Page::Git, bridge);
+    }
+
+    pub fn take_folder(&mut self) -> Option<String> {
+        self.new_chat.take()
     }
 
     fn visit(&mut self, page: Page, bridge: &mut Bridge) {
@@ -404,6 +416,14 @@ impl Workbench {
         }
         match action {
             ActionUi::Visit(page) => self.visit(page, bridge),
+            ActionUi::NewChat(path) => {
+                let root = Path::new(&path);
+                if root.join(".git").exists() && !root.is_symlink() {
+                    self.new_chat = Some(path);
+                } else {
+                    self.error = "该工作树已不可用，请刷新后重试。".into();
+                }
+            }
             ActionUi::Create(path) => {
                 self.error.clear();
                 self.notice.clear();

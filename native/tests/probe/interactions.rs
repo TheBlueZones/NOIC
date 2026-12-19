@@ -590,6 +590,50 @@ fn visible_chat_explains_folder_contention_and_actual_context_without_showing_un
 }
 
 #[test]
+fn worktree_link_parks_the_current_draft_and_opens_only_a_new_empty_composer() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat
+        .restore(&demo(json!([{"type":"user","n":0,"text":"keep this conversation"}])));
+    app.tasks = json!({"items":[{"id":"s1","active_peers":1}]});
+    app.draft.text = "a private draft".into();
+    app.group = "NOIC".into();
+    let other = dir.path().join("分支 测试");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    let visible = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, visible.get("查看工作树").center());
+    use crate::workbench::Page;
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Inspect(Page::Git)))));
+    app.workbench.loaded(
+        Page::Git,
+        Ok(json!({"root":dir.path(),"guard":"guard","worktrees":[
+            {"worktree":dir.path(),"branch":"refs/heads/main"},
+            {"worktree":other,"branch":"refs/heads/isolated"},
+            {"worktree":"/gone","prunable":"missing"},
+            {"worktree":"/bare","bare":""},
+            {"worktree":"relative"}
+        ]})),
+    );
+    frame(&ctx, &mut app, vec![]);
+    let git = frame(&ctx, &mut app, vec![]);
+    assert_eq!(git.0.iter().filter(|(s, _)| s == "在此新建对话").count(), 1);
+    std::fs::remove_dir(other.join(".git")).unwrap();
+    click(&ctx, &mut app, git.get("在此新建对话").center());
+    let stale = frame(&ctx, &mut app, vec![]);
+    assert!(stale.has("工作树已不可用") && rx.try_recv().is_err());
+    assert_eq!(app.draft.text, "a private draft");
+    std::fs::create_dir(other.join(".git")).unwrap();
+    let fresh = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, fresh.get("在此新建对话").center());
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Home(Some(path)))) if std::path::Path::new(&path) == other));
+    assert!(rx.try_recv().is_err() && !app.workbench.is_open());
+    assert_eq!(app.group, "NOIC");
+    assert!(app.draft.is_empty() && app.chat.messages.is_empty());
+    assert_eq!(app.drafts.get("s1").unwrap().text, "a private draft");
+}
+
+#[test]
 fn number_shortcuts_follow_the_visible_order_once_per_session_and_park_the_draft() {
     let ctx = Context::default();
     let (mut app, rx, _tx, _dir) = test_app(&ctx);

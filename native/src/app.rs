@@ -767,8 +767,13 @@ impl App {
             && let Some(count) = row["active_peers"].as_u64().filter(|n| *n > 0)
         {
             let note = format!("同一目录还有 {count} 个会话在运行");
-            ui.label(RichText::new(note).color(ui.visuals().warn_fg_color).size(12.5))
-                .on_hover_text("并行编辑可能发生冲突。需要隔离改动时，请使用独立的 Git 工作树。");
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(note).color(ui.visuals().warn_fg_color).size(12.5))
+                    .on_hover_text("并行编辑可能发生冲突。需要隔离改动时，请使用独立的 Git 工作树。");
+                if ui.small_button("查看工作树").clicked() {
+                    self.workbench.show_worktrees(&mut self.bridge);
+                }
+            });
         }
         if self.cwd.is_some() && self.chat.state.is_null() {
             self.directory(ui);
@@ -1262,6 +1267,11 @@ impl App {
             }
         }
         self.workbench.show(ctx, &mut self.bridge);
+        if let Some(folder) = self.workbench.take_folder()
+            && self.navigate(Action::Home(Some(folder)))
+        {
+            self.linked = None;
+        }
         if self.preview.as_mut().is_some_and(|p| p.show(ctx)) {
             self.preview = None;
             // egui still excludes background widgets from focus on the frame after a modal closes.
