@@ -632,6 +632,26 @@ def test_app_inbox_keeps_outcomes_and_usage_is_local(client):
     assert get(client, "usage")[1]["items"][0]["id"] == sid
 
 
+def test_activity_recovers_from_bad_read_markers_without_loading_drafts(client, monkeypatch):
+    from test_no_project import record
+    first, second = create(client), create(client)
+    for sid in (first, second):
+        record(client.hub.controller(sid).dir, sid)
+    workbench_state.patch({"noic.draftFiles": {"A": ["attachment"]}})
+
+    # Activity is polled frequently, while drafts with attachments can span tens of megabytes.
+    full_reads = []
+    monkeypatch.setattr(workbench_state, "read", lambda: full_reads.append(True) or {})
+    for raw in ("null", "{", "[]", "[" * 1200 + "]" * 1200):
+        workbench_state.patch({"noic.seen": raw})
+        assert {row["seen"] for row in get(client, "tasks")[1]["items"]} == {0}
+    for malformed in (True, -1, "123", [], None, 1e300, float("inf")):
+        workbench_state.patch({"noic.seen": json.dumps({first: 10.75, second: malformed})})
+        for action in ("tasks", "usage"):
+            assert {r["id"]: r["seen"] for r in get(client, action)[1]["items"]} == {first: 10.75, second: 0}
+    assert not full_reads
+
+
 def test_active_terminal_keeps_its_session_and_workspace(client, tmp_path):
     sid = create(client, True)
     t = post(client, "terminal", sid, action="start")[1]["id"]

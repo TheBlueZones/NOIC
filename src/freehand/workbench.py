@@ -617,7 +617,7 @@ class Workbench:
             rows = []
             folders: dict[str, list[dict]] = {}
             resolved: dict[str, str] = {}
-            seen = json.loads(workbench_state.read().get("noic.seen", "{}"))
+            seen = workbench_state.read_seen()
             for s in self.hub.listed_sessions():
                 row = self.hub.row(s)
                 meta = s.get("meta") or {}

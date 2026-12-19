@@ -33,6 +33,22 @@ def read() -> dict[str, str]:
         return dict(db.execute("SELECT key, value FROM ui"))
 
 
+def _dictionary(db: sqlite3.Connection, key: str) -> dict[str, Any]:
+    row = db.execute("SELECT value FROM ui WHERE key = ?", (key,)).fetchone()
+    try:
+        data = json.loads(row[0]) if row else {}
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_seen() -> dict[str, float]:
+    # Polling the inbox should not hydrate every draft attachment. Retain valid entries in an older, damaged map.
+    with connect() as db:
+        values = _dictionary(db, "noic.seen")
+    return {key: at for key, at in values.items() if type(at) in (int, float) and 0 <= at <= 2**53 - 1}
+
+
 def patch(changes: dict[str, Any], client: str = "", seq: int = 0) -> dict[str, bool]:
     if not isinstance(changes, dict) or len(changes) > 100:
         raise ValueError("Invalid UI state patch.")
@@ -54,13 +70,7 @@ def patch(changes: dict[str, Any], client: str = "", seq: int = 0) -> dict[str, 
                 raise ValueError("Unknown UI state key.")
             if isinstance(value, dict):
                 # Patch individual drafts, not the whole dictionary: two tabs can save different sessions safely.
-                old = db.execute("SELECT value FROM ui WHERE key = ?", (key,)).fetchone()
-                try:
-                    merged = json.loads(old[0]) if old else {}
-                    if not isinstance(merged, dict):
-                        merged = {}
-                except ValueError:
-                    merged = {}
+                merged = _dictionary(db, key)
                 for name, item in value.items():
                     if not newer(key + "\x1f" + name):
                         continue
