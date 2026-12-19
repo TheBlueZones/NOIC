@@ -74,7 +74,19 @@ pub enum Update {
     Withdrawn(Value, Vec<(String, Photo)>),
     Branched(String),
     Offline(String),
+    Rejected(String),
+    LoadFailed(String),
     Error(String),
+}
+
+impl Action {
+    fn failure(&self) -> fn(String) -> Update {
+        match self {
+            Self::Send(_) | Self::Unqueue(_) | Self::Branch(_) => Update::Rejected,
+            Self::Home(_) | Self::Open(_) => Update::LoadFailed,
+            _ => Update::Error,
+        }
+    }
 }
 
 // Tag both replies and event streams so switching sessions cannot append late output to another chat.
@@ -251,8 +263,9 @@ impl Bridge {
                     Ok((view, action)) => {
                         sink.view = view;
                         worker.sink.view = view;
+                        let failure = Action::failure(&action);
                         if let Err(e) = worker.handle(action) {
-                            sink.send(Update::Error(e));
+                            sink.send(failure(e));
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -510,6 +523,28 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_foreground_operation_can_reject_a_pending_submission() {
+        for action in [
+            Action::Send(Value::Null),
+            Action::Unqueue(Value::Null),
+            Action::Branch(2),
+        ] {
+            assert!(matches!(action.failure()("failed".into()), Update::Rejected(_)));
+        }
+        for action in [
+            Action::Models,
+            Action::Archived,
+            Action::Session("flag", Value::Null),
+            Action::Refresh,
+        ] {
+            assert!(matches!(action.failure()("failed".into()), Update::Error(_)));
+        }
+        for action in [Action::Open("existing".into()), Action::Home(None)] {
+            assert!(matches!(action.failure()("failed".into()), Update::LoadFailed(_)));
+        }
+    }
+
     #[test]
     fn previous_chat_cannot_write_into_current_chat() {
         let (commands, _) = mpsc::channel();

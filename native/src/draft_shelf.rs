@@ -177,7 +177,7 @@ impl Shelf {
                     ui.ctx().copy_text(file.body.clone());
                 }
                 if ui
-                    .add_enabled(!app.sending && !app.loading, Button::new("删除…"))
+                    .add_enabled(app.pending.is_none() && !app.loading, Button::new("删除…"))
                     .clicked()
                 {
                     file.confirming = true;
@@ -214,7 +214,7 @@ impl Shelf {
 
 impl App {
     fn remove_saved(&mut self, ctx: &Context, file: &Selection) -> Result<(), &'static str> {
-        if self.sending || self.loading || !self.local.enabled {
+        if self.pending.is_some() || self.loading || !self.local.enabled {
             return Err(STALE);
         }
         let current = self.local.current.as_mut().filter(|b| b.path == file.path);

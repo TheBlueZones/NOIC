@@ -182,11 +182,11 @@ impl App {
             }
         };
         click(self);
-        assert!(self.error.is_empty() && !self.sending);
+        assert!(self.error.is_empty() && self.pending.is_none());
         self.draft.text = "你好".into();
         frame(self, vec![]);
         click(self);
-        assert!(self.error == LOGIN_HINT && !self.sending);
+        assert!(self.error == LOGIN_HINT && self.pending.is_none());
         assert_eq!(self.draft.text, "你好");
         self.error.clear();
         self.draft.text = "a long prompt\n".repeat(30);
@@ -203,7 +203,7 @@ impl App {
                 modifiers: Modifiers::COMMAND,
             }],
         );
-        assert!(self.error == LOGIN_HINT && !self.sending);
+        assert!(self.error == LOGIN_HINT && self.pending.is_none());
         assert_eq!(self.draft.text, "a long prompt\n".repeat(30));
         self.error.clear();
     }

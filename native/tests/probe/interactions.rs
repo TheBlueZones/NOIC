@@ -100,7 +100,7 @@ fn expanded_editor_treats_enter_as_a_newline_and_returns_to_the_unchanged_conver
     let view = frame(&ctx, &mut app, vec![]);
     assert!(!view.has("编辑草稿") && view.has("Already here"));
     assert_eq!(app.draft.text, "多行\n草稿\n还有一行");
-    assert!(rx.try_recv().is_err() && !app.sending);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn compact_draft_details_keep_quotes_and_unusable_attachments_inspectable_before
     assert!(!draw(&mut app).has("编辑草稿"));
     assert_eq!(app.draft.text, "正文");
     assert_eq!(app.draft.replies[0].1, "建议");
-    assert!(rx.try_recv().is_err() && !app.sending);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn a_narrow_window_session_click_reclaims_the_whole_chat_width_and_keeps_the_dra
     assert!(matches!(rx.try_recv(), Ok((_, Action::Open(id))) if id == "history"));
     assert!(!next.has("新建对话"));
     assert!(app.drafts.values().any(|d| d.text == "保留未发出的文字"));
-    assert!(rx.try_recv().is_err() && !app.sending);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn a_signed_out_user_can_copy_the_bundled_login_command_without_losing_a_draft()
     app.error = LOGIN_HINT.into();
     let prompt = frame(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, prompt.get("复制登录命令").center());
-    assert!(rx.try_recv().is_err() && !app.sending);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
     assert_eq!(app.draft.text, "unfinished");
     let copied = frame(&ctx, &mut app, vec![]);
     assert!(copied.has("已复制"));
@@ -397,10 +397,10 @@ fn settings_live_in_the_footer_and_only_apply_explicit_changes() {
     assert!(prefs.has("在当前对话中查找") && prefs.has("切换侧栏"));
     let prefs = click(&ctx, &mut app, prefs.get("连接").center());
     assert!(prefs.has("Offline model") && prefs.has("刷新连接状态"));
-    assert!(rx.try_recv().is_err() && !app.sending);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
     click(&ctx, &mut app, prefs.get("刷新连接状态").center());
     assert!(matches!(rx.try_recv(), Ok((_, Action::RefreshDefaults))));
-    assert!(rx.try_recv().is_err() && !app.sending);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
     assert_eq!(app.draft.text, "本地输入不发送");
 }
 
@@ -436,7 +436,7 @@ fn can_start_cancel_and_retry_browser_login_without_submitting_typed_text() {
     let view = frame(&ctx, &mut app, vec![]);
     assert!(view.has("已登录 ChatGPT"));
     assert!(matches!(rx.try_recv(), Ok((_, Action::RefreshDefaults))));
-    assert!(rx.try_recv().is_err() && !app.sending);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
     assert_eq!(app.draft.text, "先留在本地");
 }
 
@@ -616,12 +616,12 @@ fn queue_exposes_both_delivery_modes_and_never_restores_a_consumed_message() {
     assert!(matches!(rx.try_recv(), Ok((0, Action::Unqueue(e))) if e["id"]=="later"));
     assert!(rx.try_recv().is_err());
     assert_eq!(app.draft.text, "Draft in progress");
-    tx.send((0, Update::Error("The model has read it already.".into())))
+    tx.send((0, Update::Rejected("The model has read it already.".into())))
         .unwrap();
     let view = frame(&ctx, &mut app, vec![]);
     assert!(view.has("已读取"));
     assert_eq!(app.draft.text, "Draft in progress");
-    assert!(!app.sending);
+    assert!(app.pending.is_none());
 }
 
 #[test]
@@ -634,7 +634,7 @@ fn withdrawing_restores_files_once_and_keeps_the_new_draft_and_quotes() {
     app.chat.state = json!({"id":"s1","busy":true,"queued_messages":[entry]});
     app.draft.text = "Second draft".into();
     app.draft.replies.push(("Quote".into(), "Keep this".into()));
-    app.sending = true;
+    app.pending = Some(Pending::Withdraw);
     tx.send((
         0,
         Update::Event(json!({"type":"unqueued","text":prompt,"queue_id":"q1",
@@ -643,10 +643,10 @@ fn withdrawing_restores_files_once_and_keeps_the_new_draft_and_quotes() {
     .unwrap();
     app.updates(&ctx);
     assert_eq!(app.draft.text, "Second draft");
-    assert!(app.sending);
+    assert!(app.pending.is_some());
     tx.send((0, Update::Withdrawn(entry, vec![]))).unwrap();
     app.updates(&ctx);
-    assert!(!app.sending);
+    assert!(app.pending.is_none());
     assert_eq!(app.draft.text, "Check this\n\nSecond draft");
     assert_eq!(app.draft.replies.len(), 1);
     assert_eq!(app.draft.attachments.len(), 1);
@@ -783,7 +783,7 @@ fn a_replaced_queue_row_does_not_steal_a_click_in_progress() {
     frame(&ctx, &mut app, vec![Event::PointerMoved(pos), button(true)]);
     app.chat.state["queued_messages"] = json!([pending("two"), pending("three")]);
     frame(&ctx, &mut app, vec![button(false)]);
-    assert!(!app.sending);
+    assert!(app.pending.is_none());
     assert!(rx.try_recv().is_err());
 }
 
@@ -1482,7 +1482,7 @@ fn refreshing_the_same_chat_or_rejecting_a_send_keeps_local_undo() {
     frame(&ctx, &mut app, vec![Event::Text(" edit".into())]);
     app.send(Submit::Steer);
     tx.send((0, Update::Snapshot(json!({"state":{"id":"one"}})))).unwrap();
-    tx.send((0, Update::Error("rejected".into()))).unwrap();
+    tx.send((0, Update::Rejected("rejected".into()))).unwrap();
     frame(&ctx, &mut app, vec![]);
     assert_eq!(app.draft.text, "draft edit");
     ctx.memory_mut(|m| m.request_focus(id));
@@ -1655,4 +1655,87 @@ fn saved_draft_list_uses_the_full_settings_height_after_loading() {
     }
     assert!(shown > 5, "only {shown} draft rows at desktop size");
     assert!(shown < 18, "only visible rows should be laid out");
+}
+
+#[test]
+fn unrelated_failures_cannot_unlock_a_send_or_turn_a_loading_view_into_a_new_chat() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "submit only once".into();
+    app.send(Submit::Steer);
+    assert!(matches!(rx.try_recv(), Ok((_, Action::Send(_)))));
+    tx.send((0, Update::Error("could not change the title".into())))
+        .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.pending.is_some());
+    assert!(!app.navigate(Action::Open("two".into())));
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(rx.try_recv().is_err());
+    tx.send((0, Update::Sent)).unwrap();
+    app.updates(&ctx);
+    assert!(app.draft.is_empty());
+    assert!(app.navigate(Action::Open("two".into())));
+    tx.send((1, Update::Error("models unavailable".into()))).unwrap();
+    app.updates(&ctx);
+    assert!(app.loading);
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"two"}})))).unwrap();
+    tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+    app.updates(&ctx);
+    assert!(!app.loading);
+}
+
+#[test]
+fn returned_followups_survive_either_order_between_stream_events_and_http_acknowledgement() {
+    for early in [false, true] {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, _dir) = test_app(&ctx);
+        app.home = json!({"ready":true});
+        app.chat.state = json!({"id":"one","busy":true});
+        app.restore_draft();
+        app.draft.text = "new request".into();
+        app.send(Submit::Queue);
+        if !early {
+            tx.send((0, Update::Sent)).unwrap();
+        }
+        tx.send((0, Update::Event(json!({"type":"returned","texts":["still waiting"]}))))
+            .unwrap();
+        tx.send((
+            0,
+            Update::Event(json!({
+               "type":"turn_end","status":"interrupted","give_back":["new request"]
+            })),
+        ))
+        .unwrap();
+        app.updates(&ctx);
+        if early {
+            tx.send((0, Update::Sent)).unwrap();
+            app.updates(&ctx);
+        }
+        assert_eq!(app.draft.text, "new request\n\nstill waiting", "early={early}");
+        assert!(app.pending.is_none());
+        app.leave_draft();
+        app.restore_draft();
+        assert_eq!(app.draft.text, "new request\n\nstill waiting");
+    }
+}
+
+#[test]
+fn a_late_send_receipt_after_disconnect_does_not_erase_new_typing() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "original".into();
+    app.send(Submit::Steer);
+    tx.send((0, Update::Offline("lost connection".into()))).unwrap();
+    app.updates(&ctx);
+    assert!(app.disconnected && app.pending.is_none());
+    app.draft.text.push_str(" plus new text");
+    tx.send((0, Update::Sent)).unwrap();
+    app.updates(&ctx);
+    assert_eq!(app.draft.text, "original plus new text");
 }

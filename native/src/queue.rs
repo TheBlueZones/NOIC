@@ -110,7 +110,7 @@ impl App {
                                             );
                                         }
                                     });
-                                    let enabled = !self.sending && !self.disconnected && !id.is_empty();
+                                    let enabled = self.pending.is_none() && !self.disconnected && !id.is_empty();
                                     let button = Button::new("撤回编辑").frame_when_inactive(false);
                                     if ui.add_enabled(enabled, button).clicked() {
                                         take_back = Some((entry.clone(), documents.len(), images.len()));
@@ -128,7 +128,7 @@ impl App {
                 return;
             }
             self.error.clear();
-            self.sending = self.dispatch(Action::Unqueue(entry));
+            self.pending = self.dispatch(Action::Unqueue(entry)).then_some(Pending::Withdraw);
         }
     }
 
@@ -153,7 +153,7 @@ impl App {
             files.push(file);
         }
         self.draft.attachments.splice(0..0, files);
-        self.sending = false;
+        self.pending = None;
         self.queue_open = false;
         self.refocus_chat = true;
     }

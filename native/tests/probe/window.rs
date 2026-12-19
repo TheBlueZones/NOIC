@@ -26,7 +26,7 @@ impl App {
         };
         ctx.request_repaint_after(Duration::from_millis(100));
         assert!(self.error.is_empty(), "unexpected UI error: {}", self.error);
-        if self.loading || self.sending || (self.chat.busy() && !self.probe.tour.preview_busy) {
+        if self.loading || self.pending.is_some() || (self.chat.busy() && !self.probe.tour.preview_busy) {
             return;
         }
         if std::env::var_os("NOIC_CARD_TEST").is_some() {

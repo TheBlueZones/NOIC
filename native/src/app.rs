@@ -26,6 +26,9 @@ mod library;
 mod local_state;
 #[path = "navigation.rs"]
 mod navigation;
+#[path = "outbox.rs"]
+mod outbox;
+use outbox::Pending;
 #[path = "preferences.rs"]
 mod preferences;
 #[path = "queue.rs"]
@@ -179,7 +182,7 @@ pub struct App {
     library: library::Library,
     title: String,
     loading: bool,
-    sending: bool,
+    pending: Option<Pending>,
     queue_open: bool,
     branch: Option<usize>,
     disconnected: bool,
@@ -257,7 +260,7 @@ impl App {
             library: Default::default(),
             title: String::new(),
             loading: true,
-            sending: false,
+            pending: None,
             queue_open: false,
             branch: None,
             disconnected: false,
@@ -293,15 +296,12 @@ impl App {
     }
 
     fn mark_offline(&mut self, err: String) {
-        if self.sending {
-            self.move_draft();
-        }
+        self.reject_pending();
         self.disconnected = true;
         self.signin = Default::default();
         self.preferences.refreshed(false);
         self.library.close();
         self.error = err;
-        self.sending = false;
         self.loading = false;
         self.workbench.abort_write("连接已中断，请刷新确认操作是否生效");
     }
@@ -329,52 +329,8 @@ impl App {
         self.dispatch(next);
     }
 
-    fn restore_returned(&mut self, texts: &[Value], images: &[Value]) {
-        let has_images = !images.is_empty();
-        let returned = texts
-            .iter()
-            .filter_map(Value::as_str)
-            .map(clean_prompt)
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && (!has_images || *s != "(see the image)"))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if !returned.is_empty() {
-            if self.draft.text.is_empty() {
-                self.draft.text = returned;
-            } else {
-                self.draft.text = format!("{returned}\n\n{}", self.draft.text);
-            }
-            self.local.edited();
-        }
-        let room = attachments::MAX_ITEMS.saturating_sub(self.draft.attachments.len());
-        if room == 0 || images.is_empty() {
-            return;
-        }
-        let mut inputs = Vec::new();
-        for img in images.iter().take(room) {
-            let raw = img["data"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    img["url"]
-                        .as_str()
-                        .and_then(|u| u.strip_prefix("data:image/"))
-                        .and_then(|u| u.split_once(";base64,"))
-                        .map(|(_, b)| b)
-                })
-                .filter(|b| b.len() <= attachments::MAX_INPUT.div_ceil(3) * 4)
-                .and_then(|b| STANDARD.decode(b).ok());
-            if let Some(bytes) = raw {
-                let name = img["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("图片.png");
-                inputs.push(Input::Bytes(name.into(), bytes));
-            }
-        }
-        self.attach(inputs);
-    }
-
     fn navigate(&mut self, action: Action) -> bool {
-        if self.sending || self.disconnected || self.workbench.prevent_leave() || !self.cards.leave() {
+        if self.pending.is_some() || self.disconnected || self.workbench.prevent_leave() || !self.cards.leave() {
             return false;
         }
         self.leave_draft();
@@ -400,23 +356,6 @@ impl App {
         self.show_archive = false;
         self.loading = true;
         self.dispatch(action)
-    }
-
-    fn send(&mut self, mode: Submit) {
-        match self
-            .draft
-            .payload(self.home["native_diagram_guide"] != false, mode == Submit::Queue)
-        {
-            Ok(body) => {
-                self.error.clear();
-                let photos = self.draft.images().cloned().collect::<Vec<_>>();
-                self.album.outgoing = (!photos.is_empty()).then(|| (text(&body["text"]).into(), photos));
-                self.local.flush(&self.draft.text);
-                self.sending = true;
-                self.dispatch(Action::Send(body));
-            }
-            Err(e) => self.error = e,
-        }
     }
 
     fn updates(&mut self, ctx: &Context) {
@@ -446,7 +385,7 @@ impl App {
                         && self.group.is_empty()
                         && self.cwd.is_none()
                         && self.draft.is_empty()
-                        && !self.sending
+                        && self.pending.is_none()
                         && let Some(name) = self.projects.first_group(&data)
                     {
                         self.group = name.to_owned();
@@ -480,7 +419,7 @@ impl App {
                 }
                 Update::Snapshot(data) => {
                     let id = text(&data["state"]["id"]);
-                    if self.sending
+                    if matches!(self.pending, Some(Pending::Message(_)))
                         && self.chat.state.is_null()
                         && !self.group.is_empty()
                         && let Err(e) = self.projects.assign(id, &self.group)
@@ -490,7 +429,7 @@ impl App {
                     let group = self.projects.group(id);
                     self.group = group.into();
                     if self.linked.is_some()
-                        && !self.sending
+                        && self.pending.is_none()
                         && !rows(&self.tasks["development"]).iter().any(|ticket| {
                             ticket["id"].as_str() == self.linked.as_deref()
                                 && rows(&ticket["sessions"]).contains(&data["state"]["id"])
@@ -527,12 +466,13 @@ impl App {
                             }
                         }
                         "turn_end" if matches!(text(&data["status"]), "error" | "interrupted") => {
-                            self.restore_returned(rows(&data["give_back"]), rows(&data["returned_images"]));
+                            self.return_event(data, "give_back", "returned_images");
                         }
                         "returned" => {
-                            self.restore_returned(rows(&data["texts"]), rows(&data["images"]));
+                            self.return_event(data, "texts", "images");
                         }
                         "deleted" => {
+                            self.reject_pending();
                             self.leave_draft();
                             self.loading = true;
                             self.chat = Conversation::default();
@@ -547,7 +487,6 @@ impl App {
                             self.group.clear();
                             self.linked = None;
                             self.cwd = None;
-                            self.sending = false;
                             if !self.workbench.prevent_leave() {
                                 self.workbench = Workbench::default();
                             }
@@ -568,31 +507,34 @@ impl App {
                 Update::Search(generation, reply) => {
                     self.library.receive(generation, reply, &self.tasks, &self.projects)
                 }
-                Update::Branched(id) => self.open_branch(id),
-                Update::Withdrawn(entry, photos) => self.withdrawn(entry, photos),
-                Update::Sent => {
-                    self.sending = false;
-                    self.next_poll = Instant::now();
-                    // A newly created session has already replaced the blank view by this point.
-                    self.local.flush("");
-                    self.reset_draft_history();
-                    self.draft = Draft::default();
-                    self.restore_draft();
-                }
-                Update::Offline(err) => self.mark_offline(err),
-                Update::Error(err) => {
-                    if self.sending {
-                        self.move_draft();
+                Update::Branched(id) => {
+                    if matches!(self.pending, Some(Pending::Branch)) {
+                        self.open_branch(id);
                     }
-                    self.album.outgoing = None;
+                }
+                Update::Withdrawn(entry, photos) => {
+                    if matches!(self.pending, Some(Pending::Withdraw)) {
+                        self.withdrawn(entry, photos);
+                    }
+                }
+                Update::Sent => self.sent(),
+                Update::Offline(err) => self.mark_offline(err),
+                Update::Rejected(err) => {
+                    if self.pending.is_none() {
+                        continue;
+                    }
+                    self.reject_pending();
                     self.error = match err.as_str() {
                         "The model has read it already." => "模型已读取这条消息，无法撤回".into(),
                         "Take back the newest matching message first." => "请先撤回内容相同的最新一条补充".into(),
                         _ => err,
                     };
-                    self.sending = false;
-                    self.loading = false;
                 }
+                Update::LoadFailed(err) => {
+                    self.loading = false;
+                    self.error = err;
+                }
+                Update::Error(err) => self.error = err,
             }
         }
         self.apply_appearance(ctx);
@@ -777,7 +719,7 @@ impl App {
     }
 
     fn can_attach(&self) -> bool {
-        !self.sending && !self.loading && self.draft.attachments.len() < attachments::MAX_ITEMS
+        self.pending.is_none() && !self.loading && self.draft.attachments.len() < attachments::MAX_ITEMS
     }
 
     fn choose_files(&mut self) {
@@ -793,7 +735,7 @@ impl App {
             return;
         }
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!self.loading && !self.sending && !self.disconnected, |ui| {
+            ui.add_enabled_ui(!self.loading && self.pending.is_none() && !self.disconnected, |ui| {
                 let mut next = self.cwd.clone();
                 if ui.small_button("工作目录…").clicked()
                     && let Some(folder) = rfd::FileDialog::new().pick_folder()
@@ -925,7 +867,7 @@ impl App {
                             let mut remove = None;
                             for (i, (quote, answer)) in self.draft.replies.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
-                                    if ui.add_enabled(!self.sending, Button::new("×")).clicked() {
+                                    if ui.add_enabled(self.pending.is_none(), Button::new("×")).clicked() {
                                         remove = Some(i);
                                     }
                                     let title =
@@ -937,7 +879,7 @@ impl App {
                                 let active = ui.memory(|m| m.has_focus(id));
                                 shortcut = composer_enter(ui.ctx(), id, active).or(shortcut);
                                 ui.add_enabled(
-                                    !self.sending,
+                                    self.pending.is_none(),
                                     TextEdit::multiline(answer)
                                         .id(id)
                                         .desired_rows(1)
@@ -950,16 +892,16 @@ impl App {
                             }
                         });
                 }
-                if focused && self.editor.is_none() && !self.sending && !self.loading {
+                if focused && self.editor.is_none() && self.pending.is_none() && !self.loading {
                     self.attach(Draft::collect_long_pastes(ui.ctx()));
                 }
-                if !fold && attachment_ui::strip(ui, &mut self.draft, self.sending, &mut self.preview) {
+                if !fold && attachment_ui::strip(ui, &mut self.draft, self.pending.is_some(), &mut self.preview) {
                     self.refocus_chat = true;
                     ui.ctx().request_repaint();
                 }
                 shortcut = composer_enter(ui.ctx(), input_id, focused).or(shortcut);
                 let login = self.home["ready"] == false && self.chat.state.is_null();
-                let editable = !self.sending && !self.loading && self.editor.is_none();
+                let editable = self.pending.is_none() && !self.loading && self.editor.is_none();
                 let busy = self.chat.state["busy"] == true;
                 let hint = if busy {
                     "补充当前任务…"
@@ -1052,7 +994,7 @@ impl App {
             ui.allocate_ui(vec2(width, 15.), |ui| {
                 if self
                     .local
-                    .conflict_link(ui, &self.draft.text, !self.sending && !self.loading)
+                    .conflict_link(ui, &self.draft.text, self.pending.is_none() && !self.loading)
                 {
                     return;
                 }
@@ -1299,10 +1241,12 @@ impl App {
                                         if tool(ui, "copy", "复制回复") {
                                             ctx.copy_text(raw.clone());
                                         }
-                                        if !self.sending && tool(ui, "chat", "引用全文") {
+                                        if self.pending.is_none() && tool(ui, "chat", "引用全文") {
                                             quote = Some(raw.clone());
                                         }
-                                        if last_answer == Some(i) && branch::button(ui, &self.chat, self.sending) {
+                                        if last_answer == Some(i)
+                                            && branch::button(ui, &self.chat, self.pending.is_some())
+                                        {
                                             self.branch = Some(turn);
                                         }
                                     });
@@ -1326,7 +1270,7 @@ impl App {
                                 if last_answer.is_none()
                                     && self.chat.turns[turn].number.is_some()
                                     && !self.chat.busy()
-                                    && branch::button(ui, &self.chat, self.sending)
+                                    && branch::button(ui, &self.chat, self.pending.is_some())
                                 {
                                     self.branch = Some(turn);
                                 }
@@ -1367,7 +1311,7 @@ impl App {
                     ctx.request_repaint();
                 }
             });
-        if !self.sending
+        if self.pending.is_none()
             && let Some(text) = quote.or_else(|| self.selection.show(ctx))
         {
             self.selection = Default::default();
@@ -2131,7 +2075,7 @@ mod tests {
             library: Default::default(),
             title: String::new(),
             loading: false,
-            sending: false,
+            pending: None,
             queue_open: false,
             branch: None,
             disconnected: false,
@@ -2166,7 +2110,7 @@ mod tests {
         assert!(app.draft.is_empty());
         app.draft.text = "发出失败".into();
         app.send(Submit::Steer);
-        tx.send((2, Update::Error("offline".into()))).unwrap();
+        tx.send((2, Update::Rejected("offline".into()))).unwrap();
         app.updates(&ctx);
         eframe::App::on_exit(&mut app, None);
         drop(app);
@@ -2201,7 +2145,7 @@ mod tests {
         app.send(Submit::Steer);
         tx.send((1, Update::Snapshot(json!({"state":{"id":"created"}}))))
             .unwrap();
-        tx.send((1, Update::Error("not ready".into()))).unwrap();
+        tx.send((1, Update::Rejected("not ready".into()))).unwrap();
         app.updates(&ctx);
         assert_eq!(app.draft.text, "留在这个会话");
         eframe::App::on_exit(&mut app, None);

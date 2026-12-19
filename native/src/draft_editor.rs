@@ -124,7 +124,7 @@ impl App {
     }
 
     pub(super) fn draft_buttons(&mut self, ui: &mut Ui, folded: bool) {
-        let enabled = !self.sending && !self.loading;
+        let enabled = self.pending.is_none() && !self.loading;
         if folded {
             for file in &mut self.draft.attachments {
                 file.poll();

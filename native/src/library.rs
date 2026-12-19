@@ -691,11 +691,11 @@ mod tests {
         let generation = app.library.generation;
         app.library.close();
         app.draft.text = "Pending send".into();
-        app.sending = true;
+        app.send(Submit::Steer);
         tx.send((0, Update::Search(generation, Err("cannot open search".into()))))
             .unwrap();
         app.updates(&ctx);
-        assert!(app.sending && app.error.is_empty());
+        assert!(app.pending.is_some() && app.error.is_empty());
         assert_eq!(app.draft.text, "Pending send");
     }
 }

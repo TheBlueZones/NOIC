@@ -519,7 +519,10 @@ impl App {
         }
         if let Some(id) = self.chat.state["id"].as_str() {
             self.group = self.projects.group(id).into();
-        } else if !self.sending && !self.group.is_empty() && !self.projects.groups.contains_key(&self.group) {
+        } else if self.pending.is_none()
+            && !self.group.is_empty()
+            && !self.projects.groups.contains_key(&self.group)
+        {
             // Categories have names, not permanent IDs. Don't guess a new destination on an external rename.
             self.group.clear();
             self.move_draft();
@@ -656,7 +659,7 @@ impl App {
                     // A pinned item can also occur in recent sessions and the project tree.
                     let mut highlighted = false;
                     let (reveal, jump) = if self.loading
-                        || self.sending
+                        || self.pending.is_some()
                         || self.cards.editing()
                         || self.workbench.is_open()
                         || self.library.open

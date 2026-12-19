@@ -338,7 +338,7 @@ mod tests {
         let done = json!({"service":"chatgpt","attempt":1,"phase":"done"});
         assert_eq!(receive(&ctx, &mut app, &tx, Login::Status, done), 0);
         assert!(matches!(requests.try_recv(), Ok((_, Action::RefreshDefaults))));
-        assert!(requests.try_recv().is_err() && !app.sending);
+        assert!(requests.try_recv().is_err() && app.pending.is_none());
         assert!(app.signin.link.is_none());
         tx.send((0, Update::Overview(json!({"ready":true})))).unwrap();
         app.updates(&ctx);

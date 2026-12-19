@@ -35,7 +35,7 @@ impl App {
         };
         let mut create = false;
         let mut cancel = false;
-        let ready = !self.chat.busy() && !self.sending && !self.disconnected;
+        let ready = !self.chat.busy() && self.pending.is_none() && !self.disconnected;
         let close = ripple::dialog(ctx, "git", "新建会话分支", 430., |ui| {
             ui.add(egui::Label::new(format!("第 {} 轮　{}", index + 1, question)).truncate());
             ui.add_space(6.);
@@ -48,12 +48,12 @@ impl App {
         }
         if create && !close && !self.workbench.prevent_leave() && self.cards.close() {
             self.error.clear();
-            self.sending = self.dispatch(Action::Branch(n));
+            self.pending = self.dispatch(Action::Branch(n)).then_some(Pending::Branch);
         }
     }
 
     pub(super) fn open_branch(&mut self, id: String) {
-        self.sending = false;
+        self.pending = None;
         self.next_poll = Instant::now();
         let assigned = if self.group.is_empty() {
             Ok(())
