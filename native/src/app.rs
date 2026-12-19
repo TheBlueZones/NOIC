@@ -1093,12 +1093,15 @@ impl App {
                             .saturating_sub(1);
                         let mut last_answer = branch::last_answer(&self.chat, turn);
                         let mut reveal = None;
+                        // ScrollArea's salt isolates the offset only. Its child widgets also need
+                        // a conversation key so a previously opened log stays private elsewhere.
+                        let session = egui::Id::new(self.chat.state["id"].as_str());
                         for (i, item) in self.chat.messages.iter().enumerate().skip(window.first) {
                             if !window.includes(ui, i) {
                                 break;
                             }
                             let mut mark = search::Mark::new(&self.navigation.search, i, jump == Some(i));
-                            let row = ui.push_id(i, |ui| match item {
+                            let row = ui.push_id((session, i), |ui| match item {
                                 Message::User(body) => {
                                     let gap = if ui.available_width() >= 480. { 14. } else { 6. };
                                     if i > 0 {
@@ -1173,7 +1176,7 @@ impl App {
                             }
                             self.navigation.mark(ui, i, row.response.rect);
                             if turn < self.chat.turns.len() && i + 1 == self.chat.end(turn) {
-                                ui.push_id(("result", self.chat.turns[turn].number, turn), |ui| {
+                                ui.push_id(("result", session, self.chat.turns[turn].number, turn), |ui| {
                                     turn_result::show(ui, &self.chat, turn, &mut self.bridge, &mut self.workbench);
                                 });
                                 if last_answer.is_none()

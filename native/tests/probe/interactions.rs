@@ -2656,6 +2656,9 @@ fn a_local_catalog_must_not_leak_across_model_connections_or_disappear_on_same_s
     assert!(matches!(&app.models.list, List::Ready(items) if items.len() == 2));
 }
 
+#[path = "activity.rs"]
+mod activity_log;
+
 #[path = "folders.rs"]
 mod folders;
 
