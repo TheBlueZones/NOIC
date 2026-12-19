@@ -13,7 +13,7 @@ use std::time::Duration;
 
 #[path = "first_model.rs"]
 mod first_model;
-pub use first_model::FirstModel;
+pub use first_model::{FirstModel, NewSession, Recipient};
 
 #[path = "idea.rs"]
 mod idea;
@@ -38,7 +38,7 @@ impl Login {
 pub enum Action {
     Home(Option<String>),
     Open(String),
-    Send(Value, Option<FirstModel>),
+    Send(Value, Recipient),
     Unqueue(Value),
     Branch(u64),
     Picture(String),
@@ -370,7 +370,7 @@ impl Worker {
         self.api.query("state", &[location(self.project.as_deref())])
     }
 
-    fn watch(&mut self, id: String, initial: Option<FirstModel>) -> Result<(), String> {
+    fn watch(&mut self, id: String, initial: Option<NewSession>) -> Result<(), String> {
         self.live = None;
         let (mut events, abort) = self.api.events(&id)?;
         let mut snapshot = self.api.get(&format!("sessions/{id}"))?;
@@ -443,15 +443,29 @@ impl Worker {
                     .background
                     .send((self.sink.clone(), self.id.clone(), BackgroundJob::Picture(name)));
             }
-            Action::Send(body, initial) => {
-                if self.id.is_none() {
-                    let session = self.api.post(
-                        "sessions",
-                        &json!({"cwd":self.project,"no_project":self.project.is_none()}),
-                    )?;
-                    self.watch(text(&session["id"]).into(), initial)?;
-                } else if initial.is_some() {
-                    return Err("会话已更改，消息未发送".into());
+            Action::Send(body, recipient) => {
+                match recipient {
+                    Recipient::Session(id) if self.id.as_deref() == Some(&id) => {}
+                    Recipient::New(initial) if self.id.is_none() => {
+                        let created = self.api.post(
+                            "sessions",
+                            &json!({
+                                "cwd":self.project, "no_project":self.project.is_none(),
+                                "expected_models_scope": initial.scope,
+                            }),
+                        );
+                        let session = match created {
+                            Ok(data) => data,
+                            Err(reason) => {
+                                if let Ok(data) = self.overview() {
+                                    self.sink.send(Update::Overview(data));
+                                }
+                                return Err(reason);
+                            }
+                        };
+                        self.watch(text(&session["id"]).into(), Some(initial))?;
+                    }
+                    _ => return Err("会话已更改，消息未发送".into()),
                 }
                 let id = self.id.as_ref().ok_or("未选择会话")?;
                 self.api.post(&format!("sessions/{id}/message"), &body)?;
@@ -584,7 +598,7 @@ mod tests {
     #[test]
     fn only_the_foreground_operation_can_reject_a_pending_submission() {
         for action in [
-            Action::Send(Value::Null, None),
+            Action::Send(Value::Null, Recipient::Session("s1".into())),
             Action::Unqueue(Value::Null),
             Action::Branch(2),
         ] {
@@ -620,6 +634,17 @@ mod tests {
             search: mpsc::channel().0,
         };
         (worker, rx)
+    }
+
+    #[test]
+    fn a_stale_send_neither_changes_sessions_nor_falls_back_to_creating_one() {
+        let (mut worker, _rx) = without_workers();
+        for id in [Some("new".to_owned()), None] {
+            worker.id = id.clone();
+            let action = Action::Send(json!({}), Recipient::Session("old".into()));
+            assert_eq!(worker.handle(action).unwrap_err(), "会话已更改，消息未发送");
+            assert_eq!(worker.id, id);
+        }
     }
 
     #[test]

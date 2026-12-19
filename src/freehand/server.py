@@ -1225,7 +1225,16 @@ class Handler(BaseHTTPRequestHandler):
             session.set_trust(hub.folder(data.get("cwd")), bool(data.get("trusted")))
             return {"ok": True}
         if parts == ["api", "sessions"]:
-            return {"id": hub.create(hub.location(data), data.get("worktree")).dir.name}
+            cwd = hub.location(data)
+            # Refuse a stale picker before a new worktree or session reaches disk. Clients also compare the
+            # resulting session to the picker before sending content, in case settings change during creation.
+            expected = data.get("expected_models_scope")
+            if expected is not None:
+                current = ui.models_scope(session.new_config(cwd or hub.cwd, interactive=True))
+                if expected != current:
+                    raise ApiError(409, "The default connection changed. Check the connection before sending again.",
+                                   code="connection_changed")
+            return {"id": hub.create(cwd, data.get("worktree")).dir.name}
         if parts == ["api", "projects"]:
             return {"path": hub.list_project(data.get("path"), not data.get("remove"))}
         if parts == ["api", "settings"]:

@@ -1,5 +1,6 @@
 //! Only the matching foreground operation can release the composer or discard its contents.
 use super::*;
+use crate::bridge::{NewSession, Recipient};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 
@@ -102,8 +103,14 @@ impl App {
                 self.album.outgoing = (!photos.is_empty()).then(|| (text(&body["text"]).into(), photos));
                 self.local.flush(&self.draft.text);
                 self.pending = Some(Pending::Message(Vec::new()));
-                let first = self.models.first.clone();
-                self.dispatch(Action::Send(body, first));
+                let recipient = match self.chat.state["id"].as_str() {
+                    Some(id) => Recipient::Session(id.into()),
+                    None => Recipient::New(NewSession {
+                        scope: text(&self.home["models_scope"]).into(),
+                        picked: self.models.first.clone(),
+                    }),
+                };
+                self.dispatch(Action::Send(body, recipient));
             }
             Err(e) => self.error = e,
         }
@@ -226,6 +233,25 @@ impl App {
 mod tests {
     use super::*;
     use crate::app::tests::test_app;
+
+    #[test]
+    fn a_first_message_always_names_the_connection_shown_before_submit() {
+        let ctx = Context::default();
+        let (mut app, rx, tx, _dir) = test_app(&ctx);
+        app.home = json!({"ready":true, "model":"test", "models_scope":"shown"});
+        app.restore_draft();
+        app.draft.text = "只在已选连接上发送".into();
+        app.send(Submit::Steer);
+        let (_, Action::Send(body, Recipient::New(target))) = rx.recv().unwrap() else {
+            panic!("missing recipient");
+        };
+        assert_eq!(target.scope, "shown");
+        assert!(body["expected_models_scope"].is_null());
+        tx.send((0, Update::Rejected("连接已更改".into()))).unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.draft.text, "只在已选连接上发送");
+        assert!(app.chat.state.is_null() && app.pending.is_none());
+    }
 
     #[test]
     fn a_quoted_submission_is_recovered_as_distinct_answers_without_autosaving_quotes() {

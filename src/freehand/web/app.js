@@ -3767,14 +3767,15 @@ function watchServer(id, stream) {
   setTimeout(check, 1000);
 }
 
-async function createSession() {
+async function createSession(scope) {
   const extra = window.freehandNewSession?.() || {};      // a worktree of its own, chosen under the message
+  const body = { ...locationBody(), ...extra, expected_models_scope: scope };
   const made = (id) => {
     dispatchEvent(new CustomEvent("freehand-session-created", { detail: { id, ...extra } }));
     return id;
   };
   try {
-    return made((await api("/api/sessions", { ...locationBody(), ...extra })).id);
+    return made((await api("/api/sessions", body)).id);
   } catch (err) {
     if (err.code !== "needs_trust") throw err;
     // the folder on a line of its own, where it can be read, and what trusting it does and does not mean
@@ -3788,18 +3789,30 @@ async function createSession() {
       { value: true, label: "Yes, I trust this folder", detail: "Its AGENTS.md and project skills are loaded" },
       { value: false, label: "No", detail: "Its AGENTS.md and project skills are left out" }]);
     if (trusted === null) return null;
-    await api("/api/trust", { cwd: view.cwd, trusted });
-    return made((await api("/api/sessions", { ...locationBody(), ...extra })).id);
+    await api("/api/trust", { cwd: body.cwd, trusted });
+    return made((await api("/api/sessions", body)).id);
   }
 }
 
-async function ensureSession() {
+async function ensureSession({ submitting = false } = {}) {
   if (view.session) return true;
   if (view.opening) await view.opening.catch(() => {});   // the project just chosen, not the one before it
   if (view.session) return true;
-  const id = await createSession();
+  // A panel may ask only for an empty session. Guard the recipient whenever content is about to follow.
+  const scope = submitting ? view.overview?.models_scope : undefined;
+  let id;
+  try {
+    id = await createSession(scope);
+  } catch (err) {
+    if (err.code === "connection_changed") await loadOverview().catch(() => {});
+    throw err;
+  }
   if (!id) return false;
   if (!(await openSession(id, true))) return false;
+  // A service edit can race the server's check while a worktree is being created.
+  if (scope && view.state?.models_scope !== scope) {
+    throw new Error("The connection changed during setup. Check it before sending again.");
+  }
   const chosen = view.next || {};                     // picked on the new-session page: now the session's
   view.next = null;
   keep("noic.next", null);
@@ -4339,7 +4352,7 @@ async function send(mode = "steer") {
   drawThumbs();
   grow();
   try {
-    if (!(await ensureSession())) { giveBack(); return; }
+    if (!(await ensureSession({ submitting: true }))) { giveBack(); return; }
     log.querySelector(".welcome")?.remove();
     view.sentPics = images.length ? images.map((i) => i.url) : null;
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
@@ -4380,7 +4393,7 @@ const runShell = async (text) => {
     return;
   }
   try {
-    if (!(await ensureSession())) return;
+    if (!(await ensureSession({ submitting: true }))) return;
     input.value = "";
     grow();
     log.querySelector(".welcome")?.remove();

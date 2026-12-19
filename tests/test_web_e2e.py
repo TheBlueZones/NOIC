@@ -291,6 +291,10 @@ def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
         assert "deepseek" in (session.load_settings().get("api_base") or "")
         session.set_default_provider(providers.RESPONSES)
         session.save_setting("api_base", srv.url)
+        session.save_setting("auth", "none")  # the loopback service needs no API key
+        # This test-only switch happened outside the page. Show the loopback destination before submitting.
+        assert chrome_page.eval(
+            "loadOverview().then(data => data.ready && data.models_scope === view.overview.models_scope)")
 
         # 2. The defaults have nothing about a sandbox, and the composer has no permissions chip
         chrome_page.eval("""(() => {
@@ -745,6 +749,57 @@ def _serve_page(tmp_path, srv, chrome_page):
     chrome_page.navigate(server.address(httpd, hub))
     chrome_page.wait_for("Boolean(view.overview && view.overview.version)")
     return httpd
+
+
+def test_web_e2e_a_changed_connection_returns_the_unsent_draft_for_review(tmp_path, isolated_home, chrome_page):
+    first, second = FakeResponses([]), FakeResponses([[say("sent after review")]])
+    httpd = _serve_page(tmp_path, first, chrome_page)
+    hub = httpd.RequestHandlerClass.hub
+    try:
+        _type(chrome_page, "keep this draft with me")
+        old = chrome_page.eval("view.overview.models_scope")
+        session.save_setting("api_base", second.url)
+        _press(chrome_page, "Enter", 13)
+        chrome_page.wait_for("!view.sending && (view.session || document.body.innerText.includes('changed'))")
+        assert chrome_page.eval("view.session") is None and not hub.controllers
+        assert not first.requests and not second.requests
+        assert chrome_page.eval("input.value") == "keep this draft with me"
+        assert chrome_page.eval("view.overview.models_scope") != old
+        _press(chrome_page, "Enter", 13)
+        chrome_page.wait_for("view.state && !view.state.busy && document.body.innerText.includes('sent after review')")
+        assert not first.requests and len(second.requests) == 1
+        assert not chrome_page.exceptions
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        first.close()
+        second.close()
+
+
+def test_web_e2e_connection_change_during_session_creation_never_receives_the_message(
+        tmp_path, isolated_home, chrome_page, monkeypatch):
+    first, second = FakeResponses([]), FakeResponses([])
+    httpd = _serve_page(tmp_path, first, chrome_page)
+    hub = httpd.RequestHandlerClass.hub
+    create = hub.create
+
+    def changed(*args, **kwargs):
+        session.save_setting("api_base", second.url)
+        return create(*args, **kwargs)
+
+    try:
+        monkeypatch.setattr(hub, "create", changed)
+        _type(chrome_page, "do not forward this")
+        _press(chrome_page, "Enter", 13)
+        chrome_page.wait_for("view.session && view.state && !view.sending")
+        assert chrome_page.eval("input.value") == "do not forward this"
+        assert not first.requests and not second.requests
+        assert not chrome_page.exceptions
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        first.close()
+        second.close()
 
 
 def test_web_e2e_the_model_is_picked_on_a_new_session_without_starting_one(tmp_path, isolated_home, chrome_page):

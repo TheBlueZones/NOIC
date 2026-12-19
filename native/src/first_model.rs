@@ -3,6 +3,31 @@
 
 use super::{Reply, Value, text};
 
+pub enum Recipient {
+    Session(String),
+    New(NewSession),
+}
+
+pub struct NewSession {
+    pub scope: String,
+    pub picked: Option<FirstModel>,
+}
+
+impl NewSession {
+    pub(super) fn apply(
+        &self,
+        state: &mut Value,
+        configure: impl FnMut(&str, &str) -> Reply,
+    ) -> Result<(), String> {
+        if self.scope.is_empty() || state["models_scope"] != self.scope {
+            return Err("默认连接已更改，请检查当前连接".into());
+        }
+        self.picked
+            .as_ref()
+            .map_or(Ok(()), |picked| picked.apply(state, configure))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FirstModel {
     pub scope: String,
@@ -49,6 +74,18 @@ mod tests {
             model: "blue".into(),
             effort: Some("low".into()),
         }
+    }
+
+    #[test]
+    fn defaults_are_rechecked_even_if_no_explicit_model_was_selected() {
+        let new = NewSession {
+            scope: "visible".into(),
+            picked: None,
+        };
+        let mut state = json!({"models_scope":"other"});
+        assert!(new.apply(&mut state, |_, _| panic!("must not configure")).is_err());
+        state["models_scope"] = json!("visible");
+        new.apply(&mut state, |_, _| panic!("nothing was picked")).unwrap();
     }
 
     #[test]

@@ -2539,10 +2539,11 @@ fn choosing_a_model_for_a_new_draft_neither_starts_a_session_nor_sends_the_messa
     assert_eq!(app.home["reasoning_effort"], "high");
     assert_eq!(ctx.memory(|m| m.focused()), Some(egui::Id::new("input-message")));
     app.send(Submit::Steer);
-    let Ok((0, Action::Send(body, Some(first)))) = rx.try_recv() else {
+    let Ok((0, Action::Send(body, crate::bridge::Recipient::New(target)))) = rx.try_recv() else {
         panic!("missing choice");
     };
     assert_eq!(clean_prompt(text(&body["text"])), "用户还在起草这条消息");
+    let first = target.picked.unwrap();
     assert_eq!(first.scope, "test-connection");
     assert_eq!(first.model, "offline-Blue");
     assert_eq!(first.effort.as_deref(), Some("low"));

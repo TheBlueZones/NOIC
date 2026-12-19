@@ -111,6 +111,9 @@ impl Api {
         let status = resp.status();
         let data = resp.json::<Value>().map_err(|_| "本地服务返回格式错误")?;
         if !status.is_success() {
+            if data["code"] == "connection_changed" {
+                return Err("默认连接已更改，消息未发送。请检查当前连接。".into());
+            }
             return Err(data["error"].as_str().unwrap_or("本地请求未成功").to_owned());
         }
         Ok(data)

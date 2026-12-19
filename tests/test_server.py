@@ -94,6 +94,29 @@ def test_a_session_started_in_the_web_interface_is_told_how_to_show_images(tmp_p
         srv.close()
 
 
+def test_a_changed_connection_blocks_first_send_before_creating_a_worktree_or_session(tmp_path, client):
+    first, second = FakeResponses([]), FakeResponses([])
+    try:
+        session.set_trust(tmp_path, True)
+        session.save_setting("api_base", first.url)
+        old = client.request("/api/state")[1]["models_scope"]
+        session.save_setting("api_base", second.url)
+        for extra in [{}, {"no_project": True}, {"worktree": {"branch": "stale"}}]:
+            status, error = client.request("/api/sessions", {"expected_models_scope": old, **extra})
+            assert status == 409 and error["code"] == "connection_changed"
+            assert first.url not in str(error) and second.url not in str(error)
+        assert not client.hub.controllers
+        current = client.request("/api/state")[1]["models_scope"]
+        assert current != old
+        status, made = client.request("/api/sessions", {"expected_models_scope": current})
+        assert status == 200
+        assert client.request("/api/sessions/" + made["id"])[1]["state"]["models_scope"] == current
+        assert not first.requests and not second.requests
+    finally:
+        first.close()
+        second.close()
+
+
 def test_a_session_is_created_run_and_read_back_through_the_api(tmp_path, client):
     srv = FakeResponses([[call("bash", 1, command="echo hi > made.txt && cat made.txt")], [say("Made **made.txt**.")],
                          [say("Second answer.")]])
