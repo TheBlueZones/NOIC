@@ -8,69 +8,10 @@ import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Iterator
 
 from freehand import daemon, ui
-
-
-class Screen:
-    def __init__(self, write: Callable[[str], Any]):
-        self.write = write
-        self.streaming = False
-        self.tool_output = False
-
-    def show(self, event: dict) -> None:
-        kind = event.get('type')
-        if kind in ('text', 'tool_output'):
-            if kind == 'tool_output':
-                self.tool_output = True
-            self.write(ui.clean(event.get('delta', '')))
-            self.streaming = True
-            return
-        body = event.get('text', '')
-        line = ''
-        if kind == 'user':
-            line = f'› {body}'
-        elif kind in ('assistant', 'shared'):
-            line = body
-        elif kind == 'model_call':
-            line = '· 思考中'
-        elif kind in ('tool', 'tool_start'):
-            args = event.get('args') or {}
-            label = args.get('description') or args.get('command') or ''
-            line = f"· {event['name']}  {label}"
-            self.tool_output = False
-            if kind == 'tool' and event.get('output'):
-                line += '\n' + event['output']
-        elif kind == 'tool_end':
-            if not self.tool_output and event.get('output'):
-                line = event['output'] + '\n'
-            line += ('✓ ' if event.get('ok') else '✗ ') + event.get('status', '')
-        elif kind == 'queue_changed':
-            pending = event['state'].get('queued', [])
-            if pending:
-                line = f'· 已排队：{pending[-1]}'
-        elif kind == 'turn_end':
-            status = event.get('status')
-            line = '✓ 已完成' if status in ('done', 'replied') else f"· {status} {event.get('summary', '')}"
-        elif kind in ('interrupt', 'stopping', 'retry', 'compaction_start'):
-            line = {'interrupt': '已停止', 'stopping': '停止中', 'retry': '重试中',
-                    'compaction_start': '压缩上下文'}[kind]
-        elif kind == 'deleted':
-            line = '会话已删除，已断开实时连接。'
-        elif kind == 'idle' and event.get('problem'):
-            line = str(event['problem'])
-        if line or (self.streaming and kind in ('block_end', 'idle')):
-            self.write(('\n' if self.streaming else '') + (ui.clean(line) + '\n' if line else ''))
-            self.streaming = False
-
-    def restore(self, snapshot: dict) -> None:
-        state = snapshot['state']
-        self.write(f"\nNOIC · 实时会话 {ui.clean(state['id'])} · {ui.clean(state['cwd'])}\n")
-        for item in snapshot['history']:
-            self.show(item)
-        if snapshot['state'].get('busy'):
-            self.write('· 进行中\n')
+from freehand.live_screen import Screen
 
 
 def events(stream: http.client.HTTPResponse) -> Iterator[dict]:
@@ -189,6 +130,7 @@ def local_only(message: str) -> bool:
 def run(directory: Path, first: str | None, state: dict | None) -> int:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.patch_stdout import patch_stdout
+    from prompt_toolkit.utils import is_dumb_terminal
     try:
         if state is None:
             daemon.ensure(Path.cwd())
@@ -208,11 +150,12 @@ def run(directory: Path, first: str | None, state: dict | None) -> int:
             if not ready.wait(8):
                 print('无法订阅该会话，请检查本地服务。', file=sys.stderr)
                 return 1
-            print('共享模式 · /stop 停止任务 · /exit 仅断开终端 · 独立模式使用 --local')
             draft = ''
             while not stop.is_set():
                 try:
-                    message, first = (first or prompt.prompt('› ', default=draft)).strip(), None
+                    # A dumb terminal cannot erase the prompt between two pieces of a continuing line.
+                    label = '' if screen.streaming and is_dumb_terminal() else '› '
+                    message, first = (first or prompt.prompt(label, default=draft)).strip(), None
                 except KeyboardInterrupt:
                     draft = ''
                     continue
