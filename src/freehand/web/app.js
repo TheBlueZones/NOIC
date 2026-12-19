@@ -2919,6 +2919,7 @@ function hint() {
 // Projects past the first few dozen, and the sessions of a project past its first few dozen, are asked for when the
 // person asks to see them ("Show more"): the list is complete, and what is polled stays small.
 async function loadOverview(cwd, current = () => true) {
+  if (cwd === undefined && view.opening) return view.opening;    // polling must not supersede a folder choice
   const req = (loadOverview.req = (loadOverview.req || 0) + 1);
   const where = cwd === undefined ? view.cwd : cwd;
   const query = new URLSearchParams();
@@ -3433,10 +3434,11 @@ function welcome(still = false) {
   if (view.overview) {                                // the next session's project, or its own persistent folder
     const where = el("button", "chip where");
     where.type = "button";
-    where.title = view.cwd === null ? "Each conversation has its own local folder" : short(view.cwd);
+    const project = draftFolder();
+    where.title = project === null ? "Each conversation has its own local folder" : short(project);
     // no project is just a conversation, not a place to "work in"
-    if (view.cwd === null) where.append(icon("folder"), el("b", "", "Conversation"), icon("chev"));
-    else where.append(icon("folder"), el("span", "", "Work in"), el("b", "", baseName(view.cwd)), icon("chev"));
+    if (project === null) where.append(icon("folder"), el("b", "", "Conversation"), icon("chev"));
+    else where.append(icon("folder"), el("span", "", "Work in"), el("b", "", baseName(project)), icon("chev"));
     where.addEventListener("click", () => pickProject(where));
     box.append(where);
   }
@@ -3549,12 +3551,13 @@ function stopListening() {
   view.reconnecting = false;
   if (view.stream) view.stream.close();
   view.stream = null;
+  view.sentPics = null;
   if (sessionReady) sessionReady();                   // close() does not settle a wait for the first event
   return sessionLoad;
 }
 
 // What is typed (and the images attached) belongs to the session it was typed in, a new session included: switching
-// keeps it there and brings back the other one's. The text outlives a reload (localStorage), the images do not.
+// keeps it there and brings back the other one's. Attachments follow the same draft key across reloads.
 const drafts = recall("noic.drafts", {});
 const draftImages = recall("noic.draftImages", {}), draftFiles = recall("noic.draftFiles", {});
 for (const images of Object.values(draftImages)) {
@@ -3563,7 +3566,8 @@ for (const images of Object.values(draftImages)) {
     image.url = `data:${mime};base64,${image.data}`;
   }
 }
-const draftKey = () => view.session || `new:${view.cwd || ""}`;
+const draftFolder = () => view.draftFolder === undefined ? view.cwd : view.draftFolder;
+const draftKey = () => view.session || `new:${draftFolder() || ""}`;
 let draftTimer = 0;
 const draftsTouched = new Set();                      // only these are this tab's to write: another tab has its own
 function saveDrafts() {
@@ -3628,13 +3632,13 @@ function putInInput(text) {
 
 // *loading*: the page has just loaded, and the input is empty because nothing has been brought to it yet, not
 // because the draft of the new session was taken out
-function clearSession(loading = false) {
+function clearSession(loading = false, draftFolder = undefined) {
   window.freehandSuggestions?.leave();
   if (!loading) keepDraft();
   keep("noic.lastSession", "");
   stopListening();
   clearTimeout(view.retryTimer);
-  Object.assign(view, { retry: null, callNodes: new Set(), session: null, stream: null,
+  Object.assign(view, { retry: null, callNodes: new Set(), session: null, stream: null, draftFolder, opening: null,
     text: null, tool: null, group: null, waiting: [],
                        userMessages: new Set(), sent: [], workDescription: "" });
   bringDraft();
@@ -3652,7 +3656,7 @@ function clearSession(loading = false) {
 
 // carry: the session is being made for what is in the input (picking a model, sending): the text and the images
 // stay where they are, instead of the input showing the new session's empty draft
-async function openSession(id, carry = false) {
+async function openSession(id, carry = false, owner = null) {
   window.freehandSuggestions?.leave();
   const focusStart = typeof document === "undefined" ? null : document.activeElement;
   const load = stopListening();
@@ -3677,7 +3681,9 @@ async function openSession(id, carry = false) {
       draftsTouched.add(from);
       delete draftImages[from];
       delete draftFiles[from];
+      for (const read of attachmentReads) if (read.key === from) read.key = id;
       view.session = id;
+      if (owner) Object.assign(owner, { key: id, load });    // any rejected send now belongs to this draft
       keepDraft();
     } else {
       keepDraft();
@@ -3685,6 +3691,8 @@ async function openSession(id, carry = false) {
       bringDraft();
     }
   }
+  view.draftFolder = undefined;
+  view.opening = null;
   markSeen(id);
   keep("noic.lastSession", id);
   if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);    // Back goes to the one before
@@ -3767,16 +3775,13 @@ function watchServer(id, stream) {
   setTimeout(check, 1000);
 }
 
-async function createSession(scope) {
-  const extra = window.freehandNewSession?.() || {};      // a worktree of its own, chosen under the message
+async function createSession(scope, extra, current) {
   const body = { ...locationBody(), ...extra, expected_models_scope: scope };
-  const made = (id) => {
-    dispatchEvent(new CustomEvent("freehand-session-created", { detail: { id, ...extra } }));
-    return id;
-  };
+  const make = async () => (await api("/api/sessions", body)).id;
   try {
-    return made((await api("/api/sessions", body)).id);
+    return await make();
   } catch (err) {
+    if (!current()) return null;
     if (err.code !== "needs_trust") throw err;
     // the folder on a line of its own, where it can be read, and what trusting it does and does not mean
     const about = el("div");
@@ -3788,27 +3793,42 @@ async function createSession(scope) {
     const trusted = await choose("Do you trust the files in this folder?", about, [
       { value: true, label: "Yes, I trust this folder", detail: "Its AGENTS.md and project skills are loaded" },
       { value: false, label: "No", detail: "Its AGENTS.md and project skills are left out" }]);
-    if (trusted === null) return null;
+    if (trusted === null || !current()) return null;
     await api("/api/trust", { cwd: body.cwd, trusted });
-    return made((await api("/api/sessions", body)).id);
+    return current() ? make() : null;
   }
 }
 
-async function ensureSession({ submitting = false } = {}) {
-  if (view.session) return true;
-  if (view.opening) await view.opening.catch(() => {});   // the project just chosen, not the one before it
-  if (view.session) return true;
+const recipient = () => ({ key: draftKey(), load: sessionLoad });
+const stillHere = (owner) => owner.load === sessionLoad && owner.key === draftKey();
+
+async function ensureSession(owner = null) {
+  if (view.session) return !owner || stillHere(owner);
+  const start = sessionLoad;
+  const current = () => start === sessionLoad && !view.session;
+  if (view.opening) {
+    try { await view.opening; } catch { return false; }
+  }
+  if (!current()) return false;
+  if (owner) owner.key = draftKey();
   // A panel may ask only for an empty session. Guard the recipient whenever content is about to follow.
-  const scope = submitting ? view.overview?.models_scope : undefined;
+  const scope = owner ? view.overview?.models_scope : undefined;
+  const extra = window.freehandNewSession?.() || {};
   let id;
   try {
-    id = await createSession(scope);
+    id = await createSession(scope, extra, current);
   } catch (err) {
-    if (err.code === "connection_changed") await loadOverview().catch(() => {});
+    if (current() && err.code === "connection_changed") await loadOverview().catch(() => {});
     throw err;
   }
-  if (!id) return false;
-  if (!(await openSession(id, true))) return false;
+  if (!id || !current()) return false;
+  // Setup belongs to the worktree that was actually opened. Capture its scripts before the new page loads.
+  const opening = openSession(id, true, owner);
+  const load = sessionLoad;
+  const active = () => load === sessionLoad && view.session === id;
+  const opened = opening.then(ok => ok && active(), () => false);
+  dispatchEvent(new CustomEvent("freehand-session-created", { detail: { ...extra, id, opened } }));
+  if (!(await opening) || !active()) return false;
   // A service edit can race the server's check while a worktree is being created.
   if (scope && view.state?.models_scope !== scope) {
     throw new Error("The connection changed during setup. Check it before sending again.");
@@ -3819,10 +3839,12 @@ async function ensureSession({ submitting = false } = {}) {
   for (const key of ["model", "reasoning_effort"]) {
     if (chosen[key] && chosen[key] !== view.state[key]
         && (key !== "model" || chosen.models_scope === view.state.models_scope)) {
-      setState((await api(at("config"), { key, value: chosen[key] })).state);
+      const reply = await api(at("config"), { key, value: chosen[key] });
+      if (!active()) return false;
+      setState(reply.state);
     }
   }
-  return true;
+  return active();
 }
 
 // ---- the composer -------------------------------------------------------------------------------------------------
@@ -4128,11 +4150,11 @@ function attach(files, asPaths = false) {
       if (text && data.includes("\u0000")) throw new Error("Not a text file");
       if (text) texts.push({ name: file.name, size: file.size, text: data });
       else images.push(data);
-      draftFiles[key] = texts;
-      draftImages[key] = images;
+      draftFiles[read.key] = texts;
+      draftImages[read.key] = images;
       attachmentReads.splice(attachmentReads.indexOf(read), 1);
     }).catch((err) => { if (!read.cancelled) read.error = err.message || "Could not read this file"; })
-      .finally(() => { saveDrafts(); if (draftKey() === key) drawThumbs(); });
+      .finally(() => { saveDrafts(); if (draftKey() === read.key) drawThumbs(); });
   }
   if (paths.length) { insertPaths(paths); toast("Paths inserted only — file contents are not attached"); }
   drawThumbs();
@@ -4290,6 +4312,31 @@ function syncWaiting(state) {
   syncOutbox();
 }
 
+// The input can be reused while a request is pending. Restore only the captured slot, preserving its
+// newer text, selection and outstanding attachment reads (which still own these arrays).
+function returnSubmission(key, original, files = [], images = []) {
+  const active = key === draftKey();
+  const typed = active ? input.value : drafts[key] || "";
+  const prefix = original + (original && typed ? "\n\n" : "");
+  if (active) {
+    if (prefix) {
+      const start = input.selectionStart, end = input.selectionEnd, direction = input.selectionDirection;
+      input.value = prefix + typed;
+      input.setSelectionRange(start + prefix.length, end + prefix.length, direction);
+    }
+    view.files.unshift(...files);
+    view.images.unshift(...images);
+    drawThumbs();
+    grow();
+  } else {
+    if (prefix) { drafts[key] = prefix + typed; draftsTouched.add(key); }
+    if (files.length) (draftFiles[key] ||= []).unshift(...files);
+    if (images.length) (draftImages[key] ||= []).unshift(...images);
+    saveDrafts();
+    if (view.overview) drawSessions();
+  }
+}
+
 async function send(mode = "steer") {
   if (view.sending) return;                           // prevent duplicate turns on rapid double-Enter
   if (pendingAttachments().length) { toast("Wait for the attached files to finish reading"); return; }
@@ -4297,13 +4344,13 @@ async function send(mode = "steer") {
     notice("Some attachments could not be added. Remove or reattach the failed files before sending.");
     return;
   }
-  const text = input.value.trim();
+  const original = input.value, text = original.trim(), owner = recipient();
   if (!text && !view.images.length && !view.files.length) return;
   if (text) rememberSent(text);
   backlog.at = -1;
   notice("");
   hidePopup();
-  if (text.startsWith("!")) return runShell(text);
+  if (text.startsWith("!")) return runShell(text, owner);
   if (input.value.startsWith("/")) {                 // " /like this" goes to the model as it is
     const ran = runCommand(text);
     if (ran === "ran") { setInput(""); grow(); return; }
@@ -4338,27 +4385,28 @@ async function send(mode = "steer") {
       }
     } catch (error) { notice(error.message); return; }
     finally { view.sending = false; }
-    if (input.value.trim() !== text || imageBudget() !== budget || attachmentReads.some(r => r.key === draftKey())) {
+    if (!stillHere(owner) || input.value !== original || imageBudget() !== budget
+        || attachmentReads.some(r => r.key === draftKey())) {
       return;
     }
   }
   view.sending = true;
   view.sentAt = Date.now();
   const images = view.images, files = view.files;
-  const giveBack = () => { input.value = text; view.images = images; view.files = files; drawThumbs(); grow(); };
+  const giveBack = () => returnSubmission(owner.key, original, files, images);
   input.value = "";
   view.images = [];
   view.files = [];
   drawThumbs();
   grow();
   try {
-    if (!(await ensureSession({ submitting: true }))) { giveBack(); return; }
+    if (!(await ensureSession(owner)) || !stillHere(owner)) { giveBack(); return; }
     log.querySelector(".welcome")?.remove();
     view.sentPics = images.length ? images.map((i) => i.url) : null;
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
-    const sentSession = view.session, sentState = view.state;
+    const sentState = view.state;
     const { result } = await api(at("message"), body);
-    if (view.session !== sentSession) return;
+    if (!stillHere(owner)) return;
     if (result === "queued") {
       view.sentPics = null;
       // New services publish the authoritative queue over SSE, including to other tabs. Never add a
@@ -4376,8 +4424,9 @@ async function send(mode = "steer") {
       view.relist = true;                             // and again once it is on disk: see model_call
     }
   } catch (err) {
-    view.sentPics = null;
     giveBack();
+    if (!stillHere(owner)) { toast("Message not sent. Restored to its original draft."); return; }
+    view.sentPics = null;
     notice(err.message);
     if (/noic login/.test(err.message)) connect("chatgpt");
   } finally {
@@ -4385,22 +4434,30 @@ async function send(mode = "steer") {
   }
 }
 
-const runShell = async (text) => {
+const runShell = async (text, owner) => {
   const share = !text.startsWith("!!");
   const command = text.slice(share ? 1 : 2).trim();
   if (!command) {
     notice("Write a command after ! to run it in your shell (!! keeps its output from the model).");
     return;
   }
+  const original = input.value;
+  view.sending = true;
+  let submitted = false;
   try {
-    if (!(await ensureSession({ submitting: true }))) return;
+    if (!(await ensureSession(owner)) || !stillHere(owner) || input.value !== original) return;
+    submitted = true;
     input.value = "";
     grow();
     log.querySelector(".welcome")?.remove();
     await api(at("shell"), { command, share });
   } catch (err) {
-    if (!input.value.trim()) putInInput(text);       // not run: the command back, to try again
-    notice(err.message);
+    // Do not join commands with newer input: that would turn the new draft into executable shell text.
+    const typed = owner.key === draftKey() ? input.value : drafts[owner.key];
+    if (submitted && !typed) returnSubmission(owner.key, original);
+    if (stillHere(owner)) notice(err.message);
+  } finally {
+    view.sending = false;
   }
 };
 
@@ -6387,19 +6444,27 @@ $("title").addEventListener("click", () => {
 // A project chosen takes a moment to load (its sessions, its state). A message sent meanwhile waits for it and goes
 // there (ensureSession), and the conversation it opens is left open; what is typed meanwhile stays in the input.
 // Before, the message went to the project before, and the page went back to the new one's start, empty.
-let folderLoad = 0;
 const openFolder = guard(async (folder) => {
-  const load = ++folderLoad;
-  clearSession();
-  const shown = input.value;
-  const loading = view.opening = loadOverview(folder);
-  try { await loading; } finally { if (view.opening === loading) view.opening = null; }
-  if (load !== folderLoad) return;                    // another project was chosen since
-  if (desktop && desktop.rememberFolder) desktop.rememberFolder(view.cwd);   // where the app starts next time
-  if (view.session || view.sending) return;           // a message sent meanwhile: its conversation is the page
-  const typed = input.value !== shown ? input.value : null;
-  clearSession(true);                                 // again: the welcome names the folder, its draft back
-  if (typed !== null) setInput(typed);
+  // Show only the destination's draft while loading. Pending sends and attachment reads already own that slot.
+  clearSession(false, folder);
+  const load = sessionLoad;
+  const current = () => load === sessionLoad && !view.session;
+  const loading = view.opening = loadOverview(folder, current);
+  try {
+    const data = await loading;
+    if (!current()) return;
+    if (data !== view.overview) throw new Error("The project changed. Choose the folder again.");
+  } catch (err) {
+    if (!current()) return;
+    keepDraft();
+    clearSession(true);
+    throw err;
+  } finally {
+    if (view.opening === loading) view.opening = null;
+  }
+  if (desktop?.rememberFolder) desktop.rememberFolder(view.cwd);
+  if (view.cwd === folder) view.draftFolder = undefined;
+  if (log.querySelector(".welcome")) log.replaceChildren(welcome(true));
 });
 const newConversation = () => {
   $("app").classList.remove("nav");

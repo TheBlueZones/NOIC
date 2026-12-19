@@ -431,7 +431,14 @@
     if (!event.detail.worktree) return;
     view.nextWorktree = null;
     const setup = scripts.filter((s) => s.setup);
-    setTimeout(() => guard(async () => { for (const s of setup) await terminal.start(s.command, s.name); })(), 300);
+    const { id, opened } = event.detail;
+    guard(async () => {
+      if (!(await opened)) return;
+      for (const script of setup) {
+        if (view.session !== id) return;
+        await terminal.start(script.command, script.name);
+      }
+    })();
   });
 
   // ---- the side panel's tabs ----------------------------------------------------------------------------------------

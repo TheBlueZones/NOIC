@@ -193,7 +193,7 @@
     && (!body.closest("dialog") || body.closest("dialog").open)
     && (!body.closest("#drawer") || !$("drawer").hidden);
   const size = (n) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : fileSize(n || 0);
-  const newSession = async () => { await ensureSession(); return Boolean(view.session); };
+  const newSession = () => ensureSession();
   const explainFolder = (body) => body.append(panelEmpty("folder", tr("No conversation yet", "还没有会话"), tr(
     "A conversation's files, Git and preview show here. Starting one does not call a model.",
     "会话的文件、Git 与预览会显示在这里。新建会话不会调用模型。"), button(tr("Start a conversation", "新建会话"),
