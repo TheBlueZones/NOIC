@@ -10,7 +10,17 @@ pub struct Conversation {
     pub revision: u64,
     pub turns: Vec<Turn>,
     pub activity: String,
-    streaming: bool,
+    reply: Reply,
+}
+
+// A provider item can end in the middle of one Markdown document. Keep that reply provisional
+// until the call succeeds, so a retry can still replace every item in the attempt.
+#[derive(Default)]
+enum Reply {
+    #[default]
+    Settled,
+    Writing,
+    BetweenItems(Option<String>),
 }
 
 pub struct Turn {
@@ -122,7 +132,9 @@ fn finish_reply(previous: &[Message], body: &mut String) -> Vec<Part> {
 impl Conversation {
     // Only the last streaming reply can still disappear on a retry or acquire parsed blocks.
     pub fn settled_len(&self) -> usize {
-        self.messages.len().saturating_sub(usize::from(self.streaming))
+        self.messages
+            .len()
+            .saturating_sub(usize::from(!matches!(self.reply, Reply::Settled)))
     }
 
     pub fn busy(&self) -> bool {
@@ -149,30 +161,73 @@ impl Conversation {
     }
 
     fn append_text(&mut self, delta: &str) {
-        if !self.streaming {
+        let before = std::mem::replace(&mut self.reply, Reply::Writing);
+        if matches!(before, Reply::Settled) {
             self.messages.push(Message::Assistant(String::new(), Vec::new()));
         }
-        self.streaming = true;
-        if let Some(Message::Assistant(buf, _)) = self.messages.last_mut() {
+        if let Some(Message::Assistant(buf, parts)) = self.messages.last_mut() {
+            if let Reply::BetweenItems(original) = before {
+                parts.clear();
+                if let Some(source) = original {
+                    *buf = source;
+                }
+            }
             buf.push_str(delta);
         }
         self.activity = "正在回复".into();
     }
 
+    fn reply_boundary(&mut self, kind: &str, event: &Value) {
+        if matches!(self.reply, Reply::Settled) {
+            return;
+        }
+        let failed = kind == "turn_end"
+            && matches!(
+                text(&event["status"]),
+                "error" | "stopped_usage_limit" | "stopped_refusal" | "context_full"
+            );
+        if failed || matches!(kind, "retry" | "transport_fallback") {
+            self.messages.pop();
+            self.reply = Reply::Settled;
+            return;
+        }
+        let next_item = kind == "block_end";
+        if !next_item
+            && !matches!(
+                kind,
+                "turn_end"
+                    | "tool_start"
+                    | "idle"
+                    | "model_call"
+                    | "user"
+                    | "deleted"
+                    | "interrupt"
+                    | "assistant"
+                    | "tool"
+                    | "shared"
+            )
+        {
+            return;
+        }
+        if matches!(self.reply, Reply::Writing)
+            && let Some((Message::Assistant(body, parts), previous)) = self.messages.split_last_mut()
+        {
+            // Only imported annotation markers are rewritten by finish_reply. Keep their source for later deltas.
+            let source = (next_item && body.contains(":codex-annotation{")).then(|| body.clone());
+            *parts = finish_reply(previous, body);
+            if next_item {
+                self.reply = Reply::BetweenItems(source);
+            }
+        }
+        if !next_item {
+            self.reply = Reply::Settled;
+        }
+    }
+
     pub fn apply(&mut self, event: &Value) {
         let kind = text(&event["type"]);
         self.revision = self.revision.wrapping_add(1);
-        if self.streaming
-            && matches!(
-                kind,
-                "block_end" | "turn_end" | "tool_start" | "idle" | "model_call" | "user" | "deleted"
-            )
-        {
-            if let Some((Message::Assistant(body, parts), previous)) = self.messages.split_last_mut() {
-                *parts = finish_reply(previous, body);
-            }
-            self.streaming = false;
-        }
+        self.reply_boundary(kind, event);
         if event["state"].is_object() {
             self.state = event["state"].clone()
         }
@@ -272,13 +327,7 @@ impl Conversation {
                 self.messages.push(Message::Note(text(&event["summary"]).into()));
             }
             "title" => self.state["title"] = event["title"].clone(),
-            "retry" | "transport_fallback" => {
-                if self.streaming {
-                    self.messages.pop();
-                    self.streaming = false;
-                }
-                self.activity = "正在重新连接模型".into();
-            }
+            "retry" | "transport_fallback" => self.activity = "正在重新连接模型".into(),
             "idle" => self.activity.clear(),
             "stopping" => {
                 self.state["stopping"] = json!(true);
@@ -347,10 +396,10 @@ mod tests {
         let snapshot = json!({"state": {"busy":true}, "seq":750,
             "history":[{"type":"user","text":"潮水何时上涨"}], "streamed_text":"潮位 📈\n\n**今天 "});
         chat.restore(&snapshot);
-        assert!(chat.streaming && chat.activity == "正在回复");
+        assert!(matches!(chat.reply, Reply::Writing) && chat.activity == "正在回复");
         chat.apply(&json!({"type":"text","delta":"下午**"}));
         chat.apply(&json!({"type":"block_end"}));
-        assert!(!chat.streaming);
+        assert!(matches!(chat.reply, Reply::BetweenItems(_)));
         assert_eq!(chat.messages.len(), 2);
         assert!(matches!(&chat.messages[1], Message::Assistant(a,_) if a == "潮位 📈\n\n**今天 下午**"));
         chat.restore(&snapshot);
@@ -359,7 +408,7 @@ mod tests {
         chat.apply(&json!({"type":"idle"}));
         assert_eq!(chat.messages.len(), 2);
         assert!(matches!(&chat.messages[1], Message::Assistant(a,_) if a == "新答案"));
-        assert!(!chat.streaming && chat.activity.is_empty());
+        assert!(matches!(chat.reply, Reply::Settled) && chat.activity.is_empty());
     }
 
     #[test]
@@ -397,6 +446,53 @@ mod tests {
         let reply = ":codex-annotation{index=\"1\"} example";
         chat.apply(&json!({"type":"assistant","text":reply}));
         assert!(matches!(chat.messages.last(),Some(Message::Assistant(a,_)) if a==reply));
+    }
+
+    #[test]
+    fn one_reply_can_span_multiple_provider_items_and_markdown_fences() {
+        let mut chat = Conversation::default();
+        chat.apply(&json!({"type":"user","text":"说明架构"}));
+        chat.apply(&json!({"type":"model_call"}));
+        for delta in ["**结果", "如下**\n\n", "```d2\na ->", " b\n```"] {
+            chat.apply(&json!({"type":"text","delta":delta}));
+            chat.apply(&json!({"type":"block_end"}));
+            chat.apply(&json!({"type":"block_end"}));
+            assert_eq!(chat.messages.len(), 2);
+            assert_eq!(chat.settled_len(), 1, "the provider can still retry this reply");
+        }
+        chat.apply(&json!({"type":"turn_end","status":"replied"}));
+        assert_eq!(chat.settled_len(), 2);
+        let Message::Assistant(answer, parts) = &chat.messages[1] else {
+            panic!()
+        };
+        assert_eq!(answer, "**结果如下**\n\n```d2\na -> b\n```");
+        assert!(matches!(parts.last(), Some(Part::Drawing(_))));
+    }
+
+    #[test]
+    fn a_retry_discards_only_the_uncommitted_reply_even_after_a_block_boundary() {
+        for failure in [
+            json!({"type":"retry"}),
+            json!({"type":"transport_fallback"}),
+            json!({"type":"turn_end","status":"error"}),
+            json!({"type":"turn_end","status":"stopped_usage_limit"}),
+        ] {
+            let mut chat = Conversation::default();
+            chat.apply(&json!({"type":"assistant","text":"已保存"}));
+            chat.apply(&json!({"type":"tool_start","name":"bash","args":{}}));
+            chat.apply(&json!({"type":"tool_end","name":"bash","ok":true}));
+            chat.apply(&json!({"type":"model_call"}));
+            chat.apply(&json!({"type":"text","delta":"丢弃的第一段"}));
+            chat.apply(&json!({"type":"block_end"}));
+            chat.apply(&json!({"type":"text","delta":"未提交的第二段"}));
+            chat.apply(&json!({"type":"block_end"}));
+            chat.apply(&failure);
+            assert!(matches!(chat.messages.as_slice(),[Message::Assistant(a,_), Message::Tools(_)] if a=="已保存"));
+            chat.apply(&json!({"type":"text","delta":"保留中断前的内容"}));
+            chat.apply(&json!({"type":"block_end"}));
+            chat.apply(&json!({"type":"turn_end","status":"interrupted","kept":true}));
+            assert_eq!(chat.settled_len(), 3);
+        }
     }
 
     #[test]

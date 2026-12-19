@@ -1223,7 +1223,9 @@ fn find_resolves_live_text_retries_without_jumping_to_a_discarded_reply() {
     frame(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)]);
     frame(&ctx, &mut app, vec![Event::Text("blåbär".into())]);
     assert!(frame(&ctx, &mut app, vec![]).has("1 / 1"));
+    app.chat.apply(&json!({"type":"block_end"}));
     app.chat.apply(&json!({"type":"text","delta":" BLÅBÄR"}));
+    app.chat.apply(&json!({"type":"block_end"}));
     assert!(frame(&ctx, &mut app, vec![]).has("1 / 2"));
     app.chat.apply(&json!({"type":"retry"}));
     app.chat.apply(&json!({"type":"text","delta":"12345678 12345678"}));
