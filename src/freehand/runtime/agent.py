@@ -701,6 +701,9 @@ def plan_signs(cfg: dict[str, Any]) -> bool:
     return _auth.Store().has_login()
 
 
+PendingMessage = tuple[str, list[dict[str, Any]]]
+
+
 class Agent:
     # Session metadata can retain an older version after an upgrade.
     user_agent = f"freehand/{VERSION}"
@@ -743,7 +746,7 @@ class Agent:
         self.tools_gate: Any = None                    # an Event set once the files' snapshot is taken (see ui)
         self.steerable = False                         # set by an interface someone types into (see Responses)
         self._ws_off = False                           # the service refused WebSocket mode: HTTP for the session
-        self._inbox: list[tuple[str, list[dict[str, Any]]]] = []  # keep each message paired with its images
+        self._inbox: list[PendingMessage] = []
         self._inbox_lock = threading.Lock()
         self.trace = _trace.Trace(_trace.trace_dir(root))   # what each call sent and got back; out of the model's view
         self._req: int | None = None                    # the request being sent in this attempt (trace number)
@@ -830,14 +833,16 @@ class Agent:
         if self._cancel.wait(seconds):
             raise Cancelled()
 
-    def queue_message(self, text: str, images: list[dict[str, Any]] | None = None) -> None:
-        """Keep a whole message for the next call. Only text-only messages use the live steering transport."""
+    def queue_message(self, text: str, images: list[dict[str, Any]] | None = None) -> PendingMessage:
+        """Keep the message intact. Its identity also allows withdrawing an exact duplicate."""
+        message = text, list(images or [])
         with self._inbox_lock:
-            self._inbox.append((text, list(images or [])))
+            self._inbox.append(message)
             # Do not let a later text steer overtake an image waiting for the next call.
             steer = self._steer if not any(parts for _, parts in self._inbox) else None
         if steer is not None:
             steer(text)
+        return message
 
     def steered(self, texts: list[str]) -> None:
         """Messages the running response took in mid-turn: out of the inbox, into the journal where they went in."""
@@ -849,19 +854,19 @@ class Agent:
             self.journal("user", text=text, queued=True, steered=True)
             self.observe("delivered", text=text, steered=True)
 
-    def unqueue(self, text: str) -> bool:
-        """Take back the latest matching message, unless the live transport may already have it."""
+    def unqueue(self, text: str, *, exact: PendingMessage | None = None) -> bool:
+        """Take back a specific message or the latest match, unless the live transport may already have it."""
         with self._inbox_lock:
             for i in range(len(self._inbox) - 1, -1, -1):
                 queued, images = self._inbox[i]
-                if queued == text:
+                if queued == text and (exact is None or self._inbox[i] is exact):
                     if self._steer is not None and not images:
                         return False
                     del self._inbox[i]
                     return True
             return False
 
-    def take_pending(self, limit: int | None = None) -> list[tuple[str, list[dict[str, Any]]]]:
+    def take_pending(self, limit: int | None = None) -> list[PendingMessage]:
         """Take queued messages with their image parts, in delivery order."""
         with self._inbox_lock:
             taken = self._inbox[:limit]

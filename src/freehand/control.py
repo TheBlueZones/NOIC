@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 from freehand import attachments, export, hooks, inputs, session, ui
 from freehand.checks import Checks
-from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part
+from freehand.runtime.agent import Agent, Cancelled, PendingMessage, SessionBusy, image_part
 from freehand.snapshots import SnapshotError, Snapshots
 from freehand.suggestions import Suggestions
 
@@ -213,6 +213,7 @@ class Controller:
         self.worker: threading.Thread | None = None
         self.waiting: list[dict[str, Any]] = []
         self._waiting_images: dict[str, bytes] = {}
+        self._steering: dict[str, PendingMessage] = {}
         # The native preview route expects numeric names. Avoid reusing stale URLs when a session reopens.
         self._picture_serial = 100_000_000_000 + uuid.uuid4().int % 800_000_000_000
         self.deferred: list[tuple[str, list[tuple[str, bytes]]]] = []
@@ -589,6 +590,7 @@ class Controller:
 
     def _remove_waiting(self, entry: dict[str, Any]) -> None:
         self.waiting.remove(entry)
+        self._steering.pop(entry["id"], None)
         for image in entry["images"]:
             self._waiting_images.pop(image["picture"], None)
 
@@ -609,12 +611,13 @@ class Controller:
                     picture = f"{self._picture_serial}{export.image_suffix(data)}"
                     self._waiting_images[picture] = data
                     attachments.append({"name": name, "picture": picture})
-                self.waiting.append({"id": uuid.uuid4().hex, "text": text, "mode": mode, "images": attachments})
+                queue_id = uuid.uuid4().hex
+                self.waiting.append({"id": queue_id, "text": text, "mode": mode, "images": attachments})
                 if mode == "queue":
                     self.deferred.append((text, list(images or [])))
                 else:
                     parts = [image_part(data) for _, data in images or []]
-                    self.agent.queue_message(text, [p for p in parts if p])
+                    self._steering[queue_id] = self.agent.queue_message(text, [p for p in parts if p])
                 self.emit({"type": "queue_changed", "state": self.state()})
                 return "queued"
             if self.locked_elsewhere():
@@ -634,10 +637,9 @@ class Controller:
         self.worker.start()
         return "started"
 
-    def forget_waiting(self, text: str, mode: str, latest: bool = False) -> dict[str, Any] | None:
-        """Delivery and withdrawal must not consume an identical message queued in the other mode."""
-        entries = reversed(self.waiting) if latest else iter(self.waiting)
-        entry = next((e for e in entries if e["text"] == text and e["mode"] == mode), None)
+    def forget_waiting(self, text: str, mode: str) -> dict[str, Any] | None:
+        """Delivery must not consume an identical message queued in the other mode."""
+        entry = next((e for e in self.waiting if e["text"] == text and e["mode"] == mode), None)
         if entry is not None:
             self._remove_waiting(entry)
         return entry
@@ -645,31 +647,24 @@ class Controller:
     def unqueue(self, text: str, queue_id: str = "") -> None:
         """An ID identifies a particular follow-up even when several have identical text."""
         with self.lock:
-            entry = next((e for e in self.waiting if e["id"] == queue_id), None) if queue_id else None
-            if queue_id and entry is None:
+            if queue_id:
+                entry = next((e for e in self.waiting if e["id"] == queue_id), None)
+            else:
+                # Older clients identify a message by text, preferring the newest deferred match.
+                entry = next((e for mode in ("queue", "steer") for e in reversed(self.waiting)
+                              if e["mode"] == mode and e["text"] == text), None)
+            if entry is None:
                 raise ControlError("The model has read it already.")
-            if entry is not None:
-                text = entry["text"]
-            if entry is None or entry["mode"] == "queue":
+            if entry["mode"] == "queue":
                 deferred = [e for e in self.waiting if e["mode"] == "queue"]
-                index = next((i for i in range(len(self.deferred) - 1, -1, -1)
-                              if (deferred[i]["id"] == queue_id if queue_id else self.deferred[i][0] == text)), None)
-                if index is not None:
-                    del self.deferred[index]
-                    removed = deferred[index]
-                    self._remove_waiting(removed)
-                    self.emit({"type": "unqueued", "text": text, "queue_id": removed["id"],
-                               "state": self.state()})
-                    return
-            if entry is not None:
-                matches = [e for e in self.waiting if e["mode"] == "steer" and e["text"] == text]
-                if matches[-1] is not entry:
-                    raise ControlError("Take back the newest matching message first.")
-            if text not in self.queued or not self.agent.unqueue(text):
+                index = deferred.index(entry)
+                if index >= len(self.deferred):
+                    raise ControlError("The model has read it already.")
+                del self.deferred[index]
+            elif not self.agent.unqueue(entry["text"], exact=self._steering[entry["id"]]):
                 raise ControlError("The model has read it already.")
-            removed = self.forget_waiting(text, "steer", latest=True)
-            self.emit({"type": "unqueued", "text": text, "queue_id": removed["id"] if removed else None,
-                       "state": self.state()})
+            self._remove_waiting(entry)
+            self.emit({"type": "unqueued", "text": entry["text"], "queue_id": entry["id"], "state": self.state()})
 
     def name(self) -> None:
         """The session's name, from its first exchange, when the person has not given it one."""
@@ -736,6 +731,7 @@ class Controller:
                     self.emit({"type": "returned", "texts": returned_texts, "images": returned_images})
                 self.waiting.clear()
                 self._waiting_images.clear()
+                self._steering.clear()
                 self.deferred.clear()
                 problem = self.apply_pending()
                 state = self.state()

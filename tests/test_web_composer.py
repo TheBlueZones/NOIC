@@ -1,6 +1,7 @@
 """Composer intent is explicit: steer now or wait for a separate turn, with the keys beside the input."""
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -265,6 +266,22 @@ def test_restored_queue_can_take_back_exact_duplicate_with_files_and_images(page
     assert not (controller.dir / "images").exists()
     assert controller.state()["queued_messages"][0]["id"] == second_id
     assert len(controller.deferred) == 1
+
+
+def test_middle_steer_can_be_edited_without_taking_an_identical_neighbor(page, queued_session):
+    controller = queued_session
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    for name in ("first.png", "middle.png", "last.png"):
+        controller.send("same question", [(name, base64.b64decode(png))])
+    page.wait_for("view.waiting.length === 3")
+    first, _, third = controller.state()["queued_messages"]
+    ui.click(page, "#outbox .queued:nth-child(2) .link")
+    page.wait_for("view.waiting.length === 2 && view.images.length === 1")
+    assert page.eval("view.waiting.map(n => n.dataset.id)") == [first["id"], third["id"]]
+    assert page.eval("input.value") == "same question"
+    assert page.eval("view.images[0].name") == "middle.png"
+    assert page.eval("view.images[0].data") == png
+    assert controller.state()["queued_messages"] == [first, third]
 
 
 def test_delivery_does_not_remove_identical_deferred_followup_or_resurrect_it(page, queued_session):

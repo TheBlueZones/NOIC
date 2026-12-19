@@ -66,3 +66,52 @@ def test_previews_exist_only_until_the_corresponding_message_leaves_the_queue(cl
         assert c.state()["queued_messages"] == []
     finally:
         c.busy = False
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_only_the_selected_steer_is_withdrawn_even_during_a_delivery(client, taken):
+    session.set_trust(client.hub.cwd, True)
+    sid = client.request("/api/sessions", {})[1]["id"]
+    c = client.hub.controller(sid)
+    at = f"/api/sessions/{sid}"
+    c.busy = True
+    try:
+        png = b"\x89PNG\r\n\x1a\n"
+        for name in ("red", "green", "blue"):
+            c.send("same", [(name + ".png", png + name.encode())], mode="steer")
+        first, second, third = c.state()["queued_messages"]
+        if taken:
+            # The worker takes the inbox before the delivery receipt reaches the controller.
+            c.agent.take_pending(limit=1)
+            assert client.request(at + "/unqueue", {"queue_id": first["id"]})[0] == 409
+            assert c.waiting == [first, second, third]
+            c.observe("delivered", {"text": "same"})
+        assert client.request(at + "/unqueue", {"queue_id": second["id"]})[0] == 200
+        keep = [third] if taken else [first, third]
+        assert c.waiting == keep
+        data = [base64.b64decode(parts[0]["image_url"].split(",", 1)[1]) for _, parts in c.agent.take_pending()]
+        assert data == [c.queued_picture(e["images"][0]["picture"]) for e in keep]
+        assert c.queued_picture(second["images"][0]["picture"]) is None
+    finally:
+        c.busy = False
+
+
+def test_withdrawal_by_id_cannot_steal_matching_live_text(client):
+    session.set_trust(client.hub.cwd, True)
+    sid = client.request("/api/sessions", {})[1]["id"]
+    c = client.hub.controller(sid)
+    c.busy = True
+    live = []
+    c.agent._steer = live.append
+    try:
+        c.send("same")
+        c.send("same", [("queued.png", b"\x89PNG\r\n\x1a\nlater")])
+        first, second = c.waiting
+        path = f"/api/sessions/{sid}/unqueue"
+        assert client.request(path, {"queue_id": first["id"]})[0] == 409
+        assert live == ["same"] and c.waiting == [first, second]
+        assert client.request(path, {"queue_id": second["id"]})[0] == 200
+        assert c.agent.take_pending() == [("same", [])]
+    finally:
+        c.busy = False
+        c.agent._steer = None
