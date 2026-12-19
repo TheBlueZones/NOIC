@@ -986,18 +986,60 @@ const langOf = (path) => {
   return EXT_LANG[name] || EXT_LANG[name.split(".").pop()] || "";
 };
 
-function diffHtml(patch, split = false) {
+// Git quotes tabs, quotes and (by default) UTF-8 bytes. Percent signs in a real path are literal.
+function diffPath(raw) {
+  if (!raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  return raw.slice(1, -1).replace(/(?:\\[0-3][0-7]{2})+|\\./g, (part) => {
+    if (part.length === 2) return ({ n: "\n", t: "\t", r: "\r", f: "\f", b: "\b", a: "\x07", v: "\v" })[part[1]]
+      ?? part[1];
+    const encoded = part.replace(/\\([0-3][0-7]{2})/g, (_, byte) =>
+      "%" + parseInt(byte, 8).toString(16).padStart(2, "0"));
+    try { return decodeURIComponent(encoded); } catch { return part; }
+  });
+}
+
+function diffFiles(patch, path = "") {
   const files = [];
-  let current = null;
+  let current = null, inHunk = false;
   for (const line of String(patch).split("\n")) {
     if (line.startsWith("diff --git ")) {
-      const name = line.match(/ b\/(.*)$/);
-      current = { path: name ? name[1] : line.slice(11), rows: [] };
+      const name = line.match(/ ("b\/.*"|b\/.*)$/);
+      current = { path: name ? diffPath(name[1]).slice(2) : line.slice(11), rows: [] };
+      inHunk = false;
       files.push(current);
-    } else if (current && !/^(index |--- |\+\+\+ |new file|deleted file|old mode|new mode|similarity)/.test(line)) {
-      current.rows.push(line);
+      continue;
     }
+    if (!current && path) {
+      // The server supplies additions directly for an untracked file. There is no synthetic hunk header.
+      current = { path, rows: [], first: 1 };
+      inHunk = true;
+      files.push(current);
+    }
+    if (!current || !line) continue;
+    if (line.startsWith("@@ ")) inHunk = true;
+    if (!inHunk) {
+      if (line.startsWith("index ")) continue;
+      if (/^(--- |\+\+\+ )/.test(line)) {
+        const name = diffPath(line.slice(4).split("\t")[0]);
+        if (/^[ab]\//.test(name)) current.path = name.slice(2);
+        continue;
+      }
+      const moved = line.match(/^((?:rename|copy) (from|to) )(.*)$/);
+      if (moved) {
+        const name = diffPath(moved[3]);
+        if (moved[2] === "to") current.path = name;
+        current.rows.push(moved[1] + name);
+        continue;
+      }
+    }
+    current.rows.push(line);
   }
+  if (path && files.length === 1) files[0].path = path;
+  return files;
+}
+
+function diffHtml(patch, split = false, path = "") {
+  const files = diffFiles(patch, path);
   // each line with its number (the new file's, or the old one's for a removed line): a click on the number
   // comments on that line
   const cell = (row, lang) => {
@@ -1006,6 +1048,7 @@ function diffHtml(patch, split = false) {
     const cls = line.startsWith("@@") ? "d-hunk" : line.startsWith("+") ? "d-add"
       : line.startsWith("-") ? "d-del" : "d-ctx";
     if (line.startsWith("Binary files")) return '<div class="d-note">Binary file</div>';
+    if (!num && cls !== "d-hunk") return '<div class="d-note">' + esc(line) + "</div>";
     const text = cls === "d-hunk" ? line : line.slice(1);
     const body = cls === "d-hunk" ? esc(text) : lang ? highlight(text, lang) : esc(text);
     const number = cls === "d-hunk" ? "" : `<span class="d-num" data-line="${num}" title="Comment on line ${num}"`
@@ -1015,8 +1058,7 @@ function diffHtml(patch, split = false) {
   };
   return files.map((f) => {
     const lang = langOf(f.path);
-    while (f.rows.length && f.rows[f.rows.length - 1] === "") f.rows.pop();      // the patch's last newline
-    let oldNo = 0, newNo = 0;
+    let oldNo = 0, newNo = f.first || 0;
     const numbered = f.rows.map((line) => {
       const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
       if (hunk) { oldNo = +hunk[1]; newNo = +hunk[2]; return { line, num: 0 }; }

@@ -201,12 +201,13 @@
     "会话的文件、Git 与预览会显示在这里。新建会话不会调用模型。"), button(tr("Start a conversation", "新建会话"),
     async () => { if (await newSession()) open(selected); }, "ink")));
   function feedback(path, lines = "", line = "") {
+    const owner = recipient();
     guard(async () => {
       const quote = (line || window.getSelection()?.toString() || "").slice(0, 4000);
       const note = await askText(tr("Review feedback", "评审反馈"), tr(
         "Describe the change you want. It will be added to your draft, not sent automatically.",
-        "描述需要修改的内容。反馈会加入草稿，不会自动发送给模型。"));
-      if (!note) return;
+        "描述需要修改的内容。反馈会加入草稿，不会自动发送给模型。"), "", { scoped: true });
+      if (!note || !stillHere(owner)) return;
       const reference = `${path}${lines ? ":" + lines : ""}`;
       putInInput(`Review: ${reference}\n${quote ? "```\n" + quote + "\n```\n" : ""}${note}`);
       keepDraft(); saveDrafts(); input.focus();
@@ -757,6 +758,12 @@
           selection.hidden = true;
           selection.classList.add("git-selection");
           patch.tabIndex = 0;
+          patch.addEventListener("click", (event) => {
+            const number = event.target.closest(".d-num");
+            if (!number || !current()) return;
+            const line = number.parentElement.querySelector(".d-text")?.textContent || "";
+            feedback(number.closest(".d-file").dataset.path, number.dataset.line, line);
+          });
           const detail = el("div", "wb-review");
           let preview = 0;
           const show = async (file, staged = file.worktree === " ") => {
@@ -775,7 +782,7 @@
             }
             if (!here()) return;
             // coloured as the conversation's diffs are, and opened with the file rather than below the fold
-            patch.innerHTML = diff.patch ? diffHtml(diff.patch) : "";
+            patch.innerHTML = diff.patch ? diffHtml(diff.patch, false, file.path) : "";
             if (!diff.patch) patch.textContent = tr("No textual difference.", "没有文本差异。");
             if (diff.cut) patch.append(text(tr("Diff truncated", "差异已截断")));
             detail.replaceChildren(row(text(tr(staged ? "Staged" : "Working tree", staged ? "已暂存" : "工作目录")),
