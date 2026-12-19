@@ -5,6 +5,8 @@ use crate::ripple;
 use eframe::egui::{self, RichText, Ui};
 use serde_json::Value;
 
+mod details;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
     Running,
@@ -275,31 +277,7 @@ impl Activity {
                 .corner_radius(10)
                 .inner_margin(12)
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("tool-results")
-                        .auto_shrink([false, true])
-                        .min_scrolled_height(150.)
-                        .max_height(240.)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            for (i, step) in self.steps.iter().enumerate() {
-                                let (state, color) = match step.outcome {
-                                    Outcome::Done => ("已执行", p.muted),
-                                    Outcome::Failed => ("失败", ui.visuals().error_fg_color),
-                                    Outcome::Unconfirmed => ("无结果", p.muted),
-                                    Outcome::Running => ("执行中", p.accent),
-                                };
-                                ui.colored_label(
-                                    color,
-                                    format!("{} · {state}  {}  {}", i + 1, step.title, step.status),
-                                );
-                                if !step.output.is_empty() {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(&step.output).monospace().size(12.)).wrap(),
-                                    );
-                                }
-                            }
-                        });
+                    details::show(ui, id, &self.steps);
                 });
         }
         (paragraph, header_end)
