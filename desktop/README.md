@@ -50,7 +50,10 @@ and still running an older build. Reopen or reload the window after UI edits. Au
 go to the shared service, so running turns and terminals keep working. Packaged apps use their bundled UI snapshot;
 Python/backend edits take effect when the service can restart after its running work finishes.
 
-`NOIC_DESKTOP_SHOT=/path/to/window.png npm run smoke` also saves a picture of the window.
+Use `NOIC_DESKTOP_SHOT=/path/to/window.png npm run smoke` to save the first screen once the logo animation
+finishes and the composer is visible. A blank capture fails the check. The run uses its own temporary
+profile and local service, then shuts that service down. It does not require a model account.
+The JSON field `signedIn` confirms that the local access token has left the address bar.
 
 ## Build the app
 

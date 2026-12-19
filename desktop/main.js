@@ -100,11 +100,22 @@ const selectedFolder = () => {
 const lastFolder = () => selectedFolder() || os.homedir();
 const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) remember({ folder }); };
 
+function serviceOptions() {
+  const stdio = ["ignore", "pipe", "pipe"];
+  if (!smokeDir) return { cwd: lastFolder(), stdio };
+  // A screenshot must never borrow a live service, the user's conversations, or provider credentials.
+  const env = { HOME: smokeDir, USERPROFILE: smokeDir, NOIC_HOME: path.join(smokeDir, "data") };
+  for (const key of ["PATH", "LANG", "LC_ALL", "TMPDIR", "SystemRoot"]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return { cwd: smokeDir, stdio, env };
+}
+
 // Resolves to the page's address and whether a busy older build is still serving it.
 function startServer(bin) {
   return new Promise((resolve, reject) => {
     let out = "", err = "";
-    const run = spawn(bin, ["web", "--background"], { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"] });
+    const run = spawn(bin, ["web", "--background"], serviceOptions());
     const timer = setTimeout(() => { run.kill();
       reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
     run.on("error", (error) => { clearTimeout(timer); reject(error); });
@@ -114,6 +125,7 @@ function startServer(bin) {
       clearTimeout(timer);
       try {
         const server = JSON.parse(out.split("\n")[0]);
+        if (smokeDir && server.reused !== false) throw new Error("Expected a new test service.");
         const url = new URL(server.url);
         if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.searchParams.get("token"))
           throw new Error("The CLI returned an invalid local service address.");
@@ -220,6 +232,51 @@ function buildMenu() {
   ]));
 }
 
+// Run in the hidden renderer. A populated overview can precede the first paint and the logo's flight.
+async function renderedPage() {
+  const started = performance.now();
+  const ready = () => typeof view !== "undefined" && view.overview && !document.querySelector("#splash")
+    && document.getElementById("input")?.clientHeight > 0 && document.fonts.status === "loaded";
+  while (!ready() && performance.now() - started < 10000) await new Promise(resolve => setTimeout(resolve, 50));
+  if (ready()) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  return { title: document.title, page: Boolean(document.getElementById("app")),
+    bridge: typeof window.freehandDesktop?.pickFolder, about: document.getElementById("about")?.textContent,
+    headerButtons: document.querySelectorAll(".head-tools > button").length,
+    workspaceOverview: Boolean(document.querySelector(".workspace-menu.icon")), ready: Boolean(ready()),
+    signedIn: !location.search.includes("token=") };
+}
+
+function hasContent(image) {
+  if (image.isEmpty()) return false;
+  const pixels = image.toBitmap();
+  for (let i = 4; i + 4 <= pixels.length; i += 4) {
+    if (pixels.readUInt32LE(i) !== pixels.readUInt32LE(0)) return true;
+  }
+  return false;
+}
+
+async function checkWindow(loading) {
+  let passed = false, timer;
+  try {
+    const rendered = loading.then(() => win.webContents.executeJavaScript(`(${renderedPage.toString()})()`));
+    const report = await Promise.race([rendered, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Render timeout")), 20000);
+    })]);
+    passed = report.page && report.ready && report.bridge === "function" && report.signedIn;
+    if (passed && process.env.NOIC_DESKTOP_SHOT) {
+      const image = await win.webContents.capturePage();
+      if (!hasContent(image)) throw new Error("Empty capture");
+      fs.writeFileSync(process.env.NOIC_DESKTOP_SHOT, image.toPNG());
+    }
+    console.log(JSON.stringify(report));
+  } catch {
+    passed = false;
+    console.error("NOIC could not render or capture the test window.");
+  } finally { clearTimeout(timer); }
+  try { await callService("/api/shutdown", {}); } catch { passed = false; }
+  app.exit(passed ? 0 : 1);
+}
+
 function createWindow(url) {
   allowedOrigin = new URL(url).origin;
   const bounds = readState().bounds || {};
@@ -232,7 +289,7 @@ function createWindow(url) {
     // on macOS the page draws its own top edge and the window's buttons sit in the sidebar
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false,
-                      sandbox: true },
+                      sandbox: true, backgroundThrottling: !SMOKE },
   });
   if (!app.isPackaged) {
     require("./development").install(win.webContents.session,
@@ -258,25 +315,6 @@ function createWindow(url) {
       if (/^https?:\/\//.test(target)) shell.openExternal(target);
     }
   });
-  if (SMOKE) {
-    win.webContents.once("did-finish-load", async () => {
-      await win.webContents.executeJavaScript("new Promise(resolve => {const started = Date.now(); " +
-        "const check = () => typeof view !== 'undefined' && view.overview || Date.now() - started > 10000 " +
-        "? resolve() : setTimeout(check, 100); check();})");
-      const report = await win.webContents.executeJavaScript(
-        "({title: document.title, page: Boolean(document.getElementById('app')), " +
-        "bridge: typeof window.freehandDesktop?.pickFolder, about: document.getElementById('about')?.textContent, " +
-        "headerButtons: document.querySelectorAll('.head-tools > button').length, " +
-        "workspaceOverview: Boolean(document.querySelector('.workspace-menu.icon')), " +
-        "ready: typeof view !== 'undefined' && Boolean(view.overview), " +
-        "signedIn: !location.search.includes('token=')})");
-      if (process.env.NOIC_DESKTOP_SHOT) {        // a picture of the window, for looking at a build
-        fs.writeFileSync(process.env.NOIC_DESKTOP_SHOT, (await win.webContents.capturePage()).toPNG());
-      }
-      console.log(JSON.stringify(report));
-      app.exit(report.page && report.ready && report.bridge === "function" ? 0 : 1);
-    });
-  }
   if (!SMOKE) {
     let shown = false;
     const reveal = () => {
@@ -290,7 +328,8 @@ function createWindow(url) {
     win.webContents.once("did-fail-load", reveal);
   }
   win.webContents.on("did-finish-load", showServiceUpdate);
-  win.loadURL(url);
+  const loading = win.loadURL(url);
+  if (SMOKE) void checkWindow(loading);
   win.webContents.on("did-navigate-in-page", (_event, target, isMainFrame) => {
     if (isMainFrame) {
       const url = new URL(target);
@@ -342,6 +381,9 @@ if (SMOKE) {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  if (SMOKE) app.on("quit", () => {
+    try { fs.rmSync(smokeDir, { recursive: true, force: true }); } catch { /* OS temporary directory */ }
+  });
   app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.on("before-quit", () => { app.isQuitting = true; });   // the server and its running turns carry on
   app.on("window-all-closed", () => app.quit());
@@ -462,10 +504,15 @@ async function launchWithRecovery() {
         serviceStale = server.stale;
         await replayRecovery();
         createWindow(address + (readState().session || ""));
-        keepServer(serviceBin);
+        if (!SMOKE) keepServer(serviceBin);
         return;
       } catch (failure) { error = failure.message; }
     } else error = "The bundled CLI is missing. Reinstall NOIC, or choose an existing CLI for development.";
+    if (SMOKE) {
+      console.error("NOIC could not start an isolated test service.");
+      app.exit(1);
+      return;
+    }
     const answer = await dialog.showMessageBox({ type: "error", title: "NOIC recovery",
       message: "The local service could not start",
       detail: error + "\n\nConversations and credentials were not removed.",

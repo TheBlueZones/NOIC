@@ -145,6 +145,8 @@ async function check() {
     return {
       userDataPath,
       profileDir: () => vm.runInContext("profileDir()", ctx),
+      options: () => vm.runInContext("serviceOptions()", ctx),
+      checkImage: vm.runInContext("hasContent", ctx),
       statePath: () => vm.runInContext("statePath()", ctx),
       recoveryPath: () => vm.runInContext("recoveryPath()", ctx),
       remember: (changes) => vm.runInContext(`remember(${JSON.stringify(changes)})`, ctx),
@@ -171,6 +173,17 @@ async function check() {
   try {
     assert.ok(smoke.userDataPath && smoke.userDataPath.startsWith(path.join(os.tmpdir(), "noic-smoke-")));
     assert.equal(smoke.profileDir(), smoke.userDataPath);
+    const launch = smoke.options();
+    assert.equal(launch.env.NOIC_HOME, path.join(smoke.userDataPath, "data"));
+    assert.equal(launch.env.HOME, smoke.userDataPath);
+    assert.equal(launch.cwd, smoke.userDataPath);
+    assert.equal(def.options().env, undefined);
+    assert.equal(smoke.checkImage({ isEmpty: () => true }), false);
+    const pixels = Buffer.alloc(16, 17);
+    const shot = { isEmpty: () => false, toBitmap: () => pixels };
+    assert.equal(smoke.checkImage(shot), false, "a splash background alone is not a screenshot");
+    pixels[13] = 200;
+    assert.equal(smoke.checkImage(shot), true);
     assert.equal(smoke.statePath(), path.join(smoke.userDataPath, "desktop-state.json"));
     assert.equal(smoke.recoveryPath(), path.join(smoke.userDataPath, "draft-recovery.json"));
     smoke.remember({ session: "#smoke" });
