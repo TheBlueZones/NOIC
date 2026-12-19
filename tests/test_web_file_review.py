@@ -218,6 +218,18 @@ def shot(page, name):
         page.eval("freehandLanguage('en')")
 
 
+def test_preview_names_the_truncated_columns_above_the_table_in_both_languages(review):
+    page, _, folder = review
+    (folder / "budget.csv").write_text(",".join(f"记录{i}" for i in range(101)), encoding="utf-8")
+    click(page, '#log .file-open[data-file="review/budget.csv"]')
+    page.wait_for("Boolean(activeFile?.panel.querySelector('.data-table')) && !activeFile.loading")
+    assert "first 100 columns" in page.eval("activeFile.panel.querySelector('.lede').textContent")
+    assert "记录99" in page.eval("activeFile.panel.textContent")
+    assert "记录100" not in page.eval("activeFile.panel.textContent")
+    page.eval("freehandLanguage('zh')")
+    assert "前 100 列" in page.eval("activeFile.panel.querySelector('.lede').textContent")
+
+
 def test_file_matrix_previews_menus_downloads_copy_and_finder(review, launches, tmp_path):
     page, sid, folder = review
     downloads = tmp_path / 'downloads'

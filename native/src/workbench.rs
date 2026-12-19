@@ -130,6 +130,17 @@ fn external(ui: &mut Ui, path: &str) -> Option<ActionUi> {
     next
 }
 
+fn sheet_note(data: &Value) -> Option<&'static str> {
+    if data["cut"] != true {
+        return None;
+    }
+    Some(match (data["cut_rows"] == true, data["cut_columns"] == true) {
+        (true, true) => "仅显示前 1,000 行和前 100 列 · 编辑时加载全文",
+        (false, true) => "仅显示前 100 列 · 编辑时加载全文",
+        _ => "仅显示前 1,000 行 · 编辑时加载全文",
+    })
+}
+
 fn preview(ui: &mut Ui, path: &str, data: &Value, mut reader: Option<&mut Reader>) -> Option<ActionUi> {
     let mut next = None;
     ui.horizontal_wrapped(|ui| {
@@ -157,8 +168,8 @@ fn preview(ui: &mut Ui, path: &str, data: &Value, mut reader: Option<&mut Reader
         }
     });
     if let Some(reader) = reader {
-        if data["cut"] == true {
-            ui.weak("表格预览已截断，编辑时加载原文");
+        if let Some(note) = sheet_note(data) {
+            ui.weak(note);
         }
         reader.show(ui);
     } else {
@@ -570,6 +581,18 @@ impl Workbench {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn truncated_tables_distinguish_hidden_columns_and_rows_even_with_old_services() {
+        assert_eq!(sheet_note(&json!({})), None);
+        assert_eq!(sheet_note(&json!({"cut": false})), None);
+        for (rows, columns) in [(true, false), (false, true), (true, true)] {
+            let note = sheet_note(&json!({"cut":true, "cut_rows":rows, "cut_columns":columns})).unwrap();
+            assert_eq!(note.contains("行"), rows);
+            assert_eq!(note.contains("列"), columns);
+        }
+        assert!(sheet_note(&json!({"cut":true})).is_some());
+    }
 
     #[test]
     fn an_interrupted_inspection_leaves_a_retryable_page_instead_of_a_spinner() {

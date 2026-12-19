@@ -2399,8 +2399,11 @@ function drawFilePreview() {
         tr.append(el("th", "", i + 1), ...row.map((cell) => el(i === 0 ? "th" : "td", "", cell)));
         table.append(tr);
       }
-      panel.append(el("p", "lede", "Read only · first 1,000 rows / 100 columns"), table);
-      if (tab.data.cut) panel.append(el("p", "lede", "More rows available in the downloaded file."));
+      let hint = "Read only · full table";
+      if (tab.data.cut_columns && tab.data.cut_rows) hint = "Read only · first 1,000 rows / 100 columns";
+      else if (tab.data.cut_columns) hint = "Read only · first 100 columns";
+      else if (tab.data.cut) hint = "Read only · first 1,000 rows";
+      panel.append(el("p", "lede", hint), table);
     } else {
       const md = /\.(md|markdown)$/i.test(tab.data.name);
       const body = el("div", md && !tab.source ? "say preview-markdown" : "preview-source");

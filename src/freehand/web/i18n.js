@@ -117,7 +117,10 @@
       "如果开发服务器禁止内嵌显示，请改用浏览器打开。",
     "Local session estimates, not a provider bill or remaining subscription quota.":
       "本机会话的估算用量，不是服务商账单或订阅剩余额度。",
-    "Read only · first 1,000 rows / 100 columns": "只读预览 · 最多显示 1,000 行、100 列",
+    "Read only · full table": "只读预览 · 完整表格",
+    "Read only · first 100 columns": "只读预览 · 仅显示前 100 列",
+    "Read only · first 1,000 rows": "只读预览 · 仅显示前 1,000 行",
+    "Read only · first 1,000 rows / 100 columns": "只读预览 · 仅显示前 1,000 行和前 100 列",
     "Some models have unknown pricing; totals are incomplete.": "部分模型价格未知，总额不完整。",
     "Sent while the model worked": "在模型工作时发送",
     "Send": "发送",

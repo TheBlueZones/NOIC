@@ -109,6 +109,24 @@ def folder_view(base: Path, data: dict, changed: set[str] | None = None) -> dict
 DOCUMENT_LIMIT = 2_000_000
 
 
+def sheet_preview(text: str, path: Path) -> dict:
+    """Keep quoted line breaks intact and disclose both bounds of a partial table."""
+    delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
+    rows: list[list[str]] = []
+    cut_columns = False
+    cut_rows = False
+    try:
+        for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter):
+            if len(rows) == 1000:
+                cut_rows = True
+                break
+            cut_columns |= len(row) > 100
+            rows.append(row[:100])
+    except csv.Error:
+        raise WorkbenchError("The CSV could not be parsed.", 415) from None
+    return {"rows": rows, "cut": cut_rows or cut_columns, "cut_rows": cut_rows, "cut_columns": cut_columns}
+
+
 def document_path(cwd: Path, raw: str) -> Path:
     require(isinstance(raw, str) and raw, "Select a file.")
     path = inside(cwd, raw, exists=False)
@@ -627,18 +645,15 @@ class Workbench:
                               if t.owner == c.dir.name and (not data.get("id") or data["id"] == t.id)]}
         if action == "csv":
             path = inside(cwd, data.get("path", ""))
-            require(path.is_file() and path.stat().st_size <= 2_000_000, "CSV preview is limited to 2 MB.")
+            require(path.is_file(), "Select a CSV file.", 404)
+            with path.open("rb") as stream:
+                data = stream.read(DOCUMENT_LIMIT + 1)
+            require(len(data) <= DOCUMENT_LIMIT, "CSV preview is limited to 2 MB.", 413)
             try:
-                text = path.read_text(encoding="utf-8-sig")
+                text = data.decode("utf-8-sig")
             except UnicodeError:
                 raise WorkbenchError("CSV must be UTF-8 encoded.") from None
-            delimiter = "\t" if path.suffix.lower() == ".tsv" else ","
-            rows = []
-            for row in csv.reader(io.StringIO(text), delimiter=delimiter):
-                rows.append(row[:100])
-                if len(rows) > 1000:
-                    break
-            return {"rows": rows[:1000], "cut": len(rows) > 1000, "path": str(path)}
+            return {"path": str(path), **sheet_preview(text, path)}
         raise WorkbenchError("Not found.", 404)
 
     @staticmethod

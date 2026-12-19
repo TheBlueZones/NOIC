@@ -81,6 +81,27 @@ def test_explorer_independent_of_replies_and_symlink_boundaries(client, tmp_path
     assert get(client, "files", sid, root="session")[1]["root"].endswith(sid)
 
 
+@pytest.mark.parametrize("name,delimiter", [("sensor.csv", ","), ("sensor.tsv", "\t")])
+def test_sheet_previews_disclose_each_truncated_dimension_and_keep_quoted_newlines(client, name, delimiter):
+    sid = create(client, True)
+    path = client.hub.controller(sid).cwd / name
+    linked = f"/api/sessions/{sid}/file-preview?path={name}"
+    for columns, count in ((101, 3), (100, 1000), (3, 1001), (101, 1001)):
+        row = delimiter.join(['"海\r\n岸"', *map(str, range(1, columns))])
+        path.write_bytes(b"\xef\xbb\xbf" + ((row + "\r") * count).encode())
+        for status, preview in [client.request(linked), get(client, "csv", sid, path=name)]:
+            assert status == 200
+            assert len(preview["rows"]) == min(1000, count)
+            assert len(preview["rows"][0]) == min(100, columns)
+            assert preview["rows"][0][:2] == ["海\r\n岸", "1"]
+            assert preview["cut"] == (columns > 100 or count > 1000)
+            assert preview["cut_rows"] == (count > 1000)
+            assert preview["cut_columns"] == (columns > 100)
+    path.write_bytes(b"x" * 200_000)
+    assert get(client, "csv", sid, path=name)[0] == 415
+    assert client.request(linked)[0] == 415
+
+
 def test_folder_pages_are_ordered_and_filter_all_entries_before_paginating(client, monkeypatch):
     monkeypatch.setattr(workbench, "FOLDER_LIMIT", 3, raising=False)
     sid = create(client, True)

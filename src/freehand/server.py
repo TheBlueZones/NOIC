@@ -16,8 +16,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import csv
-import io
 import hmac
 import json
 import os
@@ -211,15 +209,10 @@ def file_preview(path: Path) -> dict[str, Any]:
         raise ApiError(404, "This file could not be found or read.") from None
     if path.suffix.lower() in (".csv", ".tsv"):
         try:
-            reader = csv.reader(io.StringIO(text), delimiter="\t" if path.suffix.lower() == ".tsv" else ",")
-            rows = []
-            for row in reader:
-                rows.append(row[:100])
-                if len(rows) > 1000:
-                    break
-        except csv.Error:
-            raise ApiError(415, "The CSV could not be parsed.", file=info) from None
-        return {**info, "kind": "csv", "size": len(data), "rows": rows[:1000], "cut": len(rows) > 1000}
+            table = workbench.sheet_preview(text, path)
+        except workbench.WorkbenchError as exc:
+            raise ApiError(exc.status, str(exc), file=info) from None
+        return {**info, "kind": "csv", "size": len(data), **table}
     return {**info, "kind": "html" if info["can_browse"] else "text", "size": len(data), "text": text}
 
 
