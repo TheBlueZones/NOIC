@@ -79,10 +79,10 @@ pub fn svg(bytes: &[u8], scale: f32, fonts: Option<Arc<usvg::fontdb::Database>>)
         tiny_skia::Transform::from_scale(scale, scale),
         &mut pixels.as_mut(),
     );
-    Ok(ColorImage::from_rgba_premultiplied(
-        [w as usize, h as usize],
-        pixels.data(),
-    ))
+    Ok(
+        ColorImage::from_rgba_premultiplied([w as usize, h as usize], pixels.data())
+            .with_source_size(eframe::egui::vec2(size.width(), size.height())),
+    )
 }
 
 pub struct Image {
@@ -324,6 +324,16 @@ mod tests {
         );
         assert!(decode_png(b"not a png").is_err());
     }
+    #[test]
+    fn raster_density_does_not_change_a_vectors_layout_size() {
+        let xml = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 315"/>"#;
+        let small = svg(xml, 1.0, None).unwrap();
+        let large = svg(xml, 1.5, None).unwrap();
+        assert_eq!(small.size, [220, 315]);
+        assert_eq!(large.size, [330, 473]);
+        assert_eq!(large.source_size, small.source_size);
+    }
+
     #[test]
     fn only_explicit_bundled_routes_run_offline() {
         assert_eq!(Kroki("ditaa").kroki_path(), Some("ditaa/png"));

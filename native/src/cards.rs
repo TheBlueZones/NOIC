@@ -310,6 +310,7 @@ struct Card {
     wrap: bool,
     error: String,
     render_at: Option<Instant>,
+    preview_size: Option<egui::Vec2>,
 }
 
 fn renderer(lang: &str) -> Option<Engine> {
@@ -338,6 +339,7 @@ impl Card {
             wrap: true,
             error,
             render_at: None,
+            preview_size: None,
         }
     }
 
@@ -370,6 +372,7 @@ impl Card {
         self.changed();
     }
     fn changed(&mut self) {
+        self.preview_size = None;
         self.error.clear();
         self.render_at = Some(Instant::now() + Duration::from_millis(320));
     }
@@ -391,20 +394,41 @@ impl Card {
         }
         Graph::parse(&self.copy.source)
     }
-    fn drawing(&self, dark: bool) -> Option<Drawing> {
+    fn prepare(&self, dark: bool) -> Option<(Drawing, Option<egui::Vec2>)> {
         let engine = self.engine?;
         if let Some(graph) = self.graph() {
             let scene = graph.scene(&self.copy.layout, dark);
-            Some(Drawing {
+            let drawing = Drawing {
                 engine: Engine::Canvas,
                 source: scene.xml,
-            })
+            };
+            Some((drawing, Some(scene.view.size())))
         } else {
-            Some(Drawing {
+            let drawing = Drawing {
                 engine,
                 source: self.copy.source.clone(),
-            })
+            };
+            Some((drawing, None))
         }
+    }
+    fn drawing(&self, dark: bool) -> Option<Drawing> {
+        self.prepare(dark).map(|(drawing, _)| drawing)
+    }
+    fn preview_drawing(&mut self, dark: bool, drawings: &Drawings) -> Option<Drawing> {
+        let (drawing, size) = self.prepare(dark)?;
+        // Editable flows have a layout before rasterization. Remember other engines' measurements across
+        // texture eviction, so scrolling back to a diagram doesn't collapse and expand it again.
+        if let Some(size) = size.or_else(|| drawings.image(&drawing).map(|image| image.pixels.source_size)) {
+            self.preview_size = Some(size);
+        }
+        Some(drawing)
+    }
+    fn preview_height(&self, width: f32, window: f32) -> f32 {
+        let max = (0.62 * window).clamp(220., 640.);
+        let natural = self.preview_size.map_or((width * 0.34).clamp(185., 316.), |size| {
+            size.y * ((width - 28.).max(1.) / size.x).min(1.) + 18.
+        });
+        natural.clamp(144., max).ceil()
     }
 }
 #[path = "canvas.rs"]
@@ -653,7 +677,7 @@ impl Cards {
         let card = self.items.get_mut(&key).unwrap();
         let p = palette(ui);
         let mut open = None;
-        let drawing = card.drawing(ui.visuals().dark_mode);
+        let drawing = card.preview_drawing(ui.visuals().dark_mode, drawings);
         let diagram = drawing.is_some();
         let width = ui.available_width();
         let frame = Frame::new()
@@ -718,7 +742,8 @@ impl Cards {
             if let Some(d) = &drawing
                 && !card.show_source
             {
-                let size = vec2(ui.available_width(), (width * 0.34).clamp(185., 316.));
+                let width = ui.available_width();
+                let size = vec2(width, card.preview_height(width, ui.ctx().content_rect().height()));
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
                 if ui.is_rect_visible(rect) {
                     canvas::grid(ui, rect);
@@ -904,7 +929,7 @@ impl Cards {
                         ui.colored_label(ui.visuals().error_fg_color, &card.error);
                         if ui.small_button("放弃未保存修改并退出").clicked() {
                             card.copy = card.saved.clone();
-                            card.error.clear();
+                            card.changed();
                             close = true;
                             history = true;
                         }
@@ -1276,6 +1301,48 @@ mod tests {
                 assert_eq!(background, Some(colors.code), "dark={dark}, full={full}");
             }
         }
+    }
+
+    #[test]
+    fn flowcharts_reserve_room_for_readable_labels_before_the_worker_returns() {
+        let measure = |orientation: &str, height: f32| {
+            let ctx = egui::Context::default();
+            let dir = tempfile::tempdir().unwrap();
+            let mut cards = Cards::new(dir.path().to_owned());
+            let mut drawings = Drawings::new(&ctx);
+            let chain = "A[查询预约记录] --> B[检查发送任务] --> C[核对渠道回执] --> D[确认重复原因]";
+            let source = format!("flowchart {orientation}\n{chain}");
+            let key = Key::new("height", 0, 0, "mermaid", &source);
+            cards.register(key, "mermaid", &source);
+            let size = vec2(820., height);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                ..Default::default()
+            };
+            let mut used = 0.;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let start = ui.cursor().top();
+                        cards.inline(ui, &mut drawings, key, None);
+                        used = ui.cursor().top() - start;
+                    });
+                });
+            });
+            used
+        };
+        let portrait = measure("TD", 960.);
+        let compact = measure("TD", 515.);
+        let horizontal = measure("LR", 960.);
+        assert!((565.0..=670.).contains(&portrait), "full-height labels, got {portrait}");
+        assert!(
+            (330.0..=395.).contains(&compact),
+            "leave room in small windows, got {compact}"
+        );
+        assert!(
+            horizontal < 220.,
+            "avoid empty bands around horizontal flows, got {horizontal}"
+        );
     }
 
     #[test]
