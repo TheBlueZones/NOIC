@@ -297,6 +297,15 @@ impl App {
             return;
         }
         let new = self.chat.state.is_null();
+        if new && self.has_other_connection() {
+            let enabled = !self.signin.busy() && !self.preferences.picker.busy();
+            if ui.add_enabled(enabled, Button::new("切换默认连接…")).clicked() {
+                ui.close_kind(egui::UiKind::Menu);
+                self.switcher(ui.ctx());
+                return;
+            }
+            ui.separator();
+        }
         let state = if new { &self.home } else { &self.chat.state };
         if new && state["ready"] != true {
             ui.weak("登录后可选择模型");

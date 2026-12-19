@@ -457,7 +457,8 @@ class Hub:
                 for p in self.projects(cwd, limit=10**6, found=found)
                 if needle in p["name"].lower() and not p["missing"]][:10]
 
-    def overview(self, cwd: Path | None, limit: int = MAX_LISTED, every: Any = ()) -> dict[str, Any]:
+    def overview(self, cwd: Path | None, limit: int = MAX_LISTED, every: Any = (),
+                 *, include_choices: bool = False) -> dict[str, Any]:
         found = self.listed_sessions()
         projects = self.projects(cwd, limit=10**6, every=every, found=found)
         listed = {p["path"] for p in projects}           # a project taken off the sidebar takes its pins with it
@@ -474,7 +475,11 @@ class Hub:
         rows = next((p["sessions"] for p in projects if p["path"] == str(cwd)), []) if cwd else no_project["sessions"]
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
-        return {"version": __version__, "message_modes": ["steer", "queue"],
+        extra = {}
+        if include_choices:
+            extra["connection_choices"] = [item for cid, p in settings.get("connections", {}).items()
+                                           if (item := connections.choice(cid, p)) is not None]
+        return {**extra, "version": __version__, "message_modes": ["steer", "queue"],
                 "cwd": str(cwd) if cwd else None, "no_project": no_project,
                 "home": str(Path.home()), "sessions": rows,
                 "image_input_max": attachments.INPUT_MAX, "image_max_bytes": attachments.budget(fresh),
@@ -993,7 +998,8 @@ class Handler(BaseHTTPRequestHandler):
             every = [p for p in str(query.get("all") or "").split("\n") if p]
             if query.get("all_no_project") == "1":
                 every.append(None)
-            self.json(hub.overview(hub.location(query), limit, every))
+            self.json(hub.overview(hub.location(query), limit, every,
+                                   include_choices=query.get("connection_choices") == "1"))
         elif parts == ["api", "models"]:              # before there is a session: what one started here could use
             cid = query.get("connection")
             if cid:                                   # another saved connection's models, grouped in the picker

@@ -40,11 +40,12 @@ def tour(theme, exe, build, evidence=False):
             config = {"api_base": server.url, "web_theme": theme, "session_titles": "off", "next_question": False,
                       "native_diagram_guide": False}
             if not evidence:
-                profile = {"name": "本地测试", "config": {"api_base": server.url},
-                           "models": ["offline-start", "offline-review"]}
+                local = {"api_base": server.url, "auth": "none", "model": "offline-start", "reasoning_effort": "high"}
+                profile = {"name": "本地测试", "config": local, "models": ["offline-start", "offline-review"]}
+                other = {"name": "编辑组", "config": {**local, "model": "offline-other"}}
                 recent = Path(tmp) / "离线项目"
                 recent.mkdir()
-                config.update(model="offline-start", reasoning_effort="high", connections={"current": profile},
+                config.update(**local, active_connection="current", connections={"current": profile, "other": other},
                               web_projects={"added": [str(recent)]})
             (home / "config.json").write_text(json.dumps(config))
             keep = {"HOME", "PATH", "LANG", "TMPDIR", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
@@ -61,6 +62,7 @@ def tour(theme, exe, build, evidence=False):
                     assert all("核对这两个附件" not in json.dumps(r, ensure_ascii=False) for r in server.requests)
                     print(f"{theme}: withdrawal, test totals, post-test comparison and turn diff OK", flush=True)
                     return
+                assert json.loads((home / "config.json").read_text())["active_connection"] == "current"
                 assert len(server.requests) == len(questions), f"expected 15 requests, got {len(server.requests)}"
                 for i, body in enumerate(server.requests, 1):
                     assert body["model"] == "offline-review"

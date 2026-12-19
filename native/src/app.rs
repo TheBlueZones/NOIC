@@ -19,6 +19,8 @@ use attachment_ui::{Album, Preview};
 mod branch;
 #[path = "closing.rs"]
 mod closing;
+#[path = "connection_picker.rs"]
+mod connection_picker;
 #[path = "draft_editor.rs"]
 mod draft_editor;
 #[path = "drafts.rs"]
@@ -325,6 +327,7 @@ impl App {
         self.archive = Archive::default();
         self.models = Default::default();
         self.signin = Default::default();
+        self.preferences.picker.offline();
         self.preferences.refreshed(false);
         self.library.close();
         self.fail_opening(&err);
@@ -443,6 +446,14 @@ impl App {
                 }
                 Update::Tasks(Err(e)) => self.task_error = e,
                 Update::SignIn(op, reply) => self.signin_reply(ctx, op, reply),
+                Update::Activated(id, result) => {
+                    if self.preferences.picker.complete(&id, result)
+                        && !self.preferences.open
+                        && let Err(err) = result
+                    {
+                        self.error = err.into();
+                    }
+                }
                 Update::DefaultsFailed => {
                     self.preferences.refreshed(false);
                     self.error = "未能读取新的连接设置，请刷新".into();

@@ -17,6 +17,7 @@ pub(super) struct Preferences {
     tab: Tab,
     focus: Option<egui::Id>,
     refresh: Option<&'static str>,
+    pub(super) picker: connection_picker::Picker,
 }
 
 const REFRESHING: &str = "刷新中…";
@@ -27,6 +28,7 @@ impl Preferences {
             self.focus = ctx.memory(|m| m.focused());
         }
         self.open = true;
+        self.picker.dismiss();
         self.refresh = None;
         self.tab = if shortcuts { Tab::Shortcuts } else { Tab::General };
     }
@@ -51,6 +53,7 @@ fn field(ui: &mut Ui, name: &str, value: &str) {
     if !value.is_empty() {
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(vec2(84., 24.), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(84.);
                 ui.weak(name);
             });
             ui.add(egui::Label::new(value).truncate()).on_hover_text(value);
@@ -98,6 +101,19 @@ fn shortcuts(ui: &mut Ui) {
 }
 
 impl App {
+    pub(super) fn has_other_connection(&self) -> bool {
+        let active = text(&self.home["connection"]);
+        rows(&self.home["connection_choices"])
+            .iter()
+            .any(|row| text(&row["id"]) != active)
+    }
+
+    pub(super) fn switcher(&mut self, ctx: &Context) {
+        self.preferences.show(ctx, false);
+        self.preferences.tab = Tab::Connection;
+        self.preferences.picker.begin();
+    }
+
     pub(super) fn apply_appearance(&mut self, ctx: &Context) {
         let dark = match text(&self.home["theme"]) {
             "light" => false,
@@ -171,11 +187,40 @@ impl App {
         } else {
             "等待配置"
         };
-        ui.strong("新对话默认连接");
+        let can_switch = !self.disconnected
+            && !self.loading
+            && self.pending.is_none()
+            && !self.signin.busy()
+            && !self.preferences.picker.busy()
+            && self.preferences.refresh != Some(REFRESHING);
+        let more = self.has_other_connection();
+        ui.horizontal(|ui| {
+            ui.strong("新对话默认连接");
+            if more {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(10.);
+                    if ui.add_enabled(can_switch, Button::new("切换连接…")).clicked() {
+                        self.preferences.picker.begin();
+                        self.preferences.refresh = None;
+                    }
+                });
+            }
+        });
         field(ui, "连接", if name.is_empty() { service } else { name });
         field(ui, "模型", text(&self.home["model"]));
         field(ui, "思考强度", text(&self.home["reasoning_effort"]));
         field(ui, "状态", status);
+        let session = text(&self.chat.state["connection"]);
+        if !session.is_empty() && session != text(&self.home["connection"]) {
+            let saved = text(&self.home["connection_names"][session]);
+            let current = if saved.is_empty() {
+                text(&self.chat.state["service"])
+            } else {
+                saved
+            };
+            field(ui, "当前对话", current);
+        }
+        self.preferences.picker.status(ui);
         ui.add_space(2.);
         if !self.disconnected && self.home["ready"] == false {
             note(ui, signin::hint(method));
@@ -184,7 +229,7 @@ impl App {
                 self.signin_button(ui);
             }
         } else {
-            note(ui, "这里仅显示本机配置，不会调用模型。已有对话保留各自的连接。");
+            note(ui, "刷新只读取本机设置。切换默认连接不影响已有对话。");
         }
         ui.add_space(8.);
         ui.horizontal_wrapped(|ui| {
@@ -193,7 +238,7 @@ impl App {
                     self.reconnect(ui.ctx());
                 }
             } else {
-                let enabled = self.preferences.refresh != Some(REFRESHING);
+                let enabled = self.preferences.refresh != Some(REFRESHING) && !self.preferences.picker.busy();
                 if ui.add_enabled(enabled, Button::new("刷新连接状态")).clicked()
                     && self.dispatch(Action::RefreshDefaults)
                 {
@@ -229,6 +274,16 @@ impl App {
             ui.scope(|ui| {
                 // The first pass can contain just a spinner. Reserve the same space on every tab and zoom.
                 ui.set_height(height);
+                if self.preferences.tab != Tab::Connection {
+                    self.preferences.picker.dismiss();
+                } else if self.preferences.picker.open {
+                    let enabled =
+                        !self.loading && !self.disconnected && self.pending.is_none() && !self.signin.busy();
+                    if let Some(choice) = self.preferences.picker.show(ui, &self.home, height, enabled) {
+                        self.dispatch(Action::Activate(choice));
+                    }
+                    return;
+                }
                 let content: fn(&mut Self, &mut Ui) = match self.preferences.tab {
                     Tab::General => Self::general_preferences,
                     Tab::Connection => Self::connection_preferences,
@@ -248,6 +303,7 @@ impl App {
         });
         if close {
             self.hide_shelf();
+            self.preferences.picker.dismiss();
             self.preferences.open = false;
             if let Some(id) = self.preferences.focus.take() {
                 self.restore_focus(id);

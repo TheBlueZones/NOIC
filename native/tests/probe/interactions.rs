@@ -2630,3 +2630,128 @@ fn a_local_catalog_must_not_leak_across_model_connections_or_disappear_on_same_s
 
 #[path = "folders.rs"]
 mod folders;
+
+fn saved_connections() -> Value {
+    json!({"ready":true, "model":"offline-main", "connection":"a", "models_scope":"a-scope",
+        "native_diagram_guide":false,
+    "connection_names":{"a":"个人空间","b":"编辑组","other":"尚未配置"},
+    "connection_choices":[
+        {"id":"a","name":"个人空间","model":"offline-main","scope":"a-scope"},
+        {"id":"b","name":"编辑组","model":"offline-review","scope":"b-scope"},
+        {"id":"other","name":"尚未配置","model":null,"scope":"other-scope"}
+    ]})
+}
+
+fn saved_connections_picker(ctx: &Context, app: &mut App) -> View {
+    app.home = saved_connections();
+    app.draft.text = "编辑中的草稿".into();
+    app.preferences.show(ctx, false);
+    frame(ctx, app, vec![]);
+    let view = frame(ctx, app, vec![]);
+    let prefs = click(ctx, app, view.get("连接").center());
+    assert!(prefs.has("个人空间"));
+    click(ctx, app, prefs.get("切换连接…").center())
+}
+
+#[test]
+fn inspecting_saved_connections_does_not_change_the_default_or_read_credentials() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    let list = saved_connections_picker(&ctx, &mut app);
+    assert!(list.has("编辑组") && list.has("offline-review") && list.has("缺少默认模型"));
+    assert!(!list.has("b-scope"));
+    let picked = click(&ctx, &mut app, list.get("编辑组").center());
+    assert!(picked.has("设为默认"));
+    click(&ctx, &mut app, picked.get("返回").center());
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.draft.text, "编辑中的草稿");
+    assert_eq!(app.home["connection"], "a");
+}
+
+#[test]
+fn only_the_matching_acknowledgement_releases_the_first_send_after_switching() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    let list = saved_connections_picker(&ctx, &mut app);
+    let expected = app.draft.payload(false, false).unwrap();
+    let shown = click(&ctx, &mut app, list.get("编辑组").center());
+    click(&ctx, &mut app, shown.get("设为默认").center());
+    let Ok((_, Action::Activate(choice))) = rx.try_recv() else {
+        panic!("missing explicit activation");
+    };
+    assert_eq!(choice.id, "b");
+    assert_eq!(choice.model.as_deref(), Some("offline-review"));
+    app.preferences.open = false;
+    tx.send((u64::MAX, Update::Activated("a".into(), Ok(())))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    app.send(Submit::Steer);
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
+    assert_eq!(app.draft.text, "编辑中的草稿");
+
+    let mut latest = saved_connections();
+    latest["connection"] = json!("b");
+    latest["models_scope"] = json!("b-scope");
+    latest["model"] = json!("offline-review");
+    tx.send((0, Update::Overview(latest))).unwrap();
+    tx.send((u64::MAX, Update::Activated("b".into(), Ok(())))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert!(rx.try_recv().is_err());
+    app.send(Submit::Steer);
+    let Ok((_, Action::Send(body, crate::bridge::Recipient::New(new)))) = rx.try_recv() else {
+        panic!("missing new session");
+    };
+    assert_eq!(new.scope, "b-scope");
+    assert_eq!(body, expected);
+}
+
+#[test]
+fn switching_the_default_preserves_the_active_session_and_explains_failures_in_place() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"running","connection":"a","model":"offline-main","models_scope":"a-scope"});
+    let list = saved_connections_picker(&ctx, &mut app);
+    let picked = click(&ctx, &mut app, list.get("编辑组").center());
+    click(&ctx, &mut app, picked.get("设为默认").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::Activate(_)))));
+    tx.send((u64::MAX, Update::Activated("b".into(), Err("连接已更改，请重新选择。"))))
+        .unwrap();
+    let failed = frame(&ctx, &mut app, vec![]);
+    assert!(failed.has("连接已更改") && failed.has("个人空间"));
+    assert_eq!(app.home["connection"], "a");
+    let again = click(&ctx, &mut app, failed.get("切换连接…").center());
+    let picked = click(&ctx, &mut app, again.get("编辑组").center());
+    click(&ctx, &mut app, picked.get("设为默认").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::Activate(_)))));
+    let mut latest = saved_connections();
+    latest["connection"] = json!("b");
+    latest["models_scope"] = json!("b-scope");
+    latest["model"] = json!("offline-review");
+    tx.send((0, Update::Overview(latest))).unwrap();
+    tx.send((u64::MAX, Update::Activated("b".into(), Ok(())))).unwrap();
+    let applied = frame(&ctx, &mut app, vec![]);
+    assert!(applied.has("当前对话") && applied.has("新对话默认连接已更新"));
+    assert_eq!(app.chat.state["connection"], "a");
+    assert_eq!(app.draft.text, "编辑中的草稿");
+    assert!(rx.try_recv().is_err());
+    app.send(Submit::Steer);
+    assert!(
+        matches!(rx.try_recv(), Ok((_, Action::Send(_, crate::bridge::Recipient::Session(id)))) if id == "running")
+    );
+}
+
+#[test]
+fn the_new_conversation_model_menu_can_open_saved_connections_without_starting_a_session() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = saved_connections();
+    app.draft.text = "先看可用连接".into();
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("offline-main · 个人空间").center());
+    let menu = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, menu.get("切换默认连接…").center());
+    let choices = frame(&ctx, &mut app, vec![]);
+    assert!(choices.has("编辑组") && choices.has("设为默认"));
+    assert!(app.preferences.open && !egui::Popup::is_any_open(&ctx));
+    assert_eq!(app.draft.text, "先看可用连接");
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
+}

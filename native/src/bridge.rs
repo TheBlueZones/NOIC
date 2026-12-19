@@ -11,6 +11,10 @@ use std::sync::{
 };
 use std::time::Duration;
 
+#[path = "connection.rs"]
+mod connection;
+pub use connection::{Activation, Connection};
+
 #[path = "first_model.rs"]
 mod first_model;
 pub use first_model::{FirstModel, NewSession, Recipient};
@@ -54,6 +58,7 @@ pub enum Action {
     Inspect(u64, Page),
     Write(u64, Write),
     SignIn(Login),
+    Activate(Connection),
     RefreshDefaults,
     Refresh,
 }
@@ -74,6 +79,7 @@ pub enum Update {
     Archived(Reply),
     Tasks(Reply),
     SignIn(Login, Reply),
+    Activated(String, Activation),
     DefaultsFailed,
     Sent,
     Withdrawn(Value, Vec<(String, Photo)>),
@@ -367,7 +373,10 @@ fn location(project: Option<&str>) -> (&'static str, &str) {
 
 impl Worker {
     fn overview(&self) -> Reply {
-        self.api.query("state", &[location(self.project.as_deref())])
+        self.api.query(
+            "state",
+            &[location(self.project.as_deref()), ("connection_choices", "1")],
+        )
     }
 
     fn watch(&mut self, id: String, initial: Option<NewSession>) -> Result<(), String> {
@@ -577,6 +586,7 @@ impl Worker {
                     self.sink.send_global(Update::SignIn(op, Err("登录服务不可用".into())));
                 }
             }
+            Action::Activate(choice) => self.activate(choice),
             Action::RefreshDefaults => match self.overview() {
                 Ok(data) => self.sink.send(Update::Overview(data)),
                 Err(_) => self.sink.send(Update::DefaultsFailed),

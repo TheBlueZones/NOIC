@@ -93,6 +93,10 @@ impl App {
         if self.pending.is_some() || self.loading || self.opening.is_some() || self.disconnected {
             return;
         }
+        if self.chat.state.is_null() && self.preferences.picker.busy() {
+            self.error = "正在切换默认连接，请核对后再发送。".into();
+            return;
+        }
         match self
             .draft
             .payload(self.home["native_diagram_guide"] != false, mode == Submit::Queue)

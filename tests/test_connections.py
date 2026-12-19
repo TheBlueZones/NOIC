@@ -288,3 +288,33 @@ def test_gateway_model_options_apply_even_when_route_uses_another_protocol(clien
 def test_send_reasoning_setting_reaches_new_sessions(client):
     session.save_setting("send_reasoning", True)
     assert session.new_config(client.hub.cwd, interactive=True)["send_reasoning"] is True
+
+
+@pytest.mark.parametrize("change", ["name", "model", "api_base"])
+def test_activation_checks_the_displayed_choice_before_changing_the_default(client, monkeypatch, change):
+    monkeypatch.setattr(ui, "_fetch_models", lambda *_a, **_k: pytest.fail("reading a local choice made a request"))
+    config = {"provider": "openai-chat", "api_base": "https://one.example/v1", "model": "shared"}
+    cid = add(client, "Personal", config)
+    original = wb.create(client)
+    assert "connection_choices" not in client.request("/api/state")[1]
+
+    def choice():
+        status, state = client.request("/api/state?connection_choices=1")
+        assert status == 200
+        item = next(x for x in state["connection_choices"] if x["id"] == cid)
+        assert set(item) == {"id", "name", "model", "scope"}
+        assert not any(host in json.dumps(item) for host in ("one.example", "two.example"))
+        return item
+
+    seen = choice()
+    assert seen["name"] == "Personal" and seen["model"] == "shared"
+    # A second window edited the same profile while its name was on screen.
+    if change != "name":
+        config[change] = "different" if change == "model" else "https://two.example/v1"
+    add(client, "Team" if change == "name" else "Personal", config, id=cid)
+    before = session.settings_path().read_bytes()
+    assert post(client, id=cid, operation="activate", expected_choice=seen)[0] == 409
+    assert session.settings_path().read_bytes() == before
+    assert post(client, id=cid, operation="activate", expected_choice=choice())[0] == 200
+    assert session.new_config(client.hub.cwd, interactive=True)["connection_id"] == cid
+    assert client.request("/api/sessions/" + original)[1]["state"]["connection"] != cid

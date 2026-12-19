@@ -132,6 +132,24 @@ def service_preset(name: str, spec: dict) -> dict:
             **({"signin": auth.google_problem() or ""} if spec.get("auth") == "google" else {})}
 
 
+def choice(cid: str, profile: dict) -> dict | None:
+    """Only the display fields and an opaque identity. No credentials or endpoint discovery."""
+    from freehand import ui
+    if not isinstance(profile, dict) or not isinstance(profile.get("name"), str):
+        return None
+    cfg = profile.get("config")
+    if not isinstance(cfg, dict) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", cid):
+        return None
+    if cfg.get("gateway") and not isinstance(cfg["gateway"], dict):
+        return None
+    provider = cfg.get("provider") or providers.RESPONSES
+    if not isinstance(provider, str):
+        return None
+    model = cfg.get("model") or session.DEFAULT_MODELS.get(provider)
+    return {"id": cid, "name": profile["name"], "model": model if isinstance(model, str) else None,
+            "scope": ui.models_scope({**cfg, "connection_id": cid})}
+
+
 def overview() -> dict:
     data = materialize(session.read_settings())
     presets = [service_preset(name, spec) for name, spec in session.SERVICES.items()]
@@ -284,6 +302,10 @@ def mutate(request: dict) -> dict:
                 activate(data, cid)
         elif operation == "activate":
             require(cid is not None, "Choose a connection.")
+            if "expected_choice" in request:
+                shown = request["expected_choice"]
+                require(isinstance(shown, dict) and shown == choice(cid, profiles[cid]),
+                        "The saved connection changed. Refresh the list and choose again.", 409)
             config = profiles[cid]["config"]
             if request.get("model") is not None:
                 # A pick from the grouped picker for a connection without a default model: only the model is

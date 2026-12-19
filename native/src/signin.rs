@@ -72,6 +72,10 @@ pub(super) struct SignIn {
 }
 
 impl SignIn {
+    pub(super) fn busy(&self) -> bool {
+        self.request.is_some() || self.attempt.is_some()
+    }
+
     fn finish(&mut self, phase: Phase) {
         *self = Self {
             phase,
@@ -91,6 +95,10 @@ impl SignIn {
 
 impl App {
     pub(super) fn begin_signin(&mut self) {
+        if self.preferences.picker.busy() {
+            self.error = "正在切换默认连接，请稍后再登录。".into();
+            return;
+        }
         self.preferences.open = false;
         self.signin.open = true;
         if self.signin.request.is_some() || self.signin.attempt.is_some() {
