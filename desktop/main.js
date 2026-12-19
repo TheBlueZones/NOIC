@@ -249,10 +249,23 @@ async function renderedPage() {
 function hasContent(image) {
   if (image.isEmpty()) return false;
   const pixels = image.toBitmap();
-  for (let i = 4; i + 4 <= pixels.length; i += 4) {
-    if (pixels.readUInt32LE(i) !== pixels.readUInt32LE(0)) return true;
+  // A hidden window may still hand us its last composited splash frame after the DOM has settled.
+  // Only the loaded app has text and controls in the bottom fifth of this first screen.
+  const first = Math.floor(pixels.length / 5) * 4;
+  for (let i = first + 4; i + 4 <= pixels.length; i += 4) {
+    if (pixels.readUInt32LE(i) !== pixels.readUInt32LE(first)) return true;
   }
   return false;
+}
+
+async function captureWindow() {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    win.webContents.invalidate();
+    const image = await win.webContents.capturePage();
+    if (hasContent(image)) return image;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error("The composer was not painted");
 }
 
 async function checkWindow(loading) {
@@ -264,8 +277,7 @@ async function checkWindow(loading) {
     })]);
     passed = report.page && report.ready && report.bridge === "function" && report.signedIn;
     if (passed && process.env.NOIC_DESKTOP_SHOT) {
-      const image = await win.webContents.capturePage();
-      if (!hasContent(image)) throw new Error("Empty capture");
+      const image = await captureWindow();
       fs.writeFileSync(process.env.NOIC_DESKTOP_SHOT, image.toPNG());
     }
     console.log(JSON.stringify(report));

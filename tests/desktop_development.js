@@ -179,10 +179,12 @@ async function check() {
     assert.equal(launch.cwd, smoke.userDataPath);
     assert.equal(def.options().env, undefined);
     assert.equal(smoke.checkImage({ isEmpty: () => true }), false);
-    const pixels = Buffer.alloc(16, 17);
+    const pixels = Buffer.alloc(80, 17);
     const shot = { isEmpty: () => false, toBitmap: () => pixels };
     assert.equal(smoke.checkImage(shot), false, "a splash background alone is not a screenshot");
-    pixels[13] = 200;
+    pixels[41] = 200;
+    assert.equal(smoke.checkImage(shot), false, "a stale frame with only a centered logo is not a screenshot");
+    pixels[73] = 200;
     assert.equal(smoke.checkImage(shot), true);
     assert.equal(smoke.statePath(), path.join(smoke.userDataPath, "desktop-state.json"));
     assert.equal(smoke.recoveryPath(), path.join(smoke.userDataPath, "draft-recovery.json"));
