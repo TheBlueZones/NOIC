@@ -13,6 +13,27 @@
 .wb-tabs .btn:hover, .wb-tabs .on { background: var(--hover); color: var(--ink); }
 .git-heading { justify-content: space-between; }
 .git-options { border-color: transparent; font-size: 12px; color: var(--muted); }
+.git-content, .git-filter, .git-selection { min-width: 0; }
+.git-filter .wb-filter { flex: 1 1 145px; min-width: 100px; width: auto; }
+.git-filter select { max-width: 100%; min-width: 0; font-size: 13px; }
+.git-filter .btn, .git-branches .btn, .git-selection .btn { font-size: 12px; padding: 5px 8px; }
+.git-filter .btn[hidden] { display: none; }
+.git-pager { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+.git-count { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+.git-files .git-path { overflow: hidden; text-overflow: ellipsis; }
+.git-files .git-st { flex-shrink: 0; }
+.git-st.st-conflict { color: var(--red); }
+.git-branches .wb-row { flex-wrap: wrap; }
+.git-branches .file-name { flex: 1 1 130px; }
+.git-confirm-files { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 28vh; overflow: auto; }
+.workbench[data-section="git"] .wb-tabs { flex-wrap: wrap; }
+.workbench .git-files .wb-row > .btn:not(.file-name) { flex-grow: 0; }
+@media (max-width: 420px) {
+  .workbench[data-section="git"] .wb-tabs .btn { padding: 5px 6px; }
+  .git-files .wb-row { gap: 4px; padding-inline: 5px; }
+  .git-files .btn { padding-inline: 6px; }
+}
 .git-content { display: flex; flex-direction: column; gap: 12px; }
 .git-content > .btn { align-self: flex-end; }
 .git-selection[hidden] { display: none; }

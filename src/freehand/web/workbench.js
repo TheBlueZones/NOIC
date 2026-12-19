@@ -23,6 +23,7 @@
   // a commit message being written outlives the Git panel being drawn again (a stage, an unstage, a refresh), one per
   // repository; it is let go once committed
   const commitDrafts = new Map();
+  let lastGit = {};
   const filesAt = new Map();                          // the Files list's folder and options, per conversation
   // pages of the settings window (the workbench draws them there) and the settings tab each is on
   const settingsTab = { workspaces: "workspaces", usage: "usage", trash: "trash",
@@ -188,6 +189,7 @@
     return node;
   };
   const danger = (title, detail, action = "Continue") => confirmDialog(title, detail, action, { danger: true });
+  const gitReview = buildGitReview({ button, tr, select, textBox, row, danger });
   // Settings overlays a still-usable drawer; each surface owns its attached body independently.
   const active = (body) => body.isConnected
     && (!body.closest("dialog") || body.closest("dialog").open)
@@ -693,6 +695,10 @@
       const owner = recipient(), current = () => active(body) && stillHere(owner);
       const data = await request("git", { guard: "1" }, sid);
       if (!current()) return;
+      if (lastGit.sid !== sid || lastGit.root !== data.root) {
+        lastGit = { sid, root: data.root, files: {}, branches: {} };
+      }
+      const location = lastGit;
       const content = el("div", "git-content"), tabs = el("div", "wb-tabs");
       const refresh = () => open("git");
       const op = async (action, extra = {}) => {
@@ -736,7 +742,7 @@
       body.replaceChildren(heading, tabs, content);
       const views = {
         Changes() {
-          const chosen = new Set(), list = el("div", "git-files"), patch = el("div", "git-patch diff");
+          const list = el("div", "git-files"), patch = el("div", "git-patch diff");
           const selection = row();
           selection.hidden = true;
           selection.classList.add("git-selection");
@@ -767,50 +773,46 @@
               button("Feedback", () => feedback(file.path)),
               button("Editor", () => editor(data.root + "/" + file.path, 1, sid))), patch);
           };
-          for (const f of data.files) {
-            const check = el("input"); check.type = "checkbox"; check.setAttribute("aria-label", `Select ${f.path}`);
-            check.addEventListener("change", () => {
-              if (check.checked) chosen.add(f.path); else chosen.delete(f.path);
-              selection.hidden = !chosen.size;
-            });
-            const name = button("", () => show(f), "file-name");
-            const code = `${f.index}${f.worktree}`.trim() || "M";
-            name.replaceChildren(el("span", `git-st st-${code[0] === "?" ? "U" : code[0]}`, code), el("span", "",
-              f.path));
-            const line = row(check, name);
-            line.dataset.path = f.path;
-            if (f.index !== " " && f.index !== "?") line.append(button("Staged", () => show(f, true)));
-            list.append(line);
-          }
+          let first;
+          const filter = data.files.length && gitReview.changes({
+            data, list, selection, state: location.files, show, op,
+            reset(page) {
+              ++preview;
+              detail.replaceChildren();
+              first = page[0];
+            },
+          });
           if (!data.files.length) list.append(panelEmpty("checkCircle", tr("Nothing to commit", "没有可提交的内容"),
             tr("Working tree clean", "工作区干净")));
           const message = field("Commit message");
           message.input.value = commitDrafts.get(data.root) || "";
+          message.input.maxLength = 10000;
           message.input.addEventListener("input", () => commitDrafts.set(data.root, message.input.value));
-          const selectedPaths = () => {
-            if (!chosen.size) throw new Error("Select files first.");
-            return [...chosen];
-          };
-          selection.append(button("Stage selected", () => op("stage", { paths: selectedPaths() })),
-            button("Unstage", () => op("unstage", { paths: selectedPaths() })),
-            button("Discard unstaged…", async () => {
-              const paths = selectedPaths();
-              if (await danger("Discard unstaged changes?", paths.join("\n"), "Discard"))
-                await op("discard", { paths, confirm: true });
-            }, "danger"));
           content.replaceChildren(list, selection, detail);
-          if (data.files.length) content.append(message.wrap,
-            button("Commit staged", async () => {
-              if (await confirmDialog("Commit staged files?", "Git hooks and signing run as configured. "
-                + "Only the index is committed.", "Commit")) {
-                await op("commit", { message: message.input.value });
+          const staged = data.files.filter(gitReview.staged);
+          const conflicts = data.files.some(gitReview.conflict);
+          if (data.files.length) {
+            content.prepend(filter);
+            const commit = button(tr("Commit staged", "提交暂存区"), async () => {
+              const value = message.input.value;
+              const lines = [data.branch || "HEAD", "", value, "", ...staged.map(gitReview.filename)];
+              if (await confirmDialog(tr("Commit staged files?", "提交暂存区文件？"),
+                tr(`Only the ${staged.length} staged files will be committed. Git hooks and signing run as configured.`,
+                  `仅提交 ${staged.length} 个已暂存文件，按当前配置运行 Git 钩子和签名。`),
+                tr("Commit", "提交"), gitReview.confirmation(lines))) {
+                await op("commit", { message: value });
               }
-            }));
-          if (data.files.some((f) => `${f.index}${f.worktree}`.includes("U")
-            || ["AA", "DD"].includes(`${f.index}${f.worktree}`))) {
-            content.append(text("Resolve conflicting files in your editor, then stage."));
+            });
+            const canSubmit = () => {
+              commit.disabled = !staged.length || conflicts || !message.input.value.trim();
+            };
+            message.input.addEventListener("input", canSubmit);
+            canSubmit();
+            content.append(message.wrap, commit);
           }
-          if (data.files.length) void show(data.files[0]);
+          if (conflicts) content.append(text(tr("Resolve conflicting files in your editor, then stage.",
+            "请先在编辑器中解决冲突，再暂存。")));
+          if (first) void show(first);
         },
         History() {
           content.replaceChildren();
@@ -831,16 +833,7 @@
           content.append(detail, el("h3", "", "Stashes"), el("pre", "", data.stashes.join("\n") || "No stashes"));
         },
         Branches() {
-          content.replaceChildren();
-          for (const branch of data.branches) content.append(row(el("code", "file-name", branch),
-            button("Switch", () => op("switch", { branch })), button("Delete…", async () => {
-              if (await danger("Delete branch?", "Only merged branches can be deleted here. Worktrees are kept.",
-                "Delete"))
-                await op("branch-delete", { branch, confirm: true });
-            }), button("Merge…", async () => {
-              if (await danger("Merge branch?", `Merge ${branch} into ${data.branch}?`, "Merge"))
-                await op("merge", { branch });
-            })));
+          content.replaceChildren(...gitReview.branches({ data, state: location.branches, op }));
           content.append(button("Create & switch branch…", async () => {
             const branch = await askText("New branch", "Branch name");
             if (branch) await op("branch", { branch });
