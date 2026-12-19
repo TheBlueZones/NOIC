@@ -963,7 +963,12 @@ impl App {
                     self.palette.muted
                 };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(format!("上下文 {percent}%")).size(11.5).color(tone))
+                    let usage = if percent == 0 {
+                        "<1%".into()
+                    } else {
+                        format!("{percent}%")
+                    };
+                    ui.label(RichText::new(format!("上下文 {usage}")).size(11.5).color(tone))
                         .on_hover_text(format!("上次请求使用 {used} / {window} 个 token"));
                 });
             }

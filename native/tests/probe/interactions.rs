@@ -601,6 +601,9 @@ fn visible_chat_explains_folder_contention_and_actual_context_without_showing_un
     let view = frame(&ctx, &mut app, vec![]);
     assert!(view.has("同一目录还有 2 个会话在运行"));
     assert!(view.has("上下文 72%"));
+    app.chat.state["context_tokens"] = json!(200);
+    let small = frame(&ctx, &mut app, vec![]);
+    assert!(small.has("上下文 <1%") && !small.has("上下文 0%"));
     app.chat.state["context_window"] = json!(0);
     app.tasks["items"][0]["active_peers"] = json!(0);
     let empty = frame(&ctx, &mut app, vec![]);
