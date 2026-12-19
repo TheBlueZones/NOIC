@@ -1334,7 +1334,7 @@ mod tests {
         let portrait = measure("TD", 960.);
         let compact = measure("TD", 515.);
         let horizontal = measure("LR", 960.);
-        assert!((565.0..=670.).contains(&portrait), "full-height labels, got {portrait}");
+        assert!((440.0..=465.).contains(&portrait), "full-height labels, got {portrait}");
         assert!(
             (330.0..=395.).contains(&compact),
             "leave room in small windows, got {compact}"

@@ -256,7 +256,7 @@ impl Canvas {
                 highlight = highlight.translate(delta);
                 if r.drag_stopped() {
                     let pos = drag.start + delta / drag.scale;
-                    next.layout.nodes.entry(node.id.clone()).or_default().at = Some([pos.x, pos.y]);
+                    next.layout.move_node(&node.id, pos);
                     self.drag = None;
                 }
             }
@@ -402,5 +402,9 @@ mod tests {
         assert_eq!(next.layout.nodes.len(), 1);
         assert_eq!(next.layout.nodes["B"].at, Some([center.x + 40., center.y + 20.]));
         assert!(canvas.drag.is_none());
+        let saved = serde_json::to_string(&next.layout).unwrap();
+        let loaded = serde_json::from_str(&saved).unwrap();
+        let moved = graph.scene(&loaded, true);
+        assert_eq!(moved.bounds[2], scene.bounds[2]);
     }
 }

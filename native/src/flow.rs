@@ -13,6 +13,20 @@ pub struct Layout {
     pub nodes: BTreeMap<String, Style>,
     pub straight: bool,
     pub hide_arrows: bool,
+    #[serde(default)]
+    adaptive_positions: bool,
+}
+
+impl Layout {
+    // Positions saved before adaptive spacing are absolute and can share a diagram with auto-placed nodes.
+    fn legacy_positions(&self) -> bool {
+        !self.adaptive_positions && self.nodes.values().any(|style| style.at.is_some())
+    }
+
+    pub fn move_node(&mut self, id: &str, point: Pos2) {
+        self.adaptive_positions = !self.legacy_positions();
+        self.nodes.entry(id.to_owned()).or_default().at = Some([point.x, point.y]);
+    }
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -34,6 +48,16 @@ struct Edge {
     from: usize,
     to: usize,
     label: String,
+}
+
+impl Edge {
+    fn label_width(&self) -> f32 {
+        if self.label.is_empty() {
+            0.
+        } else {
+            14. * self.label.chars().count() as f32 + 10.
+        }
+    }
 }
 
 pub struct Graph {
@@ -199,6 +223,23 @@ impl Graph {
             .unwrap_or(0)
             .max(78) as f32
             + 54.;
+        let (column, row) = if layout.legacy_positions() {
+            (width + 94., if self.horizontal { 134. } else { 147. })
+        } else {
+            let label = self.edges.iter().map(Edge::label_width).fold(0., f32::max);
+            let diamond = self.nodes.iter().any(|n| n.diamond);
+            let w = width + if diamond { 32. } else { 0. };
+            let h = if diamond { 101. } else { 55. };
+            if self.horizontal {
+                (w + label + 40., h + 40.)
+            } else {
+                // Labels on the two arms of a fork sit halfway from the parent to each child.
+                (
+                    (w + 40.).max((label + 12.) * 2.),
+                    h + if label > 0. { 62. } else { 40. },
+                )
+            }
+        };
         let mut sizes = vec![0; self.nodes.len()];
         let mut order = sizes.clone();
         for n in &self.nodes {
@@ -210,11 +251,10 @@ impl Graph {
                 let idx = n.level;
                 let slot = order[idx] as f32 - (sizes[idx] - 1) as f32 / 2.;
                 order[idx] += 1;
-                let lane = width + 94.;
                 let mut center = if self.horizontal {
-                    pos2(idx as f32 * lane, slot * 134.)
+                    pos2(idx as f32 * column, slot * row)
                 } else {
-                    pos2(slot * lane, idx as f32 * 147.)
+                    pos2(slot * column, idx as f32 * row)
                 };
                 if let Some(pt) = layout.nodes.get(&n.id).and_then(|s| s.at) {
                     center = pt.into();
@@ -308,7 +348,7 @@ impl Graph {
                 .unwrap();
             }
             if !e.label.is_empty() {
-                let w = 14. * e.label.chars().count() as f32 + 10.;
+                let w = e.label_width();
                 write!(
                     xml,
                     r#"<rect x="{}" y="{}" width="{w}" height="22" rx="5" fill="{bg}"/>"#,
@@ -411,6 +451,38 @@ mod tests {
     use super::*;
     const FLOW: &str =
         "flowchart LR\n  %% note\n A[申请退款] --> B{审核通过?}\n B -->|是| C[退款]\n B -->|否| D[通知]\n";
+
+    #[test]
+    fn short_arrows_keep_simple_chains_readable_and_long_labels_clear_both_shapes() {
+        let chain = Graph::parse("flowchart TD\nA --> B --> C --> D").unwrap();
+        let scene = chain.scene(&Layout::default(), true);
+        assert!(scene.view.height() <= 400.);
+        let gap = scene.bounds[1].top() - scene.bounds[0].bottom();
+        assert!((32.0..=48.).contains(&gap));
+        let labeled = Graph::parse("flowchart LR\nA{复核} -->|超时后重新提交申请| B{重试}").unwrap();
+        let scene = labeled.scene(&Layout::default(), false);
+        let gap = scene.bounds[1].left() - scene.bounds[0].right();
+        assert!(gap >= 9. * 14. + 10. + 32., "edge label obscured by nodes: {gap}");
+        let fork = Graph::parse("flowchart TD\nA -->|超时后重新提交申请| B\nA -->|今天完成审核并通知| C").unwrap();
+        let scene = fork.scene(&Layout::default(), true);
+        assert!((scene.bounds[2].center().x - scene.bounds[1].center().x) / 2. > 9. * 14. + 10.);
+    }
+
+    #[test]
+    fn old_positioned_nodes_keep_the_original_grid_until_auto_layout() {
+        let chain = Graph::parse("flowchart TD\nA --> B --> C").unwrap();
+        let old =
+            r#"{"nodes":{"B":{"at":[17,151],"color":null,"square":false}},"straight":false,"hide_arrows":false}"#;
+        let mut layout: Layout = serde_json::from_str(old).unwrap();
+        let scene = chain.scene(&layout, true);
+        assert_eq!(scene.bounds[1].center(), pos2(17., 151.));
+        assert_eq!(scene.bounds[2].center(), pos2(0., 294.));
+        layout.nodes.get_mut("B").unwrap().at = None;
+        assert_eq!(
+            chain.scene(&layout, true).view,
+            chain.scene(&Layout::default(), true).view
+        );
+    }
 
     #[test]
     fn only_one_node_definition_changes_and_coordinates_stay_separate() {
