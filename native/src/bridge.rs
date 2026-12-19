@@ -1,4 +1,4 @@
-use crate::api::{self, Api, EventAbort, Reply};
+use crate::api::{self, Api, Reply};
 use crate::attachments::{self, Photo};
 use crate::chat::{rows, text};
 use crate::workbench::{Page, Write};
@@ -6,10 +6,14 @@ use eframe::egui;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
     mpsc,
 };
 use std::time::Duration;
+
+#[path = "watch.rs"]
+mod watch;
+use watch::WatchGuard;
 
 #[path = "connection.rs"]
 mod connection;
@@ -124,17 +128,6 @@ impl Sink {
         if self.tx.send((u64::MAX, message)).is_ok() {
             self.ctx.request_repaint();
         }
-    }
-}
-
-struct WatchGuard {
-    stopped: Arc<AtomicBool>,
-    abort: EventAbort,
-}
-impl Drop for WatchGuard {
-    fn drop(&mut self) {
-        self.stopped.store(true, Ordering::Release);
-        self.abort.abort();
     }
 }
 
@@ -381,11 +374,8 @@ impl Worker {
 
     fn watch(&mut self, id: String, initial: Option<NewSession>) -> Result<(), String> {
         self.live = None;
-        let (mut events, abort) = self.api.events(&id)?;
-        let mut snapshot = self.api.get(&format!("sessions/{id}"))?;
-        if snapshot["state"]["id"].as_str() != Some(id.as_str()) {
-            return Err("会话信息已变化，请刷新后重新打开".into());
-        }
+        let (events, abort) = self.api.events(&id)?;
+        let mut snapshot = self.api.snapshot(&id)?;
         // Even when configuration fails, keep the new session open with the rejected draft.
         // A retry must not create another session or silently send with a different model.
         let configured = initial.map_or(Ok(()), |selection| {
@@ -396,39 +386,16 @@ impl Worker {
         });
         let snapshot_seq = snapshot["seq"].as_u64().unwrap_or(0);
         self.project = snapshot["state"]["project"].as_str().map(str::to_owned);
-        self.id = Some(id);
+        self.id = Some(id.clone());
         self.sink.send(Update::Snapshot(snapshot));
-        let stopped = Arc::new(AtomicBool::new(false));
-        self.live = Some(WatchGuard {
-            stopped: stopped.clone(),
+        self.live = Some(WatchGuard::start(
+            self.api.clone(),
+            id,
+            self.sink.clone(),
+            snapshot_seq,
+            events,
             abort,
-        });
-        let sink = self.sink.clone();
-        std::thread::spawn(move || {
-            loop {
-                let result = events.next();
-                if stopped.load(Ordering::Acquire) {
-                    break;
-                }
-                match result {
-                    Ok(event) if !event.is_null() => {
-                        if should_skip_event(&event, snapshot_seq) {
-                            continue;
-                        }
-                        let deleted = event["type"] == "deleted";
-                        sink.send(Update::Event(event));
-                        if deleted {
-                            break;
-                        }
-                    }
-                    Ok(_) => (),
-                    Err(e) => {
-                        sink.send(Update::Offline(e));
-                        break;
-                    }
-                }
-            }
-        });
+        ));
         configured.map_err(|reason| format!("消息未发送，{reason}"))
     }
 
@@ -592,8 +559,8 @@ impl Worker {
                 Err(_) => self.sink.send(Update::DefaultsFailed),
             },
             Action::Refresh => {
-                if let Some(path) = session {
-                    self.sink.send(Update::Snapshot(self.api.get(&path)?));
+                if let (Some(id), Some(live)) = (&self.id, &self.live) {
+                    live.refresh(self.api.snapshot(id)?);
                 }
                 self.sink.send(Update::Overview(self.overview()?));
             }
@@ -627,7 +594,7 @@ mod tests {
         }
     }
 
-    fn without_workers() -> (Worker, mpsc::Receiver<(u64, Update)>) {
+    pub(super) fn without_workers() -> (Worker, mpsc::Receiver<(u64, Update)>) {
         let (tx, rx) = mpsc::channel();
         let worker = Worker {
             api: Api::from_address("http://127.0.0.1:1/?token=offline").unwrap(),
@@ -717,7 +684,7 @@ mod tests {
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let release = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gate = release.clone();
         let server = std::thread::spawn(move || {
             for _ in 0..2 {

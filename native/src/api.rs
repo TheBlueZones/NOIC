@@ -197,7 +197,20 @@ impl Api {
         Ok(bytes)
     }
 
+    pub fn snapshot(&self, id: &str) -> Reply {
+        let data = self.get(&format!("sessions/{id}"))?;
+        if data["state"]["id"].as_str() != Some(id) || data["seq"].as_u64().is_none() {
+            return Err("会话信息已变化，请刷新后重新打开".into());
+        }
+        Ok(data)
+    }
+
     pub fn events(&self, id: &str) -> Result<(Events, EventAbort), String> {
+        self.open_events(id, None)?
+            .ok_or_else(|| "会话不存在或已被删除。".into())
+    }
+
+    pub fn open_events(&self, id: &str, after: Option<u64>) -> Result<Option<(Events, EventAbort)>, String> {
         if matches!(id, "" | "." | "..") || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
             return Err("无效的会话标识".into());
         }
@@ -206,11 +219,12 @@ impl Api {
             TcpStream::connect_timeout(&addr, Duration::from_secs(4)).map_err(|_| "无法连接实时会话")?;
         let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+        let cursor = after.map(|seq| format!("Last-Event-ID: {seq}\r\n")).unwrap_or_default();
         let request = format!(
             "GET /api/sessions/{id}/events HTTP/1.1\r\n\
              Host: 127.0.0.1:{}\r\n\
              Authorization: Bearer {}\r\n\
-             Accept: text/event-stream\r\n\
+             {cursor}Accept: text/event-stream\r\n\
              Connection: close\r\n\r\n",
             self.port, self.bearer
         );
@@ -222,7 +236,7 @@ impl Api {
         let mut status = line.split_ascii_whitespace();
         match (status.next(), status.next()) {
             (Some("HTTP/1.1" | "HTTP/1.0"), Some("200")) => {}
-            (Some("HTTP/1.1" | "HTTP/1.0"), Some("404")) => return Err("会话不存在或已被删除。".into()),
+            (Some("HTTP/1.1" | "HTTP/1.0"), Some("404")) => return Ok(None),
             _ => return Err("无法连接实时会话".into()),
         }
         loop {
@@ -234,13 +248,15 @@ impl Api {
                 break;
             }
         }
-        let mut events = Events(reader);
-        if events.next()?["type"] != "hello" {
+        let mut events = Events { reader, resumed: false };
+        let hello = events.next()?;
+        if hello["type"] != "hello" || hello["state"]["id"].as_str().is_some_and(|session| session != id) {
             return Err("未收到会话确认".to_string());
         }
-        // Handshake succeeded; drop the short timeout so idle streams rely on EventAbort for cancellation.
-        let _ = events.0.get_ref().set_read_timeout(None);
-        Ok((events, abort))
+        events.resumed = hello["resumed"] == true;
+        // The core sends a heartbeat every 15 seconds. A silent half-open socket must not freeze the page forever.
+        let _ = events.reader.get_ref().set_read_timeout(Some(Duration::from_secs(45)));
+        Ok(Some((events, abort)))
     }
 }
 
@@ -251,14 +267,17 @@ impl EventAbort {
     }
 }
 
-pub struct Events(BufReader<TcpStream>);
+pub struct Events {
+    reader: BufReader<TcpStream>,
+    pub resumed: bool,
+}
 impl Events {
     // The service sends one JSON value per data line, with comment heartbeats between turns.
     pub fn next(&mut self) -> Reply {
         let mut line = String::new();
         loop {
             line.clear();
-            if self.0.read_line(&mut line).unwrap_or_default() == 0 {
+            if self.reader.read_line(&mut line).unwrap_or_default() == 0 {
                 return Err("会话连接已关闭".into());
             }
             if line.starts_with(':') {
@@ -350,12 +369,18 @@ mod tests {
         let created = api.post("sessions", &json!({"no_project":true})).unwrap();
         let id = created["id"].as_str().unwrap();
         let path = format!("sessions/{id}");
-        assert!(api.get(&path).unwrap()["history"].is_array());
+        let snapshot = api.snapshot(id).unwrap();
+        assert!(snapshot["history"].is_array());
         let (mut stream, _abort) = api.events(id).unwrap();
         api.post(&format!("{path}/title"), &json!({"title":"本地工作区"}))
             .unwrap();
-        assert_eq!(stream.next().unwrap()["type"], "title");
+        let title = stream.next().unwrap();
+        assert_eq!(title["type"], "title");
         drop(stream);
+        let (mut resumed, _) = api.open_events(id, snapshot["seq"].as_u64()).unwrap().unwrap();
+        assert!(resumed.resumed);
+        assert_eq!(resumed.next().unwrap(), title);
+        drop(resumed);
         assert_eq!(api.get(&path).unwrap()["state"]["title"], "本地工作区");
         assert!(api.get("settings?no_project=1").unwrap()["credentials"].is_array());
         for archived in [true, false] {
