@@ -56,12 +56,16 @@ def read_state() -> dict[str, Any] | None:
         return None
 
 
+class _InvalidAddress(ValueError):
+    pass
+
+
 def _call(state: dict[str, Any], path: str, body: dict[str, Any] | None = None, timeout: float = 3.0) -> Any:
     # This private address is written by server.address. Never send the bearer through environment
     # proxies, to a host supplied by DNS or to the target of a redirect.
     match = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})/\?token=([-A-Za-z0-9_]+)", str(state.get("url")))
     if not match or match[2] != state.get("token") or not 0 < int(match[1]) <= 65535:
-        raise ValueError("invalid background server address")
+        raise _InvalidAddress("invalid background server address")
     conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=timeout)
     try:
         conn.request("GET" if body is None else "POST", path,
@@ -78,12 +82,35 @@ def _call(state: dict[str, Any], path: str, body: dict[str, Any] | None = None, 
         conn.close()
 
 
+def _probe(state: dict[str, Any]) -> dict[str, Any]:
+    answer = _call(state, "/api/ping")
+    if (not isinstance(answer.get("busy"), bool) or not isinstance(answer.get("build"), str)
+            or (state.get("pid") and answer.get("pid") != state["pid"])):
+        raise ValueError("invalid local service status")
+    return answer
+
+
 def ping(state: dict[str, Any]) -> dict[str, Any] | None:
-    """The running server's answer (its build, whether it works), or None when nothing answers there."""
+    """A valid status, or None if this attempt failed."""
     try:
-        return _call(state, "/api/ping")
-    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
+        return _probe(state)
+    except (OSError, ValueError, http.client.HTTPException):
         return None
+
+
+def _before_start(state: dict[str, Any]) -> dict[str, Any] | None:
+    """A slow or partial reply is not a stopped server. Retry before overwriting its rendezvous file."""
+    answer = ping(state)
+    if answer is not None:
+        return answer
+    try:
+        return _probe(state)
+    except (_InvalidAddress, ConnectionRefusedError):
+        return None
+    except (OSError, ValueError, http.client.HTTPException):
+        if read_state() is None:                         # orderly exit during the second request
+            return None
+        raise RuntimeError("cannot confirm the previous local service has stopped; try again shortly") from None
 
 
 def ensure(cwd: Path) -> dict[str, Any]:
@@ -107,7 +134,7 @@ def _ensure(cwd: Path) -> dict[str, Any]:
     from freehand import __version__
     build = build_id()
     state = read_state()
-    answer = ping(state) if state else None
+    answer = _before_start(state) if state else None
     if answer is not None:
         if answer.get("build") == build:
             return {"url": state["url"], "version": __version__, "reused": True, "stale": False}
@@ -124,7 +151,7 @@ def _ensure(cwd: Path) -> dict[str, Any]:
         except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
             pass
         end = time.monotonic() + 10
-        while ping(state) is not None:
+        while _before_start(state) is not None:
             if time.monotonic() >= end:
                 raise RuntimeError("the previous local service is still running; try again when it has stopped")
             time.sleep(0.1)

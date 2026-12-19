@@ -198,3 +198,54 @@ def test_launcher_exit_is_reported_without_copying_the_daemon_log(tmp_path, monk
         daemon.ensure(tmp_path)
     assert "private workspace information" not in str(info.value)
     assert "exited" in str(info.value) and "7" in str(info.value)
+
+
+@pytest.mark.parametrize("failure", ["timeout", "partial", "no-busy", "wrong-pid"])
+@pytest.mark.parametrize("recovers", [True, False])
+def test_a_failed_probe_is_not_evidence_that_a_busy_service_exited(tmp_path, monkeypatch, failure, recovers):
+    state = {"url": "http://127.0.0.1:1/?token=t", "token": "t", "pid": 4100}
+    good = {"pid": 4100, "build": "old", "version": "0.1", "busy": True}
+    calls = []
+
+    def probe(state, path, *args):
+        calls.append(path)
+        assert path == "/api/ping"
+        if recovers and len(calls) > 1:
+            return good
+        if failure == "timeout":
+            raise TimeoutError("local service was slow")
+        if failure == "partial":
+            raise http.client.IncompleteRead(b"", 12)
+        if failure == "wrong-pid":
+            return {**good, "pid": 5100, "busy": False}
+        return {k: v for k, v in good.items() if k != "busy"}
+
+    def no_start(*args, **kwargs):
+        pytest.fail("the first service may still have a task")
+
+    monkeypatch.setattr(daemon, "read_state", lambda: state)
+    monkeypatch.setattr(daemon, "_call", probe)
+    monkeypatch.setattr(daemon.subprocess, "Popen", no_start)
+    if recovers:
+        assert daemon.ensure(tmp_path)["stale"]
+    else:
+        with pytest.raises(RuntimeError, match="confirm") as error:
+            daemon.ensure(tmp_path)
+        assert state["url"] not in str(error.value)
+    assert calls == ["/api/ping", "/api/ping"]
+
+
+def test_a_dead_background_service_can_be_replaced(tmp_path, monkeypatch):
+    state = {"url": "http://127.0.0.1:1/?token=t", "token": "t", "pid": 5000}
+    healthy = {"pid": 5100, "build": "latest", "busy": False}
+    monkeypatch.setenv("NOIC_WEB_BUILD", "latest")
+
+    def probe(state, path):
+        if state["pid"] == 5000:
+            raise ConnectionRefusedError()
+        return healthy
+
+    monkeypatch.setattr(daemon, "read_state", lambda: state.copy())
+    monkeypatch.setattr(daemon, "_call", probe)
+    monkeypatch.setattr(daemon.subprocess, "Popen", lambda *a, **k: state.update(healthy))
+    assert not daemon.ensure(tmp_path)["reused"]
