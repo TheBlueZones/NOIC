@@ -124,7 +124,7 @@ impl App {
         }
     }
 
-    pub(super) fn sent(&mut self) {
+    pub(super) fn sent(&mut self, ctx: &Context) {
         if !matches!(self.pending, Some(Pending::Message(_))) {
             return;
         }
@@ -136,6 +136,7 @@ impl App {
         self.draft = Draft::default();
         self.restore_draft();
         self.release_pending();
+        self.focus_after_receipt(ctx);
     }
 
     pub(super) fn reject_pending(&mut self) {

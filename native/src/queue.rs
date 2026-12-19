@@ -146,6 +146,6 @@ impl App {
         self.return_to_composer(std::slice::from_ref(&entry["text"]), files);
         self.pending = None;
         self.queue_open = false;
-        self.refocus_chat = true;
+        self.focus_chat();
     }
 }

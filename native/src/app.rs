@@ -22,6 +22,8 @@ mod closing;
 mod draft_editor;
 #[path = "drafts.rs"]
 mod drafts;
+#[path = "focus.rs"]
+mod focus;
 #[path = "library.rs"]
 mod library;
 #[path = "local_state.rs"]
@@ -187,7 +189,7 @@ pub struct App {
     loader: Loader,
     album: Album,
     preview: Option<Preview>,
-    refocus_chat: bool,
+    next_focus: focus::Next,
     library: library::Library,
     title: String,
     loading: bool,
@@ -268,7 +270,7 @@ impl App {
             loader: Loader::new(ctx),
             album: Album::default(),
             preview: None,
-            refocus_chat: false,
+            next_focus: Default::default(),
             library: Default::default(),
             title: String::new(),
             loading: true,
@@ -355,7 +357,7 @@ impl App {
         self.album = Album::default();
         self.preview = None;
         self.editor = None;
-        self.refocus_chat = false;
+        self.next_focus = Default::default();
         self.models = Value::Null;
         self.drawings.clear();
         self.markdown = Default::default();
@@ -386,6 +388,9 @@ impl App {
                         self.loading = false;
                         self.opening = None;
                         self.restore_draft();
+                        if self.chat.state.is_null() {
+                            self.focus_chat();
+                        }
                     }
                 }
                 Update::Tasks(Ok(data)) => {
@@ -529,13 +534,17 @@ impl App {
                         self.withdrawn(entry, photos);
                     }
                 }
-                Update::Sent => self.sent(),
+                Update::Sent => self.sent(ctx),
                 Update::Offline(err) => self.mark_offline(err),
                 Update::Rejected(err) => {
                     if self.pending.is_none() {
                         continue;
                     }
+                    let message = matches!(self.pending, Some(Pending::Message(_)));
                     self.reject_pending();
+                    if message {
+                        self.focus_after_receipt(ctx);
+                    }
                     self.error = match err.as_str() {
                         "The model has read it already." => "模型已读取这条消息，无法撤回".into(),
                         "Take back the newest matching message first." => "请先撤回内容相同的最新一条补充".into(),
@@ -564,6 +573,7 @@ impl App {
         if let Some(count) = self.reset_inputs.take() {
             draft_editor::reset_history(ctx, count);
         }
+        self.apply_focus(ctx);
         let narrow = sidebar::narrow(ctx);
         if !narrow || self.cards.editing() {
             self.drawer = false;
@@ -745,7 +755,7 @@ impl App {
     fn choose_files(&mut self) {
         if let Some(paths) = rfd::FileDialog::new().pick_files() {
             self.attach(paths.into_iter().map(Input::File).collect());
-            self.refocus_chat = true;
+            self.focus_chat();
         }
     }
 
@@ -916,7 +926,7 @@ impl App {
                     self.attach(Draft::collect_long_pastes(ui.ctx()));
                 }
                 if !fold && attachment_ui::strip(ui, &mut self.draft, self.pending.is_some(), &mut self.preview) {
-                    self.refocus_chat = true;
+                    self.focus_chat();
                     ui.ctx().request_repaint();
                 }
                 shortcut = composer_enter(ui.ctx(), input_id, focused).or(shortcut);
@@ -1387,7 +1397,9 @@ impl App {
         if self.preview.as_mut().is_some_and(|p| p.show(ctx)) {
             self.preview = None;
             // egui still excludes background widgets from focus on the frame after a modal closes.
-            self.refocus_chat = self.editor.is_none();
+            if self.editor.is_none() {
+                self.focus_chat();
+            }
             ctx.request_repaint();
         }
     }
@@ -1676,16 +1688,6 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.updates(ctx);
         self.preference_keys(ctx);
-        if self.refocus_chat {
-            if ctx.memory(|m| m.top_modal_layer().is_some()) {
-                ctx.request_repaint();
-            } else {
-                self.refocus_chat = false;
-                if self.accepts_drop(ctx) {
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
-                }
-            }
-        }
         self.poll_sessions(ctx);
         self.workspace(ctx);
         self.local.tick(ctx, &self.draft.text);
@@ -2092,7 +2094,7 @@ mod tests {
             loader: Loader::new(ctx),
             album: Album::default(),
             preview: None,
-            refocus_chat: false,
+            next_focus: Default::default(),
             library: Default::default(),
             title: String::new(),
             loading: false,

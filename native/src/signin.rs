@@ -273,7 +273,7 @@ impl App {
         });
         if close || leave {
             self.signin.open = false;
-            self.refocus_chat = true;
+            self.focus_chat();
         }
     }
 }

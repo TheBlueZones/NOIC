@@ -1973,3 +1973,84 @@ fn a_pending_post_prompts_before_close_even_if_the_text_was_saved() {
     assert!(!ask_to_close(&ctx, &mut app));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn new_chat_and_acknowledgement_keep_the_composer_ready_without_another_click() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"old"});
+    frame(&ctx, &mut app, vec![key(Key::N, Modifiers::COMMAND)]);
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Home(None)))));
+    tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![Event::Text("hello".into())]);
+    assert_eq!(app.draft.text, "hello");
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Send(_)))));
+    for _ in 0..3 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"new","busy":true}}))))
+        .unwrap();
+    tx.send((1, Update::Sent)).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![Event::Text("and another".into())]);
+    assert_eq!(app.draft.text, "and another");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn acknowledging_a_post_does_not_steal_keyboard_input_from_find() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat
+        .restore(&demo(json!([{"type":"assistant","text":"Find the word"}])));
+    app.draft.text = "ask".into();
+    app.send(Submit::Steer);
+    frame(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)]);
+    frame(&ctx, &mut app, vec![]);
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new("find-message"))));
+    tx.send((0, Update::Sent)).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![Event::Text("word".into())]);
+    assert!(view.has("1 / 1"));
+    assert!(app.draft.text.is_empty());
+    assert!(ctx.memory(|m| m.has_focus(egui::Id::new("find-message"))));
+}
+
+#[test]
+fn leaving_preferences_returns_to_the_text_cursor_instead_of_losing_the_next_key() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
+    frame(&ctx, &mut app, vec![Event::Text("abc".into())]);
+    frame(&ctx, &mut app, vec![key(Key::ArrowLeft, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![Event::Text("d".into())]);
+    assert_eq!(app.draft.text, "abdc");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_second_modal_cancels_the_composers_focus_request_instead_of_forcing_a_repaint_loop() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.preferences.show(&ctx, false);
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![]);
+    app.focus_chat();
+    frame(&ctx, &mut app, vec![]);
+    assert!(matches!(app.next_focus, focus::Next::AfterModal(_)));
+    frame(&ctx, &mut app, vec![]);
+    assert!(matches!(app.next_focus, focus::Next::None));
+    assert!(app.preferences.open);
+    assert!(!ctx.memory(|m| m.has_focus(egui::Id::new("input-message"))));
+}

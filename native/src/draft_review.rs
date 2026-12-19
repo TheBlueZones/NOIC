@@ -148,7 +148,7 @@ impl App {
         let mut action = (false, false);
         let close = ripple::dialog(ctx, "file", "草稿冲突", 606., |ui| action = review.show(ui));
         if close || action.1 {
-            self.refocus_chat = true;
+            self.focus_chat();
             ctx.request_repaint();
             return;
         }
@@ -158,7 +158,7 @@ impl App {
                     if self.draft.text != review.here {
                         draft_editor::reset_history(ctx, 0);
                     }
-                    self.refocus_chat = true;
+                    self.focus_chat();
                     ctx.request_repaint();
                     return;
                 }

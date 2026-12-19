@@ -247,7 +247,7 @@ impl App {
             self.hide_shelf();
             self.preferences.open = false;
             if let Some(id) = self.preferences.focus.take() {
-                ctx.memory_mut(|m| m.request_focus(id));
+                self.restore_focus(id);
             }
         }
     }

@@ -246,7 +246,7 @@ impl App {
             if editor.visited_replies {
                 transfer_replies(ctx, self.draft.replies.len(), EXPANDED, INLINE);
             }
-            self.refocus_chat = true;
+            self.focus_chat();
             ctx.request_repaint();
         } else {
             self.editor = Some(editor);
