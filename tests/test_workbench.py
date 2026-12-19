@@ -81,6 +81,48 @@ def test_explorer_independent_of_replies_and_symlink_boundaries(client, tmp_path
     assert get(client, "files", sid, root="session")[1]["root"].endswith(sid)
 
 
+def test_folder_pages_are_ordered_and_filter_all_entries_before_paginating(client, monkeypatch):
+    monkeypatch.setattr(workbench, "FOLDER_LIMIT", 3, raising=False)
+    sid = create(client, True)
+    root = client.hub.controller(sid).cwd
+    for name in ("cheese.txt", "Z-Note.txt", "test.txt", "A.txt", "笔记.txt"):
+        (root / name).write_text(name, encoding="utf-8")
+    (root / "work").mkdir()
+    (root / ".git").mkdir()
+    first = get(client, "files", sid)[1]
+    assert [f["name"] for f in first["items"]] == ["work", "A.txt", "cheese.txt"]
+    assert first["page"] == 0 and first["cut"] and first["total"] == 6
+    last = get(client, "files", sid, page=1)[1]
+    assert [f["name"] for f in last["items"]] == ["test.txt", "Z-Note.txt", "笔记.txt"]
+    assert last["page"] == 1 and not last["cut"] and last["total"] == 6
+    assert get(client, "files", sid, page=999)[1] == last
+    assert get(client, "files", sid, page=1, q="note.TXT")[1]["items"] == [last["items"][1]]
+    assert get(client, "files", sid, q="笔")[1]["items"] == [last["items"][2]]
+    assert get(client, "files", sid, q="absent")[1]["total"] == 0
+    assert get(client, "files", sid, page=-1)[0] == 400
+    assert get(client, "files", sid, page="1.5")[0] == 400
+    assert get(client, "files", sid, q="a" * 300)[0] == 400
+
+
+def test_folder_view_handles_broken_looping_and_internal_links(client, tmp_path):
+    sid = create(client, True)
+    root = client.hub.controller(sid).cwd
+    (root / "notes").mkdir()
+    (root / "notes" / "file.txt").write_text("ok")
+    (root / "nested").symlink_to(root / "notes")
+    (root / "file").symlink_to(root / "notes" / "file.txt")
+    (root / "bad").symlink_to(root / "bad")
+    (root / "other").symlink_to(root / "missing")
+    (root / "outside").symlink_to(tmp_path)
+    status, data = get(client, "files", sid)
+    assert status == 200
+    assert [f["name"] for f in data["items"]] == ["nested", "notes", "file"]
+    assert [f["symlink"] for f in data["items"]] == [True, False, True]
+    assert get(client, "files", sid, path="nested")[1]["items"][0]["name"] == "file.txt"
+    assert get(client, "files", sid, path="bad")[0] in (403, 404)
+    assert get(client, "document", sid, path="bad")[0] in (403, 404)
+
+
 def test_edit_text_keeps_encoding_mode_and_refuses_previous_revision(client):
     sid = create(client)
     path = client.hub.cwd / "代码 50%.py"

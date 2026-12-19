@@ -46,10 +46,58 @@ def read_json(path: Path) -> dict:
 def inside(root: Path, raw: str = ".", exists: bool = True) -> Path:
     require(isinstance(raw, str) and not any(ord(c) < 32 for c in raw), "Invalid path.")
     root = root.resolve()
-    path = (root / raw).resolve()
+    try:
+        path = (root / raw).resolve()
+    except (OSError, RuntimeError) as e:
+        raise WorkbenchError("That path could not be resolved.", 403) from e
     require(path == root or root in path.parents, "That path is outside this working folder.", 403)
     require(not exists or path.exists(), "That path no longer exists.", 404)
     return path
+
+
+FOLDER_LIMIT = 2000
+
+
+def folder_view(base: Path, data: dict) -> dict:
+    base = base.resolve()
+    folder = inside(base, data.get("path") or ".")
+    require(folder.is_dir(), "Select a directory.")
+    query, page = data.get("q", ""), str(data.get("page", 0))
+    require(isinstance(query, str) and len(query) <= 256, "Invalid file filter.")
+    require(re.fullmatch(r"[0-9]{1,8}", page), "Invalid folder page.")
+    term = query.lower()
+    entries = []
+    # Scandir can tell us the type of ordinary entries without a stat or a full path resolution.
+    # Follow links only after checking where they lead. One broken or cyclic link must not hide a folder.
+    with os.scandir(folder) as listing:
+        for entry in listing:
+            name = entry.name
+            if name == ".git" or term not in name.lower() or re.search(r"[\x00-\x1f\ud800-\udfff]", name):
+                continue
+            try:
+                if entry.is_symlink():
+                    target = Path(entry.path).resolve(strict=True)
+                    if target != base and base not in target.parents:
+                        continue
+                directory = entry.is_dir()
+                if directory or entry.is_file():
+                    entries.append((not directory, name.lower(), name, entry))
+            except (OSError, RuntimeError):
+                continue
+    entries.sort()
+    total = len(entries)
+    number = min(int(page), max(0, total - 1) // FOLDER_LIMIT)
+    start = number * FOLDER_LIMIT
+    rows = []
+    for is_file, _, name, entry in entries[start:start + FOLDER_LIMIT]:
+        try:
+            stat = entry.stat()
+            rows.append({"name": name, "path": entry.path, "directory": not is_file, "bytes": stat.st_size,
+                         "modified": stat.st_mtime, "symlink": entry.is_symlink()})
+        except OSError:
+            continue
+    return {"root": str(base), "folder": str(folder), "items": rows, "cut": start + FOLDER_LIMIT < total,
+            "page": number, "limit": FOLDER_LIMIT, "total": total, "q": query}
 
 
 # Workbench edits never use a preview: tables can be truncated and reply links may point outside the project.
@@ -537,22 +585,7 @@ class Workbench:
             return gitflow.summary(cwd, pr=data.get("pr") != "0")
         c, cwd = self.context(data)
         if action == "files":
-            base = c.dir if data.get("root") == "session" else cwd
-            folder = inside(base, data.get("path") or ".")
-            require(folder.is_dir(), "Select a directory.")
-            rows = []
-            for path in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-                if len(rows) >= 2000:
-                    break
-                if path.name == ".git" or not (path.resolve() == base or base in path.resolve().parents):
-                    continue
-                try:
-                    stat = path.stat()
-                    rows.append({"name": path.name, "path": str(path), "directory": path.is_dir(),
-                                 "bytes": stat.st_size, "modified": stat.st_mtime, "symlink": path.is_symlink()})
-                except OSError:
-                    pass
-            return {"root": str(base), "folder": str(folder), "items": rows, "cut": len(rows) == 2000}
+            return folder_view(c.dir if data.get("root") == "session" else cwd, data)
         if action == "document":
             return read_document(document_path(cwd, data.get("path")))
         if action == "git":
