@@ -239,8 +239,13 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 def write_existing_json(path: Path, data: Any) -> None:
     """A late session write must never bring back a directory removed by a different client."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 def write_settings(data: dict[str, Any]) -> None:

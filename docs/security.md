@@ -22,6 +22,12 @@ boundary around NOIC, and inside it every decision is the model's.
 - **Undo is a convenience, not a backup.** `/undo` restores files in the working directory from per-turn snapshots.
   Files your `.gitignore` excludes, files over 1 MB, dependency and cache folders (`node_modules`, `.venv`, ...),
   anything outside the working directory and anything sent over the network are not covered.
+  Two sessions in one folder can edit the same files. Whole-turn recovery refuses overlapping turns when
+  ownership is ambiguous, even after a newer client has moved a conversation to Trash and emptied it.
+  For each new turn, `turns.sqlite3` in the private snapshot store records the private Git commit ID and the
+  order of start and finish events. It contains no prompts, conversation titles or file contents.
+  Removing the index disables automatic recovery of those turns. For older turns NOIC can check only the
+  session records still available. Keep independent tasks in separate worktrees.
 - **Local files.** `~/.noic` is private to you (mode 0700). Credentials (the sign-in and saved API keys) are
   stored in `~/.noic/auth.json` (mode 0600). Commands run as you, so they can read it too. Sessions in
   `~/.noic/sessions/` are plain text and contain everything the model saw, including any secret a command printed.

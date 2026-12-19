@@ -878,3 +878,59 @@ def test_client_with_drafts_keyed_by_session_can_require_the_same_id_after_resto
     assert status == 409 and error["code"] == "trash_collision"
     assert client.request(path + "/removal")[1]["revision"] == review["revision"]
     assert [row["title"] for row in get(client, "trash")[1]["items"]] == ["previous"]
+
+
+@pytest.mark.parametrize("undo_first,clean", [(True, False), (False, False), (True, True), (False, True)])
+def test_discarding_a_conversation_never_assigns_its_edits_to_an_overlapping_turn(client, undo_first, clean):
+    a, b = [client.hub.controller(create(client)) for _ in range(2)]
+    path = a.cwd / "shared.txt"
+    path.write_text("before")
+    ca = a.snaps.checkpoint("A start")
+    cb = b.snaps.checkpoint("B start")
+    path.write_text("shared work")
+    b.report_changes(cb)
+    a.report_changes(ca)
+    keep, remove = (a, b) if undo_first else (b, a)
+    assert client.request(f"/api/sessions/{remove.dir.name}/delete", {})[0] == 200
+    if clean:
+        name = remove.dir.name
+        assert post(client, "purge", id=name, confirm=name)[0] == 200
+    status, data = client.request(f"/api/sessions/{keep.dir.name}/undo", {})
+    assert status == 409 and "overlapped" in data["error"]
+    assert path.read_text() == "shared work" and keep.snaps.entries()
+
+
+def test_rewind_around_another_sessions_nonoverlapping_turn_preserves_its_edits(client):
+    a, b = [client.hub.controller(create(client)) for _ in range(2)]
+    start = a.snaps.checkpoint("A first")
+    (a.cwd / "a.txt").write_text("A first")
+    a.report_changes(start)
+    middle = b.snaps.checkpoint("B middle")
+    (a.cwd / "b.txt").write_text("B middle")
+    b.report_changes(middle)
+    last = a.snaps.checkpoint("A last")
+    (a.cwd / "a.txt").write_text("A last")
+    a.report_changes(last)
+    a.snaps.restore_to(start, require_end=True)
+    assert not (a.cwd / "a.txt").exists()
+    assert (a.cwd / "b.txt").read_text() == "B middle"
+
+
+def test_legacy_overlapping_peer_is_still_considered_while_in_trash(client):
+    a, b = [client.hub.controller(create(client)) for _ in range(2)]
+    ca = a.snaps.checkpoint("A start")
+    cb = b.snaps.checkpoint("B start")
+    (a.cwd / "shared.txt").write_text("overlap")
+    b.report_changes(cb)
+    a.report_changes(ca)
+    for c in [a, b]:
+        entries = c.snaps.entries()
+        for item in entries:
+            item.pop("start_seq", None)
+            item.pop("end_seq", None)
+        c.snaps._save(entries)
+    (a.snaps.git_dir / "turns.sqlite3").unlink(missing_ok=True)
+    assert client.request(f"/api/sessions/{b.dir.name}/delete", {})[0] == 200
+    with pytest.raises(SnapshotError, match="overlapped"):
+        a.snaps.undo()
+    assert (a.cwd / "shared.txt").read_text() == "overlap"

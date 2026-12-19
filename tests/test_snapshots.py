@@ -436,3 +436,102 @@ def test_cut_diff_keeps_complete_file_counts_and_utf8_text(tmp_path):
     assert small["patch"] == full["patch"][:limit]
     exact = snaps.diff(before, to=full["to"], max_chars=len(full["patch"]))
     assert exact == full and not exact["cut"]
+
+
+@pytest.mark.parametrize("fault", ["deleted", "corrupted", "recreated"])
+def test_lost_turn_boundaries_never_allow_a_whole_folder_undo(tmp_path, fault):
+    from freehand.snapshots import SnapshotError
+    work, snaps, turn = turns(tmp_path, {"safe.txt": "before"})
+    turn("never save this title in the timing index", {"safe.txt": "reviewed"})
+    ledger = snaps.git_dir / "turns.sqlite3"
+    assert b"never save this title" not in ledger.read_bytes()
+    if fault == "deleted":
+        ledger.unlink()
+    elif fault == "corrupted":
+        ledger.write_bytes(b"bad database")
+    else:
+        ledger.unlink()
+        another = snaps.index.parent.parent / "another"
+        another.mkdir()
+        neighbor = Snapshots(another, work)
+        commit = neighbor.checkpoint("later")
+        neighbor.finish(commit, neighbor.diff(commit, max_chars=0)["to"])
+    with pytest.raises(SnapshotError, match="authorship"):
+        snaps.undo()
+    assert (work / "safe.txt").read_text() == "reviewed" and len(snaps.entries()) == 1
+
+
+def test_sequential_sessions_allow_undo_after_the_other_session_is_removed(tmp_path):
+    import shutil
+    work, snaps, turn = turns(tmp_path, {"a": "before"})
+    turn("first", {"a": "after"})
+    other = snaps.index.parent.parent / "another"
+    other.mkdir()
+    b = Snapshots(other, work)
+    start = b.checkpoint("separate")
+    (work / "b").write_text("stay")
+    b.finish(start, b.diff(start, max_chars=0)["to"])
+    shutil.rmtree(other)
+    snaps.undo()
+    assert (work / "a").read_text() == "before"
+    assert (work / "b").read_text() == "stay"
+
+
+def test_file_ownership_survives_a_clock_that_never_ticks_and_a_missing_peer(tmp_path, monkeypatch):
+    import shutil
+    from freehand import snapshots
+    from types import SimpleNamespace
+    from freehand.snapshots import SnapshotError
+    work, a, _ = turns(tmp_path, {"file": "before"})
+    folder = a.index.parent.parent / "s2"
+    folder.mkdir()
+    b = Snapshots(folder, work)
+    monkeypatch.setattr(snapshots, "time", SimpleNamespace(time=lambda: 1234567.0))
+    first = a.checkpoint("A")
+    second = b.checkpoint("B")
+    (work / "file").write_text("edited")
+    b.finish(second, b.diff(second, max_chars=0)["to"])
+    a.finish(first, a.diff(first, max_chars=0)["to"])
+    shutil.rmtree(folder)
+    with pytest.raises(SnapshotError, match="overlapped"):
+        a.undo(force=True)
+    assert (work / "file").read_text() == "edited"
+    later = a.checkpoint("later")
+    (work / "file").write_text("separate")
+    a.finish(later, a.diff(later, max_chars=0)["to"])
+    a.undo()
+    assert (work / "file").read_text() == "edited"
+
+
+@pytest.mark.parametrize("broken", ['[{"commit":', '{}', '[null]', '[{"commit": []}]'])
+def test_checkpoint_never_erases_a_malformed_history_and_recovers_when_repaired(tmp_path, broken):
+    work, snaps, turn = turns(tmp_path, {"a": "before"})
+    first = turn("old", {"a": "after"})
+    original = snaps.index.read_bytes()
+    snaps.index.write_text(broken)
+    assert snaps.checkpoint("keep my previous history") is None
+    assert snaps.disabled and "index" in snaps.disabled
+    assert snaps.index.read_text() == broken
+    snaps.index.write_bytes(original)
+    assert snaps.checkpoint("new")
+    assert not snaps.disabled and snaps.entries()[0]["commit"] == first
+    assert (work / "a").read_text() == "after"
+
+
+def test_checkpoint_replacement_keeps_the_last_complete_history_on_a_failed_write(tmp_path, monkeypatch):
+    import os
+    work, snaps, turn = turns(tmp_path, {"a": "before"})
+    turn("old", {"a": "after"})
+    saved = snaps.index.read_bytes()
+    replace = os.replace
+
+    def unavailable(src, dest):
+        if dest == snaps.index:
+            raise OSError("volume is read only")
+        return replace(src, dest)
+
+    monkeypatch.setattr(os, "replace", unavailable)
+    assert snaps.checkpoint("late update") is None
+    assert snaps.disabled and snaps.index.read_bytes() == saved
+    assert not list(snaps.index.parent.glob(".snapshots.json.*.tmp"))
+    assert (work / "a").read_text() == "after"

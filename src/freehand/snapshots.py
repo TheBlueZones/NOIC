@@ -18,6 +18,7 @@ import itertools
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -37,6 +38,12 @@ ALWAYS_LEFT_OUT = ["node_modules/", ".venv/", "venv/", "__pycache__/", "*.pyc", 
 # The project's own .git/config is read by rev-parse here, and core.fsmonitor there would run a command it names.
 GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false")   # paths as they are: 说明.md, not "\350…"
 IDENTITY = ["-c", "user.name=freehand", "-c", "user.email=freehand@localhost", "-c", "commit.gpgsign=false"]
+
+
+OVERLAP = ("Another session overlapped this turn in the same folder. Authorship is ambiguous. "
+           "Review the diff and restore individual changes in Git, or use separate worktrees for parallel work.")
+MISSING_TIMES = ("The snapshot timing index is unavailable. File authorship cannot be established. "
+                 "Review individual changes in Git.")
 
 
 class SnapshotError(Exception):
@@ -174,14 +181,133 @@ class Snapshots:
             raise SnapshotError((out.stderr or out.stdout).strip()[:500])
         return out.stdout
 
-    def entries(self) -> list[dict[str, Any]]:
+    def entries(self, *, strict: bool = False) -> list[dict[str, Any]]:
         try:
-            return json.loads(self.index.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
+            rows = json.loads(self.index.read_text(encoding="utf-8"))
+            if isinstance(rows, list) and all(
+                isinstance(row, dict) and isinstance(row.get("commit"), str) and row["commit"] for row in rows
+            ):
+                return rows
+        except FileNotFoundError:
             return []
+        except (OSError, ValueError, RecursionError):
+            pass
+        # A broken history can be omitted in a read-only view, never replaced with a new empty history.
+        if strict:
+            raise SnapshotError("The snapshot index could not be read. Repair snapshots.json before trying again.")
+        return []
 
     def _save(self, entries: list[dict[str, Any]]) -> None:
-        self.index.write_text(json.dumps(entries, indent=1) + "\n", encoding="utf-8")
+        from freehand.session import write_existing_json
+        try:
+            write_existing_json(self.index, entries)
+        except OSError as exc:
+            raise SnapshotError(f"Could not save the snapshot index: {exc}") from None
+
+    def _boundary(self, oid: str, start: int | None = None) -> int | None:
+        """Order starts and finishes in the same private store as the snapshots, independently of the clock."""
+        path = self.git_dir / "turns.sqlite3"
+        if path.is_symlink():
+            return None
+        try:
+            with contextlib.closing(sqlite3.connect(path, timeout=2)) as db, db:
+                path.chmod(0o600)
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS turns (oid TEXT PRIMARY KEY, "
+                           "started INTEGER UNIQUE NOT NULL, ended INTEGER UNIQUE)")
+                tick = db.execute("SELECT max(ifnull((SELECT max(started) FROM turns),0),"
+                                  "ifnull((SELECT max(ended) FROM turns),0)) + 1").fetchone()[0]
+                if start is None:
+                    db.execute("INSERT INTO turns(oid, started) VALUES (?, ?)", (oid, tick))
+                else:
+                    done = db.execute("UPDATE turns SET ended=? WHERE oid=? AND started=? AND ended IS NULL",
+                                      (tick, oid, start))
+                    if not done.rowcount:
+                        return None
+                return tick
+        except (OSError, sqlite3.Error):
+            # A missing boundary prevents automatic undo. The turn and its file review can still finish.
+            return None
+
+    def _check_intervals(self, entries: list[dict[str, Any]]) -> None:
+        # The other conversation may already have been rewound, moved to Trash or permanently removed.
+        expected = {e["commit"]: (e.get("start_seq"), e.get("end_seq")) for e in entries if "start_seq" in e}
+        if not expected:
+            return
+        if not all(type(a) is int and type(b) is int and 0 < a < b for a, b in expected.values()):
+            raise SnapshotError(MISSING_TIMES)
+        spans = list(expected.values())
+        overlap = False
+        path = self.git_dir / "turns.sqlite3"
+        if path.is_symlink() or not path.is_file():
+            raise SnapshotError(MISSING_TIMES)
+        try:
+            uri = path.absolute().as_uri() + "?mode=ro"
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+                lo, hi = min(a for a, _ in spans), max(b for _, b in spans)
+                query = ("SELECT oid, started, ended FROM turns WHERE started < ? AND ended > ? "
+                         "UNION ALL SELECT oid, started, ended FROM turns "
+                         "WHERE ended IS NULL AND started BETWEEN ? AND ?")
+                for oid, start, end in db.execute(query, (hi, lo, lo, hi)):
+                    if oid in expected:
+                        if expected.pop(oid) != (start, end):
+                            raise SnapshotError(MISSING_TIMES)
+                    elif not overlap:
+                        overlap = any(start < b and (end or start) > a for a, b in spans)
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            raise SnapshotError(MISSING_TIMES) from None
+        if expected:
+            raise SnapshotError(MISSING_TIMES)
+        if overlap:
+            raise SnapshotError(OVERLAP)
+
+    def _check_peer_sessions(self, entries: list[dict[str, Any]]) -> None:
+        # Older clients and unfinished turns may have no completed interval in the project store.
+        root = self.index.parent.parent
+        roots = [root]
+        if root.name == "sessions":
+            roots.append(root.parent / "trash")
+        workdir = self.workdir.resolve()
+        own = {e["commit"] for e in entries}
+        shared = self.git_dir != self.index.parent / "snapshots.git"
+        for folder in roots:
+            if folder.is_symlink():
+                continue
+            for index in folder.glob("*/snapshots.json"):
+                if index == self.index or index.is_symlink() or index.parent.is_symlink():
+                    continue
+                try:
+                    cfg = json.loads((index.parent / "config.json").read_text(encoding="utf-8"))
+                    if not isinstance(cfg, dict) or Path(cfg.get("workdir") or "/").resolve() != workdir:
+                        continue
+                    others = json.loads(index.read_text(encoding="utf-8"))
+                except (OSError, TypeError, ValueError, RuntimeError):
+                    continue
+                if not isinstance(others, list):
+                    raise SnapshotError(MISSING_TIMES)
+                same_store = shared and not (index.parent / "snapshots.git" / "HEAD").exists()
+                for other in others:
+                    if not isinstance(other, dict):
+                        raise SnapshotError(MISSING_TIMES)
+                    owner = other.get("owner")
+                    if owner != index.parent.name and not (
+                        folder != root and owner and index.parent.name.startswith(f"{owner}-")
+                    ):
+                        continue
+                    if other.get("commit") in own:
+                        continue
+                    for entry in entries:
+                        if same_store and entry.get("end_seq") and type(other.get("start_seq")) is int:
+                            if other["start_seq"] >= entry["end_seq"]:
+                                continue
+                            if type(other.get("end_seq")) is int and other["end_seq"] <= entry["start_seq"]:
+                                continue
+                        else:
+                            if other.get("time", 0) >= entry["end_time"]:
+                                continue
+                            if other.get("end_time", float("inf")) <= entry["time"]:
+                                continue
+                        raise SnapshotError(OVERLAP)
 
     def _commit(self, message: str) -> str:
         with self._locked():
@@ -280,7 +406,12 @@ class Snapshots:
         if self._permanent_disabled:
             return None
         try:
-            commit = self._commit(f"before: {label[:200]}")
+            with self._locked():
+                entries = self.entries(strict=True)
+                commit = self._commit(f"before: {label[:200]}")
+                entries.append({"commit": commit, "label": label[:200], "time": time.time(),
+                                "owner": self.index.parent.name, "start_seq": self._boundary(commit)})
+                self._save(entries)
         except SnapshotTimeout as exc:
             self._consecutive_timeouts += 1
             if self._consecutive_timeouts >= 2:
@@ -289,26 +420,24 @@ class Snapshots:
             else:
                 self.disabled = f"undo is off until the next checkpoint succeeds: {exc}"
             return None
-        except SnapshotError as exc:
+        except (OSError, SnapshotError) as exc:
             self._consecutive_timeouts = 0
             reason = "for this session" if self._permanent_disabled else "until the next checkpoint succeeds"
             self.disabled = f"undo is off {reason}: {exc}"
             return None
         self._consecutive_timeouts = 0
         self.disabled = None
-        entries = self.entries()
-        entries.append({"commit": commit, "label": label[:200], "time": time.time(),
-                        "owner": self.index.parent.name})
-        self._save(entries)
         return commit
 
     def finish(self, commit: str, end: str, checks: list[dict[str, Any]] | None = None) -> None:
         """Record the end of a turn, so undo cannot claim later edits as that turn's work."""
         with self._locked():
-            entries = self.entries()
+            entries = self.entries(strict=True)
             for entry in entries:
                 if entry["commit"] == commit:
                     entry.update(end=end, end_time=time.time())
+                    if entry.get("start_seq") and not entry.get("end_seq"):
+                        entry["end_seq"] = self._boundary(commit, entry["start_seq"])
                     if checks:
                         entry["checks"] = checks
             self._save(entries)
@@ -322,26 +451,8 @@ class Snapshots:
         the files now. None for older checkpoints without an end boundary."""
         if not entries or not all(e.get("end") for e in entries):
             return None  # Older snapshots have no end boundary; their original semantics are retained.
-        first, last = entries[0], entries[-1]
-        # Checkpoints can overlap across processes. A whole-folder snapshot cannot establish authorship then.
-        root = self.index.parent.parent
-        for index in root.glob("*/snapshots.json"):
-            if index == self.index:
-                continue
-            try:
-                others = json.loads(index.read_text(encoding="utf-8"))
-                cfg = json.loads((index.parent / "config.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if Path(cfg.get("workdir") or "/").resolve() != self.workdir.resolve():
-                continue
-            for other in others:
-                if other.get("owner") != index.parent.name or other.get("commit") in {e["commit"] for e in entries}:
-                    continue
-                if other.get("time", 0) < last["end_time"] and other.get("end_time", float("inf")) > first["time"]:
-                    raise SnapshotError("Another session overlapped this turn in the same folder. Authorship is "
-                                        "ambiguous; review the diff and restore individual changes in Git, or use "
-                                        "separate worktrees for parallel work.")
+        self._check_intervals(entries)
+        self._check_peer_sessions(entries)
         now = self._commit("before safe restore")
         owned = sorted({p for e in entries for _, p in self._pairs(self._git(
             "diff", "--name-status", "--no-renames", "-z", e["commit"], e["end"]))})
@@ -359,7 +470,7 @@ class Snapshots:
                     continue
                 merged = self._merge(result, after, before)
                 if merged is None:
-                    how, source = "conflict", first["commit"]
+                    how, source = "conflict", entries[0]["commit"]
                     result = trees[source].get(path)
                     break
                 result, how = merged, "kept"
@@ -448,11 +559,11 @@ class Snapshots:
     def undo(self, require_end: bool = False,
              force: bool = False) -> tuple[dict[str, Any], list[tuple[str, str]]] | None:
         """Take back the last turn's edits and drop its checkpoint. Returns (checkpoint, changes), or None."""
-        entries = self.entries()
-        if not entries:
-            return None
-        last = entries[-1]
         with self._locked():
+            entries = self.entries(strict=True)
+            if not entries:
+                return None
+            last = entries[-1]
             planned = self.plan([last])
             if require_end and planned is None:
                 raise SnapshotError("This checkpoint has no recorded turn end. Its authorship cannot be established; "
@@ -465,7 +576,7 @@ class Snapshots:
         """What rewinding to *commit* would do to each file, without doing it: its status and line counts, and
         whether someone else's change in it is "kept" or in "conflict" with the turns' own edits."""
         with self._locked():
-            entries = self.entries()
+            entries = self.entries(strict=True)
             at = next((i for i, e in enumerate(entries) if e["commit"] == commit), len(entries))
             planned = self.plan(entries[at:])
             if planned is None:
@@ -494,7 +605,7 @@ class Snapshots:
         A change someone else made to the same lines stops it (SnapshotConflict) unless *force*; the files as they
         were are then in `overwritten` for restore_paths()."""
         with self._locked():
-            entries = self.entries()
+            entries = self.entries(strict=True)
             at = next((i for i, e in enumerate(entries) if e["commit"] == commit), len(entries))
             planned = self.plan(entries[at:])
             if require_end and planned is None:
