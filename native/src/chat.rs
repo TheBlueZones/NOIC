@@ -11,6 +11,7 @@ pub struct Conversation {
     pub turns: Vec<Turn>,
     pub activity: String,
     reply: Reply,
+    active_tool: Option<usize>,
 }
 
 // A provider item can end in the middle of one Markdown document. Keep that reply provisional
@@ -154,7 +155,9 @@ impl Conversation {
             self.apply(item);
         }
         self.state = snapshot["state"].clone();
-        self.activity.clear();
+        if self.active_tool.is_none() {
+            self.activity.clear();
+        }
         if let Some(delta) = snapshot["streamed_text"].as_str().filter(|text| !text.is_empty()) {
             self.append_text(delta);
         }
@@ -235,14 +238,14 @@ impl Conversation {
         if matches!(
             kind,
             "tool_output" | "tool_end" | "interrupt" | "idle" | "turn_end" | "tool_start" | "deleted"
-        ) && let Some(Message::Tools(group)) =
-            self.messages.iter_mut().rev().find(|m| matches!(m, Message::Tools(_)))
-            && group.running()
+        ) && let Some(index) = self.active_tool
+            && let Some(Message::Tools(group)) = self.messages.get_mut(index)
         {
             if kind == "tool_output" {
                 group.preview(text(&event["delta"]));
             } else {
                 group.finish(event);
+                self.active_tool = None;
             }
         }
         if let Some(turn) = self.turns.last_mut() {
@@ -315,11 +318,11 @@ impl Conversation {
                 if !matches!(self.messages.last(), Some(Message::Tools(_))) {
                     self.messages.push(Message::Tools(Activity::default()));
                 }
-                if let Some(Message::Tools(group)) = self.messages.last_mut() {
-                    let title = group.start(event);
-                    if kind == "tool_start" {
-                        self.activity = title.to_owned();
-                    }
+                if let Some(Message::Tools(group)) = self.messages.last_mut()
+                    && let Some(title) = group.start(event)
+                {
+                    self.activity = title.to_owned();
+                    self.active_tool = Some(self.messages.len() - 1);
                 }
             }
             "tool_end" => self.activity.clear(),

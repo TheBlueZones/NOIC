@@ -1734,3 +1734,64 @@ def test_snapshot_excludes_stale_and_unpublished_fragments(client, monkeypatch):
     c.agent.items.append({"role": "assistant"})
     assert not snapshot()
     c.busy = False
+
+
+def test_refresh_before_the_worker_starts_does_not_lose_or_duplicate_the_question(project, monkeypatch):
+    srv = FakeResponses([[say("下个时段。")]])
+    entered, release = threading.Event(), threading.Event()
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        at = f"/api/sessions/{sid}"
+        c = project.hub.controller(sid)
+        turn = c.turn
+
+        def blocked(*args):
+            entered.set()
+            release.wait(10)
+            return turn(*args)
+
+        monkeypatch.setattr(c, "turn", blocked)
+        assert project.request(at + "/message", {"text": "什么时候？"})[0] == 200
+        assert entered.wait(5)
+        before = project.request(at)[1]
+        assert not srv.requests and before["state"]["busy"]
+        assert [(e["n"], e["text"]) for e in before["history"] if e["type"] == "user"] == [(0, "什么时候？")]
+        release.set()
+        wait_until(lambda: not c.busy)
+        after = project.request(at)[1]
+        assert [e["text"] for e in after["history"] if e["type"] == "user"] == ["什么时候？"]
+    finally:
+        release.set()
+        srv.close()
+
+
+def test_live_command_preview_survives_reopening_and_is_replaced_by_the_result(project):
+    gate = project.hub.cwd / "lab.ready"
+    command = ("echo '开始检查 👓'; for i in {1..150}; do test -f lab.ready && break; "
+               "sleep .1; done; echo '已结束'")
+    srv = FakeResponses([[call("bash", 1, command=command)], [say("Done.")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        at = f"/api/sessions/{sid}"
+        c = project.hub.controller(sid)
+        seen = []
+        c.listeners.append(seen.append)
+        assert project.request(at + "/message", {"text": "核对报表"})[0] == 200
+        wait_until(lambda: any(e["type"] == "tool_output" for e in seen))
+        live = project.request(at)[1]
+        step, = [e for e in live["history"] if e["type"] == "tool"]
+        assert step.get("running") and step["done"] is False and step["output"] == "开始检查 👓\n"
+        assert live["seq"] == seen[-1]["seq"]
+        gate.touch()
+        wait_until(lambda: not c.busy)
+        finished = project.request(at)[1]
+        step, = [e for e in finished["history"] if e["type"] == "tool"]
+        assert step["done"] and step["ok"] and not step.get("running")
+        assert step["output"] == "开始检查 👓\n已结束"
+    finally:
+        gate.touch()
+        srv.close()

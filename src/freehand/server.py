@@ -1042,13 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
                                  for t in tools]})
         elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
             c = hub.controller(parts[2])
-            with c.lock:
-                snap_seq = c.seq
-                snap_state = c.state()
-                snap_history = history(c.dir)
-                partial = c.streamed_text() if c.busy else ""
-            self.json({"state": snap_state, "history": snap_history, "seq": snap_seq,
-                       **({"streamed_text": partial} if partial else {}),
+            self.json({**c.snapshot(),
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):

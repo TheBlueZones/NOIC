@@ -1905,7 +1905,10 @@ function showEvent(ev) {
     case "tool":
       closeBlocks();
       view.workDescription = toolDescription(ev.args) || view.workDescription;
-      endTool(addTool(ev.name, ev.args), ev);
+      if (ev.running) {
+        view.tool = addTool(ev.name, ev.args);
+        if (ev.output) showEvent({ type: "tool_output", delta: ev.output });
+      } else endTool(addTool(ev.name, ev.args), ev);
       break;
     case "compaction_start":
       closeBlocks();
@@ -2105,7 +2108,7 @@ function drawHistory(history, busy = false, partial = "") {
   log.replaceChildren();
   if (!history.length && !partial) { log.append(welcome()); toBottom(); return; }
   const last = history[history.length - 1];
-  const running = busy && last?.type === "tool" && !last.done;     // opened mid-turn: this command is still going
+  const running = busy && last?.type === "tool" && !last.done && !last.running;  // older cores omit the live marker
   view.replaying = true;
   for (const ev of running ? history.slice(0, -1) : history) show(ev);
   closeBlocks();

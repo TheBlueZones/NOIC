@@ -421,3 +421,21 @@ def test_return_to_a_live_session_from_a_snapshot_or_a_replay_gap(daily, client,
         assert daily.eval("input.value") == "Unsent daily draft"
     finally:
         c.busy = False
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_reopening_a_live_tool_restores_its_output_before_following_the_next_delta(daily, corrected):
+    history = [
+        {"type": "user", "text": "Compare the totals", "n": 0},
+        {"type": "tool", "name": "bash", "args": {"command": "echo first"}, "done": False,
+         "running": True, "output": "第一行\n"},
+    ]
+    if corrected:
+        history.append({"type": "user", "queued": True, "text": "Check column two"})
+    daily.eval(f"drawHistory({json.dumps(history)}, true)")
+    assert daily.eval("view.tool?.live || ''") == "第一行\n"
+    daily.eval("show({type:'tool_output',delta:'第二行\\n'})")
+    assert daily.eval("view.tool.output.textContent") == "第一行\n第二行\n"
+    daily.eval("show({type:'tool_end',ok:true,status:'exit 0',output:'完整结果'})")
+    assert daily.eval("view.tool===null && log.textContent.includes('完整结果')")
+    assert daily.eval("log.querySelectorAll('[data-kind=tool]').length") == 1

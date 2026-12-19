@@ -235,6 +235,8 @@ class Controller:
         self.asked_at = 0.0                               # when the person last sent a message that started a turn
         self._said: list[str] = []                       # fragments published since the last model call
         self._said_at = -1
+        self._question: dict[str, Any] | None = None
+        self._tool_preview: str | None = None
         # Another Freehand process (the terminal, a second server) may run a turn of this session: it holds the
         # session's lock, and what it does goes into the journal. A watcher follows it for the page.
         self.elsewhere = self.locked_elsewhere()
@@ -268,6 +270,17 @@ class Controller:
             if tail is not None and (tail is not self.tail or tail.is_set()):
                 return
             kind = event.get("type")
+            if kind == "user" and not event.get("queued"):
+                # A deferred turn can include inline pictures and a full state. Neither belongs in history.
+                self._question = {key: event[key] for key in ("type", "text", "images", "n") if key in event}
+            elif kind in ("turn_end", "idle"):
+                self._question = None
+            if kind == "tool_start":
+                self._tool_preview = ""
+            elif kind == "tool_output" and self._tool_preview is not None:
+                self._tool_preview = (self._tool_preview + event["delta"])[-OUTPUT_MAX:]
+            elif kind in ("tool_end", "turn_end", "idle"):
+                self._tool_preview = None
             # A snapshot must never include a fragment and also replay it as the next event.
             if kind == "model_call":
                 self._said.clear()
@@ -296,6 +309,29 @@ class Controller:
                 listener(event)
             except Exception:  # noqa: BLE001  (an interface that went away must not stop the turn)
                 pass
+
+    def snapshot(self) -> dict[str, Any]:
+        """Combine the journal and already published, unfinished work at a single event cursor."""
+        with self.lock:
+            past = history(self.dir)
+            data = {"seq": self.seq, "state": self.state(), "history": past}
+            if not self.busy:
+                return data
+            # The UI gets the question before the worker acquires the session and journals it.
+            question = self._question
+            if question and not any(e.get("n") == question.get("n") for e in reversed(past) if e["type"] == "user"):
+                past.append(dict(question))
+            if partial := self.streamed_text():
+                data["streamed_text"] = partial
+            if self._tool_preview is not None:
+                for step in reversed(past):
+                    if step["type"] == "user" and not step.get("queued"):
+                        break
+                    if step["type"] == "tool":
+                        if not step["done"]:
+                            step.update(running=True, ok=None, status="", output=self._tool_preview)
+                        break
+            return data
 
     def streamed_text(self) -> str:
         """Only the uncommitted reply. Once the call finishes its text belongs to the journal."""

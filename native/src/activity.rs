@@ -39,7 +39,7 @@ fn short(title: &str) -> String {
 }
 
 impl Activity {
-    pub fn start(&mut self, event: &Value) -> &str {
+    pub fn start(&mut self, event: &Value) -> Option<&str> {
         let description = text(&event["args"]["description"]).trim();
         let title = if description.is_empty() {
             match text(&event["name"]) {
@@ -64,12 +64,13 @@ impl Activity {
                 None
             },
         });
-        if event["type"] == "tool" {
+        if event["type"] == "tool" && event["running"] != true {
             self.finish(event);
         } else {
             self.summary.take();
+            self.preview(text(&event["output"]));
         }
-        &self.steps.last().unwrap().title
+        self.running().then(|| self.steps.last().unwrap().title.as_str())
     }
 
     pub fn running(&self) -> bool {
@@ -363,6 +364,33 @@ mod tests {
         assert!(group.summary().ends_with("正在检查输出。"));
         group.finish(&json!({"type":"tool_end", "ok":true}));
         assert!(!group.summary().contains("正在"));
+    }
+
+    #[test]
+    fn opening_mid_command_recovers_the_preview_and_keeps_tailing_across_a_correction() {
+        use crate::chat::{Conversation, Message};
+        let mut chat = Conversation::default();
+        chat.restore(&json!({"state":{"busy":true},"history":[
+            {"type":"user","text":"核对报表"},
+            {"type":"tool","name":"bash","args":{"description":"核对合计"},
+                "done":false,"running":true,"output":"第一行\n"},
+            {"type":"user","queued":true,"text":"再看下第二列"}
+        ]}));
+        assert_eq!(chat.activity, "核对合计");
+        chat.apply(&json!({"type":"tool_output","delta":"第二行\n"}));
+        let Message::Tools(group) = &chat.messages[1] else {
+            panic!()
+        };
+        assert!(group.running());
+        assert_eq!(group.steps[0].output, "第一行\n第二行\n");
+        chat.apply(&json!({"type":"tool_end","ok":true,"output":"完整结果"}));
+        let Message::Tools(group) = &chat.messages[1] else {
+            panic!()
+        };
+        assert!(!group.running());
+        assert_eq!(group.steps[0].output, "完整结果");
+        assert!(chat.activity.is_empty());
+        assert!(matches!(chat.messages.last(), Some(Message::User(_))));
     }
 
     #[test]
