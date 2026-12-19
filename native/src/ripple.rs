@@ -175,13 +175,18 @@ pub fn primary(ui: &mut Ui, label: &str, enabled: bool) -> bool {
 
 pub fn confirm_row(ui: &mut Ui, label: &str, enabled: bool) -> (bool, bool) {
     ui.add_space(12.);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        let yes = primary(ui, label, enabled);
-        let cancel = ui
-            .add(Button::new("取消").min_size(vec2(66., 35.)).frame_when_inactive(false))
-            .clicked();
-        (yes, cancel)
-    })
+    // A full-height row would retain the area's previous height even after the workspace shrinks.
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), 35.),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            let yes = primary(ui, label, enabled);
+            let cancel = ui
+                .add(Button::new("取消").min_size(vec2(66., 35.)).frame_when_inactive(false))
+                .clicked();
+            (yes, cancel)
+        },
+    )
     .inner
 }
 
@@ -338,6 +343,31 @@ mod tests {
         (i32::from(a.r()) - i32::from(b.r())).abs()
             + (i32::from(a.g()) - i32::from(b.g())).abs()
             + (i32::from(a.b()) - i32::from(b.b())).abs()
+    }
+
+    #[test]
+    fn confirmations_shrink_to_fit_after_a_window_or_zoom_change() {
+        let ctx = egui::Context::default();
+        style(&ctx, true);
+        for size in [vec2(1180., 900.), vec2(533., 353.), vec2(1000., 750.)] {
+            let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            for _ in 0..4 {
+                let input = egui::RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    dialog(ctx, "file", "Check", 606., |ui| {
+                        ui.add_space((size.y - 252.).clamp(62., 400.));
+                        ui.label("Check both versions");
+                        confirm_row(ui, "Apply", true);
+                    });
+                });
+            }
+            let bounds = ctx.memory(|m| m.area_rect(m.top_modal_layer().unwrap().id)).unwrap();
+            assert!(viewport.contains_rect(bounds), "{bounds:?} outside {viewport:?}");
+            assert!(viewport.center().distance(bounds.center()) < 2.);
+        }
     }
 
     #[test]
