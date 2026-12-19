@@ -4,12 +4,17 @@ use eframe::egui::{self, ColorImage, TextureHandle};
 use std::collections::HashMap;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::Duration;
 
-type Rendered = Result<Image, String>;
+type Job = (u64, Drawing);
+type Reply = (Job, Result<Image, String>);
+
+const MAX_CACHED: usize = 12;
+// The texture also lives in the GPU. Keep the visible diagrams even if together they exceed the warm cache.
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 enum Frame {
     Pending,
@@ -17,26 +22,46 @@ enum Frame {
     Ready { image: Image, texture: TextureHandle },
 }
 
+struct Entry {
+    frame: Frame,
+    last_used: u64,
+}
+
+impl Entry {
+    fn bytes(&self) -> usize {
+        match &self.frame {
+            Frame::Ready { image, .. } => {
+                image.pixels.pixels.len() * 4 + image.vector.as_ref().map_or(0, String::len)
+            }
+            _ => 0,
+        }
+    }
+}
+
 pub struct Drawings {
-    requests: Option<mpsc::SyncSender<Drawing>>,
-    results: mpsc::Receiver<(Drawing, Rendered)>,
+    requests: Option<mpsc::SyncSender<Job>>,
+    results: Option<mpsc::Receiver<Reply>>,
+    generation: Arc<AtomicU64>,
+    tick: u64,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
-    cache: HashMap<Drawing, Frame>,
+    cache: HashMap<Drawing, Entry>,
     pub note: String,
 }
 
 impl Drawings {
     pub fn new(ctx: &egui::Context) -> Self {
-        let (tx, rx) = mpsc::sync_channel::<Drawing>(8);
-        let (send, results) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel::<Job>(8);
+        let (send, results) = mpsc::sync_channel(2);
+        let generation = Arc::new(AtomicU64::new(0));
+        let active = generation.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = stop.clone();
         let ctx = ctx.clone();
         let worker = std::thread::spawn(move || {
             let mut server = None;
             loop {
-                let drawing = match rx.recv_timeout(Duration::from_secs(120)) {
+                let (epoch, drawing) = match rx.recv_timeout(Duration::from_secs(120)) {
                     Ok(d) if !cancel.load(Ordering::Acquire) => d,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         server = None;
@@ -44,11 +69,15 @@ impl Drawings {
                     }
                     _ => break,
                 };
+                if epoch != active.load(Ordering::Acquire) {
+                    ctx.request_repaint();
+                    continue;
+                }
                 let result = crate::kroki::render(&mut server, &drawing);
                 if result.is_err() && drawing.engine.kroki_path().is_some() {
                     server = None;
                 }
-                if send.send((drawing, result)).is_err() {
+                if epoch == active.load(Ordering::Acquire) && send.send(((epoch, drawing), result)).is_err() {
                     break;
                 }
                 ctx.request_repaint();
@@ -56,7 +85,9 @@ impl Drawings {
         });
         Self {
             requests: Some(tx),
-            results,
+            results: Some(results),
+            generation,
+            tick: 0,
             stop,
             worker: Some(worker),
             cache: HashMap::new(),
@@ -65,13 +96,16 @@ impl Drawings {
     }
 
     pub fn clear(&mut self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
         self.cache.clear();
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
-        while let Ok((drawing, pixels)) = self.results.try_recv() {
-            if let Some(entry) = self.cache.get_mut(&drawing) {
-                *entry = match pixels {
+        while let Ok(((epoch, drawing), pixels)) = self.results.as_ref().unwrap().try_recv() {
+            if epoch == self.generation.load(Ordering::Acquire)
+                && let Some(entry) = self.cache.get_mut(&drawing)
+            {
+                entry.frame = match pixels {
                     Ok(image) => Frame::Ready {
                         texture: ctx.load_texture("kroki", image.pixels.clone(), Default::default()),
                         image,
@@ -80,36 +114,58 @@ impl Drawings {
                 };
             }
         }
+        self.trim(CACHE_BYTES);
+        self.tick = self.tick.saturating_add(1);
+    }
+
+    fn trim(&mut self, budget: usize) {
+        while self.cache.values().map(Entry::bytes).sum::<usize>() > budget && self.evict() {}
+    }
+
+    fn evict(&mut self) -> bool {
+        let Some(key) = self
+            .cache
+            .iter()
+            .filter(|(_, entry)| entry.last_used < self.tick && !matches!(entry.frame, Frame::Pending))
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| key.clone())
+        else {
+            return false;
+        };
+        self.cache.remove(&key);
+        true
     }
 
     pub fn ready(&self, d: &Drawing) -> bool {
-        matches!(self.cache.get(d), Some(Frame::Ready { .. }))
+        self.image(d).is_some()
     }
 
     pub fn request(&mut self, d: &Drawing) {
-        // Avoid loading an entire long conversation worth of images into GPU memory.
-        if self.cache.len() >= 12 && !self.cache.contains_key(d) {
-            if let Some(key) = self
-                .cache
-                .iter()
-                .find(|(_, v)| !matches!(v, Frame::Pending))
-                .map(|(k, _)| k.clone())
-            {
-                self.cache.remove(&key);
-            } else {
+        if self.cache.len() >= MAX_CACHED && !self.cache.contains_key(d) && !self.evict() {
+            return;
+        }
+        let job = (self.generation.load(Ordering::Acquire), d.clone());
+        let frame = match self.requests.as_ref().unwrap().try_send(job) {
+            Ok(()) => Frame::Pending,
+            // Every dequeue leads to a repaint. Only a diagram still on screen should retry.
+            Err(mpsc::TrySendError::Full(_)) => {
+                self.cache.remove(d);
                 return;
             }
-        }
-        let state = match self.requests.as_ref().unwrap().try_send(d.clone()) {
-            Ok(()) => Frame::Pending,
-            Err(_) => Frame::Failed("渲染队列已满，请稍后重试".into()),
+            Err(mpsc::TrySendError::Disconnected(_)) => Frame::Failed("绘图服务已退出，请重启 NOIC".into()),
         };
-        self.cache.insert(d.clone(), state);
+        self.cache.insert(
+            d.clone(),
+            Entry {
+                frame,
+                last_used: self.tick,
+            },
+        );
     }
 
     pub fn image(&self, d: &Drawing) -> Option<&Image> {
-        match self.cache.get(d) {
-            Some(Frame::Ready { image, .. }) => Some(image),
+        match &self.cache.get(d)?.frame {
+            Frame::Ready { image, .. } => Some(image),
             _ => None,
         }
     }
@@ -118,10 +174,14 @@ impl Drawings {
         if !self.cache.contains_key(d) {
             self.request(d);
         }
-        match self.cache.get(d) {
-            Some(Frame::Ready { texture, .. }) => Ok(Some(texture)),
-            Some(Frame::Failed(message)) => Err(message.clone()),
-            _ => Ok(None),
+        let Some(entry) = self.cache.get_mut(d) else {
+            return Ok(None);
+        };
+        entry.last_used = self.tick;
+        match &entry.frame {
+            Frame::Ready { texture, .. } => Ok(Some(texture)),
+            Frame::Failed(message) => Err(message.clone()),
+            Frame::Pending => Ok(None),
         }
     }
 }
@@ -130,6 +190,7 @@ impl Drop for Drawings {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.requests.take();
+        self.results.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -222,6 +283,81 @@ pub const SAMPLES: &[(&str, Engine, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn diagram(i: usize) -> Drawing {
+        Drawing {
+            engine: crate::diagram::Engine::Mermaid,
+            source: format!("flowchart LR\nA --> B{i}"),
+        }
+    }
+
+    #[test]
+    fn a_full_queue_retries_a_visible_diagram_without_a_manual_click() {
+        let mut drawings = Drawings::new(&egui::Context::default());
+        let (tx, rx) = mpsc::sync_channel(1);
+        drawings.requests = Some(tx);
+        assert!(matches!(drawings.texture(&diagram(1)), Ok(None)));
+        assert!(matches!(drawings.texture(&diagram(2)), Ok(None)));
+        rx.try_recv().unwrap();
+        assert!(matches!(drawings.texture(&diagram(2)), Ok(None)));
+        rx.try_recv().expect("the next frame should queue the second drawing");
+        assert!(matches!(drawings.texture(&diagram(2)), Ok(None)));
+        assert!(rx.try_recv().is_err(), "already pending");
+    }
+
+    fn image() -> Image {
+        Image {
+            pixels: ColorImage::filled([16, 16], egui::Color32::WHITE),
+            vector: None,
+        }
+    }
+
+    #[test]
+    fn a_late_frame_for_the_same_diagram_cannot_complete_a_new_session_request() {
+        let ctx = egui::Context::default();
+        let mut drawings = Drawings::new(&ctx);
+        let (tx, rx) = mpsc::sync_channel(2);
+        let (send, results) = mpsc::sync_channel(2);
+        drawings.requests = Some(tx);
+        drawings.results = Some(results);
+        let d = diagram(1);
+        drawings.request(&d);
+        drawings.clear();
+        drawings.request(&d);
+        send.send((rx.try_recv().unwrap(), Err("previous session".into())))
+            .unwrap();
+        drawings.poll(&ctx);
+        assert!(matches!(drawings.texture(&d), Ok(None)));
+        send.send((rx.try_recv().unwrap(), Ok(image()))).unwrap();
+        drawings.poll(&ctx);
+        assert!(drawings.ready(&d));
+    }
+
+    #[test]
+    fn evict_the_least_recently_displayed_pixels_and_never_drop_visible_or_pending_work() {
+        let ctx = egui::Context::default();
+        let mut drawings = Drawings::new(&ctx);
+        let (tx, rx) = mpsc::sync_channel(4);
+        let (send, results) = mpsc::sync_channel(4);
+        drawings.requests = Some(tx);
+        drawings.results = Some(results);
+        for i in 1..=3 {
+            drawings.request(&diagram(i));
+            send.send((rx.try_recv().unwrap(), Ok(image()))).unwrap();
+            drawings.poll(&ctx);
+        }
+        drawings.request(&diagram(4));
+        drawings.poll(&ctx);
+        drawings.texture(&diagram(1)).unwrap();
+        drawings.trim(2048);
+        assert!(!drawings.ready(&diagram(2)));
+        assert!(drawings.ready(&diagram(3)));
+        drawings.trim(0);
+        assert!(drawings.ready(&diagram(1)));
+        assert!(!drawings.ready(&diagram(3)));
+        assert!(drawings.cache.contains_key(&diagram(4)));
+        assert_eq!(drawings.cache.len(), 2);
+    }
+
     #[test]
     fn export_is_a_real_png() {
         let image = ColorImage::filled([8, 4], egui::Color32::from_rgb(0, 143, 140));
