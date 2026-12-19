@@ -170,6 +170,7 @@ pub struct App {
     local: drafts::Drafts,
     draft: Draft,
     editor: Option<draft_editor::Editor>,
+    reset_inputs: Option<usize>,
     paste: crate::paste::Paste,
     loader: Loader,
     album: Album,
@@ -247,6 +248,7 @@ impl App {
             local: drafts::Drafts::new(&home),
             draft: Default::default(),
             editor: None,
+            reset_inputs: None,
             paste: crate::paste::Paste::new(ctx),
             loader: Loader::new(ctx),
             album: Album::default(),
@@ -572,6 +574,7 @@ impl App {
                     self.next_poll = Instant::now();
                     // A newly created session has already replaced the blank view by this point.
                     self.local.flush("");
+                    self.reset_draft_history();
                     self.draft = Draft::default();
                     self.restore_draft();
                 }
@@ -601,6 +604,9 @@ impl App {
     }
 
     fn workspace(&mut self, ctx: &Context) {
+        if let Some(count) = self.reset_inputs.take() {
+            draft_editor::reset_history(ctx, count);
+        }
         let narrow = sidebar::narrow(ctx);
         if !narrow || self.cards.editing() {
             self.drawer = false;
@@ -939,7 +945,7 @@ impl App {
                                 );
                             }
                             if let Some(i) = remove {
-                                self.draft.replies.remove(i);
+                                self.draft.remove_reply(ui.ctx(), i);
                             }
                         });
                 }
@@ -2108,6 +2114,7 @@ mod tests {
             local: drafts::Drafts::new(dir.path()),
             draft: Default::default(),
             editor: None,
+            reset_inputs: None,
             paste: crate::paste::Paste::new(ctx),
             loader: Loader::new(ctx),
             album: Album::default(),

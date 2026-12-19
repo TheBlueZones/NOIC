@@ -12,6 +12,7 @@ pub(super) struct Editor {
     page: Page,
     focus: bool,
     visited_text: bool,
+    visited_replies: bool,
 }
 
 fn begin(page: Page) -> Editor {
@@ -19,6 +20,54 @@ fn begin(page: Page) -> Editor {
         page,
         focus: true,
         visited_text: false,
+        visited_replies: false,
+    }
+}
+
+// egui keeps the undo/redo buffer, selection and IME state under each widget's id.
+fn forget(ctx: &Context, id: egui::Id) {
+    ctx.data_mut(|d| d.remove::<egui::text_edit::TextEditState>(id));
+}
+
+fn move_field(ctx: &Context, from: egui::Id, to: egui::Id) {
+    if let Some(state) = TextEdit::load_state(ctx, from) {
+        TextEdit::store_state(ctx, to, state);
+        forget(ctx, from);
+    } else {
+        forget(ctx, to);
+    }
+}
+
+const INLINE: &str = "quote-reply";
+const EXPANDED: &str = "draft-reply";
+
+fn transfer_replies(ctx: &Context, count: usize, from: &str, to: &str) {
+    for i in 0..count {
+        move_field(ctx, egui::Id::new((from, i)), egui::Id::new((to, i)));
+    }
+}
+
+pub(super) fn reset_history(ctx: &Context, count: usize) {
+    for field in ["input-message", "expanded-message"] {
+        forget(ctx, egui::Id::new(field));
+    }
+    for field in [INLINE, EXPANDED] {
+        for index in 0..count {
+            forget(ctx, egui::Id::new((field, index)));
+        }
+    }
+}
+
+impl Draft {
+    pub(super) fn remove_reply(&mut self, ctx: &Context, index: usize) {
+        self.replies.remove(index);
+        for field in [INLINE, EXPANDED] {
+            let id = |i: usize| egui::Id::new((field, i));
+            for i in index..self.replies.len() {
+                move_field(ctx, id(i + 1), id(i));
+            }
+            forget(ctx, id(self.replies.len()));
+        }
     }
 }
 
@@ -49,11 +98,15 @@ fn reply_list(ui: &mut Ui, draft: &mut Draft, focus: bool) {
         }
     }
     if let Some(i) = remove {
-        draft.replies.remove(i);
+        draft.remove_reply(ui.ctx(), i);
     }
 }
 
 impl App {
+    pub(super) fn reset_draft_history(&mut self) {
+        self.reset_inputs = Some(self.reset_inputs.unwrap_or(0).max(self.draft.replies.len()));
+    }
+
     pub(super) fn fold_extras(&self, ctx: &Context) -> bool {
         let h = ctx.content_rect().height();
         h < 510. || (h < 660. && self.draft.replies.len() + usize::from(!self.draft.attachments.is_empty()) > 1)
@@ -149,14 +202,16 @@ impl App {
                 .max_height(height)
                 .show(ui, |ui| match editor.page {
                     Page::Files => attachment_ui::file_list(ui, &mut self.draft, &mut self.preview),
-                    Page::Replies => reply_list(ui, &mut self.draft, focus),
+                    Page::Replies => {
+                        if !editor.visited_replies {
+                            transfer_replies(ctx, replies, INLINE, EXPANDED);
+                            editor.visited_replies = true;
+                        }
+                        reply_list(ui, &mut self.draft, focus);
+                    }
                     Page::Body => {
                         if !editor.visited_text {
-                            TextEdit::store_state(
-                                ctx,
-                                expanded,
-                                TextEdit::load_state(ctx, input).unwrap_or_default(),
-                            );
+                            move_field(ctx, input, expanded);
                             editor.visited_text = true;
                         }
                         let edit = ui.add(
@@ -185,10 +240,11 @@ impl App {
             });
         });
         if dismiss || done {
-            if editor.visited_text
-                && let Some(state) = TextEdit::load_state(ctx, expanded)
-            {
-                TextEdit::store_state(ctx, input, state);
+            if editor.visited_text {
+                move_field(ctx, expanded, input);
+            }
+            if editor.visited_replies {
+                transfer_replies(ctx, self.draft.replies.len(), EXPANDED, INLINE);
             }
             self.refocus_chat = true;
             ctx.request_repaint();

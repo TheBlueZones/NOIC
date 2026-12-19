@@ -195,6 +195,7 @@ impl App {
     }
 
     pub(super) fn leave_draft(&mut self) {
+        self.reset_draft_history();
         let draft = std::mem::take(&mut self.draft);
         self.local.flush(&draft.text);
         if !draft.is_empty()

@@ -1373,3 +1373,141 @@ fn project_rows_follow_renames_moves_and_equal_size_task_refreshes() {
     let view = frame(&ctx, &mut app, vec![]);
     assert!(!view.has("C renamed") && view.has("未分类"));
 }
+
+fn edit_and_undo(ctx: &Context, app: &mut App, id: egui::Id, edit: &str) {
+    frame(ctx, app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(ctx, app, vec![Event::Text(edit.into())]);
+    assert!(app.draft.text.contains(edit) || app.draft.replies.iter().any(|(_, r)| r.contains(edit)));
+    frame(ctx, app, vec![key(Key::Z, Modifiers::COMMAND)]);
+}
+
+#[test]
+fn undo_cannot_return_a_message_from_a_different_conversation() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"private"});
+    app.restore_draft();
+    app.draft.text = "private text".into();
+    let id = egui::Id::new("input-message");
+    edit_and_undo(&ctx, &mut app, id, " in A");
+    assert_eq!(app.draft.text, "private text");
+    assert!(app.navigate(Action::Open("work".into())));
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"work"}})))).unwrap();
+    tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.draft.text.is_empty());
+    edit_and_undo(&ctx, &mut app, id, "in B");
+    assert!(app.draft.text.is_empty(), "{:?}", app.draft.text);
+    for _ in 0..3 {
+        frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)]);
+        assert!(app.draft.text.is_empty());
+    }
+}
+
+#[test]
+fn undo_starts_empty_after_a_successful_send_in_the_same_conversation() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "sent text".into();
+    let id = egui::Id::new("input-message");
+    edit_and_undo(&ctx, &mut app, id, " one");
+    app.send(Submit::Steer);
+    tx.send((0, Update::Sent)).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.draft.text.is_empty());
+    edit_and_undo(&ctx, &mut app, id, "second");
+    assert!(app.draft.text.is_empty(), "{:?}", app.draft.text);
+}
+
+#[test]
+fn removing_a_quote_never_transfers_its_answer_to_the_next_quote_via_undo() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.replies = vec![("First".into(), "private answer".into())];
+    let id = egui::Id::new(("quote-reply", 0usize));
+    edit_and_undo(&ctx, &mut app, id, " old");
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("×").center());
+    assert!(app.draft.replies.is_empty());
+    app.draft.replies.push(("Second".into(), "public".into()));
+    edit_and_undo(&ctx, &mut app, id, " new");
+    assert_eq!(app.draft.replies[0].1, "public");
+}
+
+#[test]
+fn undo_tracks_the_same_answer_after_a_row_shift_and_expanded_edit() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.replies = vec![("First".into(), "private".into()), ("Second".into(), "public".into())];
+    frame(&ctx, &mut app, vec![]);
+    let second = egui::Id::new(("quote-reply", 1usize));
+    ctx.memory_mut(|m| m.request_focus(second));
+    frame(&ctx, &mut app, vec![Event::Text(" edited".into())]);
+    assert_eq!(app.draft.replies[1].1, "public edited");
+    app.draft.remove_reply(&ctx, 0);
+    let size = vec2(605., 420.);
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    click_at(&ctx, &mut app, view.get("1 条引用").center(), size);
+    frame_at(&ctx, &mut app, vec![], size);
+    assert!(app.editor.is_some());
+    frame_at(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)], size);
+    assert_eq!(app.draft.replies[0].1, "public");
+    frame_at(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)], size);
+    assert!(app.editor.is_none());
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("quote-reply", 0usize))));
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]);
+    assert_eq!(app.draft.replies[0].1, "public edited");
+}
+
+#[test]
+fn refreshing_the_same_chat_or_rejecting_a_send_keeps_local_undo() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "draft".into();
+    let id = egui::Id::new("input-message");
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![Event::Text(" edit".into())]);
+    app.send(Submit::Steer);
+    tx.send((0, Update::Snapshot(json!({"state":{"id":"one"}})))).unwrap();
+    tx.send((0, Update::Error("rejected".into()))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.draft.text, "draft edit");
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(app.draft.text, "draft");
+}
+
+#[test]
+fn inline_and_expanded_body_editors_share_history_within_one_draft() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "first\nsecond".into();
+    let id = egui::Id::new("input-message");
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![Event::Text(" line".into())]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("@expand").center());
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(app.draft.text, "first\nsecond");
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]);
+    assert_eq!(app.draft.text, "first\nsecond line");
+}
