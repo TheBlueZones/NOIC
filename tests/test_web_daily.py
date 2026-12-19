@@ -358,3 +358,30 @@ def test_daily_round_trip_preserves_each_draft_and_attachment(client, chrome_pag
     assert not page.exceptions
     for sid in (first, second):
         assert client.hub.controller(sid).agent.meta["model_calls"] == 0
+
+
+def test_old_slash_commands_cannot_replace_the_new_projects_list(daily, client):
+    page = daily
+    second = wb.create(client, True)
+    hold_requests(page, "path.startsWith('/api/commands?') && path.includes('session=' + window.originalId)")
+    page.eval("window.originalId = view.session; void (window.oldCommands = loadCommands())")
+    page.wait_for("held.length === 1")
+    page.eval(f"openSession({json.dumps(second)})")
+    page.eval("loadCommands()")
+    before = page.eval("view.commands")
+    page.eval("held[0].resolve({commands:[{name:'only-in-project-one'}]}); oldCommands")
+    assert page.eval("view.commands") == before
+
+
+def test_file_mentions_never_use_the_previous_projects_directory_during_loading(daily, tmp_path):
+    page = daily
+    other = tmp_path / "another-folder"
+    other.mkdir()
+    hold_requests(page, "path.startsWith('/api/state?') || path.startsWith('/api/files?')")
+    page.eval(f"void openFolder({json.dumps(str(other))})")
+    page.wait_for("held.some(r => r.path.startsWith('/api/state?'))")
+    page.call("Input.insertText", {"text": "@work"})
+    page.wait_for("held.some(r => r.path.startsWith('/api/files?'))")
+    directory = page.eval("new URL(held.find(r => r.path.startsWith('/api/files?')).path, "
+                          "location.href).searchParams.get('cwd')")
+    assert directory == str(other)

@@ -156,3 +156,89 @@ def test_only_current_branch_still_offers_actions_and_localized_search(client, c
     page.wait_for("dialog.open")
     assert "新建分支" in page.eval("dialog.textContent")
     assert not page.exceptions
+
+
+def test_worktree_choice_stays_with_the_selected_project(client, chrome_page, tmp_path):
+    page, folder = chrome_page, client.hub.cwd
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    repo(folder)
+    repo(other)
+    assert client.request("/api/projects", {"path": str(other)})[0] == 200
+    start(page, client, wb.create(client))
+    page.eval(f"openFolder({json.dumps(str(folder))})")
+    page.eval("freehandPanels.refresh({pr:false})")
+    open_picker(page)
+    click(page, ".branch-before button:nth-of-type(2)")
+    page.wait_for("dialog.open")
+    page.eval("dialog.querySelector('input').select()")
+    page.call("Input.insertText", {"text": "freehand/only-here"})
+    key(page, "Enter")
+    page.wait_for("freehandNewSession().worktree?.branch === 'freehand/only-here'")
+    page.eval(f"openFolder({json.dumps(str(other))})")
+    page.eval("freehandPanels.refresh({pr:false})")
+    assert page.eval("freehandNewSession()") == {}
+    page.wait_for("!document.querySelector('.chip.branch').hidden")
+    assert "only-here" not in page.eval("document.querySelector('.chip.branch').textContent")
+    assert not page.exceptions
+
+
+@pytest.mark.parametrize("action", ["branch", "commit"])
+def test_a_late_git_name_cannot_apply_to_another_project(client, chrome_page, action):
+    from test_web_daily import hold_requests
+
+    page, cwd = chrome_page, client.hub.cwd
+    repo(cwd)
+    (cwd / "a.txt").write_text("not committed\n")
+    first, second = wb.create(client), wb.create(client, True)
+    start(page, client, first)
+    page.eval("freehandPanels.refresh({pr:false})")
+    hold_requests(page, "path === '/api/workbench/git' && body")
+    page.eval("askText = () => new Promise(resolve => window.finishName = resolve)")
+    if action == "branch":
+        open_picker(page)
+        click(page, ".branch-after button")
+    else:
+        click(page, ".workspace-menu")
+        click(page, ".git-action")
+    page.wait_for("typeof window.finishName === 'function'")
+    page.eval(f"openSession({json.dumps(second)})")
+    page.eval("finishName('for-first'); new Promise(resolve => requestAnimationFrame(() => resolve(true)))")
+    assert page.eval("held.length") == 0
+    assert page.eval("view.session") == second
+    assert wb.git(cwd, "branch", "--show-current").strip() == "main"
+    assert wb.git(cwd, "log", "-1", "--format=%s").strip() == "initial"
+    assert not page.exceptions
+
+
+def test_saving_a_script_does_not_offer_it_in_the_next_project(client, chrome_page, tmp_path):
+    from test_web_daily import hold_requests
+    from test_web_layout import menu_item, workspace_menu
+
+    page = chrome_page
+    other = tmp_path / "other"
+    other.mkdir()
+    assert client.request("/api/projects", {"path": str(other)})[0] == 200
+    first = wb.create(client)
+    start(page, client, first)
+    page.eval("freehandPanels.refresh({pr:false})")
+    hold_requests(page, "path === '/api/workbench/scripts' && body")
+    workspace_menu(page)
+    menu_item(page, "Project scripts…")
+    menu_item(page, "Add script…")
+    page.wait_for("Boolean(document.querySelector('dialog.scripts .script-row'))")
+    page.eval("""const fields = document.querySelectorAll('.script-row input');
+        fields[0].value = 'Old only'; fields[1].value = 'echo first';
+        fields[0].dispatchEvent(new Event('input')); fields[1].dispatchEvent(new Event('input'));
+        document.querySelector('dialog.scripts .primary').click()""")
+    page.wait_for("held.length === 1")
+    assert page.eval("held[0].body.session") == first
+    page.eval(f"openFolder({json.dumps(str(other))})")
+    page.eval("freehandPanels.refresh({pr:false})")
+    page.eval("held[0].resume()")
+    workspace_menu(page)
+    menu_item(page, "Project scripts…")
+    assert "Add script…" in page.eval("document.querySelector('.workspace-scripts').textContent")
+    assert "Old only" not in page.eval("document.querySelector('.workspace-scripts').textContent")
+    assert wb.get(client, "scripts", first)[1]["items"][0]["name"] == "Old only"
+    assert not page.exceptions

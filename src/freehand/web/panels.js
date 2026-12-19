@@ -9,8 +9,8 @@
 
   // ---- where the controls act: the open conversation, else the project chosen on the new-session page ----------
   const place = () => (view.session ? { session: view.session }
-    : view.cwd ? { folder: view.cwd } : null);
-  const placeKey = () => (view.session ? `s:${view.session}` : view.cwd ? `f:${view.cwd}` : "");
+    : draftFolder() ? { folder: draftFolder() } : null);
+  const placeKey = () => (view.session ? `s:${view.session}` : draftFolder() ? `f:${draftFolder()}` : "");
   const get = (name, data = {}) => {
     const where = place();
     if (!where) return Promise.reject(new Error(tr("Choose a project first.", "请先选择项目。")));
@@ -80,7 +80,7 @@
   }
   // Everything is in this one list, short as it is; the web preview is a tab of the side panel.
   workspaceButton.addEventListener("click", () => {
-    const project = view.session ? view.state?.project : view.cwd;
+    const project = view.session ? view.state?.project : draftFolder();
     const quick = summary?.quick;
     popMenu(workspaceButton, [
       overviewRow(tr("Files", "文件"), () => openPanel("files"), "file"),
@@ -134,12 +134,12 @@
     try {
       const [s, sc] = await Promise.all([get("git-summary", pr ? {} : { pr: "0" }),
         scriptsFor === key ? Promise.resolve({ items: scripts }) : get("scripts")]);
-      if (id !== summaryReq) return;
+      if (id !== summaryReq || key !== placeKey()) return;
       summary = s; summaryFor = key;
       // A background refresh must not replace scripts just saved through the workspace menu.
       if (revision === scriptsRevision) { scripts = sc.items || []; scriptsFor = key; }
     } catch {
-      if (id !== summaryReq) return;
+      if (id !== summaryReq || key !== placeKey()) return;
       summary = null;
     }
     drawAll();
@@ -155,20 +155,21 @@
     const title = view.state?.title || (names.length ? `Update ${names.slice(0, 3).join(", ")}`
       + (summary.changes > 3 ? ` and ${summary.changes - 3} more` : "") : "");
     return askText(tr("Commit message", "提交说明"), describe(summary?.quick?.action) || "", title,
-      { action: tr("Continue", "继续") });
+      { action: tr("Continue", "继续"), scoped: true });
   }
   async function runGit(action) {
-    const s = summary;
-    if (!s?.repo) return;
+    const s = summary, owner = recipient();
+    if (!s?.repo || summaryFor !== placeKey()) return;
     const to = s.upstream || `${s.remote}/${s.branch}`;
-    const sure = (title, detail, act) => confirmDialog(title, detail, act);
+    const sure = async (title, detail, act) => stillHere(owner)
+      && await confirmDialog(title, detail, act, { scoped: true }) && stillHere(owner);
     let result = null;
     if (action === "commit") {
-      const message = await commitMessage(); if (!message) return;
+      const message = await commitMessage(); if (!message || !stillHere(owner)) return;
       result = await post("git", { action: "commit-all", message });
       toast(tr("Committed", "已提交"));
     } else if (action === "commit-push") {
-      const message = await commitMessage(); if (!message) return;
+      const message = await commitMessage(); if (!message || !stillHere(owner)) return;
       if (!await sure(tr("Commit and push?", "提交并推送？"), tr(`All changes are committed on ${s.branch} and `
         + `pushed to ${to}.`, `全部改动将提交到 ${s.branch} 并推送到 ${to}。`), tr("Commit & push", "提交并推送"))) return;
       result = await post("git", { action: "commit-push", message, confirm: true });
@@ -228,6 +229,7 @@
 
   // ---- project scripts ----------------------------------------------------------------------------------------------
   async function editScripts() {
+    const owner = recipient();
     let items = scripts.map((s) => ({ ...s }));
     const saved = await openDialog((box, done) => {
       const list = el("div", "script-list");
@@ -265,9 +267,11 @@
         + "不会发送给模型。保存在你的 Freehand 设置中，而不是仓库里。")), list, add, row);
       if (!items.length) items.push({ name: "", command: "", setup: false });
       draw();
-    }, "wide scripts");
-    if (!saved) return;
-    scripts = (await post("scripts", { items: saved })).items;
+    }, "wide scripts session-confirm");
+    if (!saved || !stillHere(owner)) return;
+    const reply = await post("scripts", { items: saved });
+    if (!stillHere(owner)) return;
+    scripts = reply.items;
     scriptsRevision++;
     scriptsFor = placeKey();
     drawHeader();
@@ -285,8 +289,12 @@
   function drawBranch() {
     const s = summary;
     const next = view.session ? null : view.nextWorktree;
-    branchChip.hidden = !s?.repo || (!view.session && !view.cwd);
-    if (branchChip.hidden) return;
+    branchChip.hidden = !s?.repo || summaryFor !== placeKey();
+    if (branchChip.hidden) {
+      branchChip.replaceChildren();
+      branchChip.title = "";
+      return;
+    }
     const label = next ? `${tr("New worktree", "新工作树")} · ${next.branch}`
       : `${s.branch || tr("detached", "游离 HEAD")}${s.worktree ? ` · ${tr("worktree", "工作树")}` : ""}`;
     branchChip.replaceChildren(icon("gitbranch"), el("span", "", label), icon("down"));
@@ -302,11 +310,12 @@
     return `freehand/${slug || new Date().toISOString().slice(0, 10)}`;
   };
   async function chooseWorktree(base) {
+    const owner = recipient();
     const branch = await askText(tr("New worktree", "新工作树"), tr(`The conversation gets a folder of its own on a new `
       + `branch from ${base}, so it can work beside others without touching your checkout. Name the branch:`,
     `会话将获得独立目录，基于 ${base} 新建分支，可与其他会话并行而不影响当前检出。分支名：`), suggestBranch(),
-    { action: tr("Use worktree", "使用工作树") });
-    if (!branch) return;
+    { action: tr("Use worktree", "使用工作树"), scoped: true });
+    if (!branch || !stillHere(owner)) return;
     view.nextWorktree = { branch: branch.trim(), base };
     drawBranch();
   }
@@ -393,8 +402,8 @@
     watchMenu(pop, branchChip);
   }
   branchChip.addEventListener("click", () => {
-    const s = summary;
-    if (!s?.repo) return;
+    const s = summary, owner = recipient();
+    if (!s?.repo || summaryFor !== placeKey()) return;
     const others = (s.branches || []).filter((b) => b !== s.branch);
     if (!view.session) {
       branchMenu([
@@ -410,6 +419,7 @@
     branchMenu([
       `${tr("On", "当前")} ${s.branch || "HEAD"}${s.changes ? ` · ${s.changes} ${tr("changed", "个改动")}` : ""}`,
     ], others, guard(async (branch) => {
+      if (!stillHere(owner)) return;
       await post("git", { action: "switch", branch });
       toast(tr(`On ${branch}`, `已切换到 ${branch}`));
       await refresh();
@@ -417,8 +427,9 @@
       "-",
       [tr("New branch…", "新建分支…"), () => guard(async () => {
         const name = await askText(tr("New branch", "新建分支"), tr(`From ${s.branch || "HEAD"}; your changes come along.`,
-          `基于 ${s.branch || "HEAD"}；未提交的改动会一起带过去。`), suggestBranch(), { action: tr("Create", "创建") });
-        if (!name) return;
+          `基于 ${s.branch || "HEAD"}；未提交的改动会一起带过去。`), suggestBranch(),
+        { action: tr("Create", "创建"), scoped: true });
+        if (!name || !stillHere(owner)) return;
         await post("git", { action: "branch", branch: name.trim() }); await refresh();
       })()],
       "-",
@@ -720,8 +731,9 @@
     const key = placeKey();
     const busy = Boolean(view.state?.busy);
     if (key !== lastKey) {
+      if (view.menuFrom === workspaceButton || view.menuFrom === branchChip) closeMenus();
       lastKey = key; summary = null; scriptsFor = ""; scripts = [];
-      if (!view.session || key.startsWith("s:")) view.nextWorktree = view.session ? null : view.nextWorktree;
+      view.nextWorktree = null;
       drawAll(); soon(0); terminal.sessionChanged();
     } else if (wasBusy && !busy) soon(400);                 // a turn has ended: what it changed shows
     wasBusy = busy;

@@ -672,7 +672,7 @@ function choose(title, text, options) {
   });
 }
 
-function askText(title, text, value = "", { secret = false, action = "OK" } = {}) {
+function askText(title, text, value = "", { secret = false, action = "OK", scoped = false } = {}) {
   return openDialog((box, done) => {
     const form = el("form");
     const input = el("input");
@@ -689,7 +689,7 @@ function askText(title, text, value = "", { secret = false, action = "OK" } = {}
     form.addEventListener("submit", (event) => { event.preventDefault(); done(input.value.trim() || null); });
     box.append(form);
     setTimeout(() => input.select());
-  });
+  }, scoped ? "session-confirm" : "");
 }
 
 function confirmDialog(title, text, action, { danger = false, extra = null, scoped = false } = {}) {
@@ -2931,7 +2931,6 @@ async function loadOverview(cwd, current = () => true) {
   const data = await api("/api/state" + (String(query) ? `?${query}` : ""));
   if (req !== loadOverview.req || !current()) return data;
   noticeFinished(data);
-  if (view.cwd !== data.cwd) loadCommands(data.cwd);
   const previousName = pickerName();
   view.overview = data;
   if (view.next?.model && view.next.models_scope !== data.models_scope) {
@@ -2971,14 +2970,13 @@ function noticeFinished(data) {
 }
 
 // The slash commands that are messages (the person's own, the project's, the skills), for the / menu.
-async function loadCommands(cwd = view.cwd) {
+async function loadCommands(cwd = draftFolder()) {
+  const request = (loadCommands.req = (loadCommands.req || 0) + 1);
   const query = new URLSearchParams(cwd === null ? { no_project: "1" } : { cwd: cwd || "" });
   if (view.session) query.set("session", view.session);
-  try {
-    view.commands = (await api(`/api/commands?${query}`)).commands || [];
-  } catch {
-    view.commands = [];
-  }
+  view.commands = [];
+  const reply = await api(`/api/commands?${query}`).catch(() => null);
+  if (request === loadCommands.req) view.commands = reply?.commands || [];
 }
 
 const SHOWN = 6;                                      // leave room for both conversations and projects
@@ -3644,6 +3642,7 @@ function clearSession(loading = false, draftFolder = undefined) {
     text: null, tool: null, group: null, waiting: [],
                        userMessages: new Set(), sent: [], workDescription: "" });
   bringDraft();
+  loadCommands();
   setWorking(false);
   closeDrawer();
   if (location.hash) history.pushState(null, "", location.pathname);
@@ -4559,7 +4558,7 @@ async function suggest() {
     return;
   }
   const mention = before.match(/(^|\s)@([^\s@]*)$/);
-  const workdir = view.state?.cwd || view.cwd;
+  const workdir = view.state?.cwd || draftFolder();
   if (mention && workdir) {
     fileSuggestPending = true;
     const { files } = await api(`/api/files?cwd=${encodeURIComponent(workdir)}&q=${encodeURIComponent(mention[2])}`)
