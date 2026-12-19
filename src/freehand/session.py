@@ -928,79 +928,62 @@ def clean_title(reply: str) -> str:
 
 
 def export_markdown(d: Path, max_output_lines: int = 60) -> str:
-    """The whole session as Markdown, from its journal: every message, command, output, patch and context edit,
-    including what the model later removed from its own context."""
+    """The same messages as replay and HTML, including context edits but excluding withdrawn turns."""
+    from freehand import export
+
     s = info(d)
     meta = s.get("meta") or {}
-    cfg: dict[str, Any] = {}
-    try:
-        cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        pass
-    out = [f"# {s.get('title') or d.name}", "",
-           f"Freehand session `{d.name}` · {s.get('cwd')} · {cfg.get('provider', 'openai-responses')} "
-           f"{cfg.get('model')} · started {s.get('created')}", ""]
-    fence = "````"
-    open_console = False
-    from freehand import export
-    known = export._known_calls(d)
-    try:
-        lines = (d / "log" / "journal.jsonl").read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        lines = []
-    for raw in lines:
-        try:
-            ev = json.loads(raw)
-        except ValueError:
-            continue
-        kind = ev.get("kind")
-        if open_console and kind in ("user", "assistant", "tool_call", "transcript_edit", "interrupt"):
-            out += [fence, ""]
-            open_console = False
-        if kind == "user" and not ev.get("context_only"):
-            text = export.user_text(str(ev.get("text", "")))
-            out += ["## You" + (" (queued while the model worked)" if ev.get("queued") else ""), "", text, ""]
-        elif kind == "user":
-            out += ["## You (shared)", "", f"{fence}text", str(ev.get("text", "")), fence, ""]
-        elif kind == "assistant" and ev.get("text"):
-            out += ["## Model", "", str(ev["text"]), ""]
-        elif kind == "tool_call":
-            args = export._args(str(ev.get("args") or ""), known)
-            if ev.get("tool") == "bash":
-                out += [f"{fence}console", f"$ {args.get('command', '')}"]
-                open_console = True
-            elif ev.get("tool") == "apply_patch":
-                out += [f"{fence}diff", str(args.get("patch", "")).strip(), fence, ""]
-            elif ev.get("tool") == "finish":
-                out += [f"**Finished:** {args.get('summary', '')}", ""]
-            else:
-                out += [f"`{ev.get('tool')}` {json.dumps(args)}", ""]
-        elif kind == "tool_result" and ev.get("tool") == "bash":
-            if not open_console:
-                out += [f"{fence}console"]
-            text = ""
-            try:
-                text = Path(str(ev.get("output"))).read_text(encoding="utf-8", errors="replace").split("\n", 1)[-1]
-            except (OSError, ValueError):
-                pass
-            body = text.rstrip("\n").splitlines()
-            if len(body) > max_output_lines:
-                body = body[: max_output_lines // 2] + [f"… {len(body) - max_output_lines} lines …"] + body[-max_output_lines // 2:]
-            status = "killed (timeout)" if ev.get("killed") else f"exit {ev.get('exit_code')}"
-            out += [*body, f"[{status}, {ev.get('duration_s')}s]", fence, ""]
-            open_console = False
-        elif kind == "transcript_edit" and ev.get("viewed"):
+    cfg = export.settings(d)
+    details = [f"NOIC session `{d.name}`", export.project_name(s), cfg.get("provider"), cfg.get("model"),
+               f"started {s['created']}" if s.get("created") else None]
+    out = [f"# {s.get('title') or d.name}", "", " · ".join(str(v) for v in details if v), ""]
+
+    def code(language: str, text: str) -> None:
+        # Patches, shell output and shared content can themselves include Markdown examples.
+        longest = max((len(m[0]) for m in re.finditer("`+", text)), default=0)
+        fence = "`" * max(4, longest + 1)
+        out.extend([fence + language, text.removesuffix("\n"), fence, ""])
+
+    for ev in export.timeline(d):
+        kind = ev["kind"]
+        if kind == "user":
+            label = "## You" + (" (queued while the model worked)" if ev["queued"] else "")
+            out.extend([label, "", ev["text"], ""])
+        elif kind == "shared":
+            out.extend(["## You (shared)", ""])
+            code("text", ev["text"])
+        elif kind == "assistant" and ev["text"]:
+            out.extend(["## Model", "", ev["text"], ""])
+        elif kind == "bash":
+            args = ev["args"]
+            rows = [f"$ {args.get('command') or args.get('_truncated') or ''}"]
+            if result := ev.get("result"):
+                body = export.bash_preview(ev, export.MAX_OUTPUT_CHARS, lines=max_output_lines)
+                if body:
+                    rows.append(body)
+                status = "killed (timeout)" if result.get("killed") else f"exit {result.get('exit_code')}"
+                rows.append(f"[{status}, {result.get('duration_s')}s]")
+            code("console", "\n".join(rows))
+        elif kind == "apply_patch":
+            code("diff", str(ev["args"].get("patch", "")).strip())
+        elif kind == "finish":
+            out.extend([f"**Finished:** {ev['summary']}", ""])
+        elif kind in ("view_image", "other_tool"):
+            code("text", f"{ev.get('tool', kind)} {json.dumps(ev['args'], ensure_ascii=False)}")
+        elif kind == "edit" and ev.get("viewed"):
             from freehand.ui import viewed_note
-            out += [f"> ◉ The model viewed {viewed_note(ev['viewed'])}", ""]
-        elif kind == "transcript_edit":
-            who = "You edited" if ev.get("when") == "between turns" else "The model edited"
+            out.extend([f"> ◉ The model viewed {viewed_note(ev['viewed'])}", ""])
+        elif kind == "edit":
             from freehand.ui import edit_note
-            note = edit_note({**ev, "before": ev.get("items_before"), "after": ev.get("items_after")})
-            out += [f"> ↺ {who} the context: {note}", ""]
+            who = "You edited" if ev["you"] else "The model edited"
+            out.extend([f"> ↺ {who} the context: {edit_note(ev)}", ""])
+        elif kind in ("compaction", "compaction_failed"):
+            from freehand.ui import compaction_note
+            out.extend([f"> {compaction_note(ev)}", ""])
         elif kind == "interrupt":
-            out += ["> ⏹ interrupted", ""]
-    if open_console:
-        out += [fence, ""]
+            out.extend(["> ⏹ interrupted", ""])
+        elif kind == "refusal":
+            out.extend(["> The model declined to continue", ""])
     m = meta
     if m:
         cached = 100 * m.get("cached_tokens", 0) / m["input_tokens"] if m.get("input_tokens") else 0

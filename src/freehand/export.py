@@ -181,9 +181,13 @@ def _timeline(d: Path, messages_only: bool = False) -> Iterator[dict[str, Any]]:
                 yield {"kind": "finish", "summary": str(args.get("summary", "")), "partial": bool(args.get("_partial")),
                        "ts": ev.get("ts")}
             else:
-                pending = {"kind": str(ev.get("tool")), "args": args, "result": None}
+                tool = str(ev.get("tool"))
+                pending = {"kind": tool, "args": args, "result": None}
+                # A tool name is not a journal event. Even a tool named "rewind" must stay a tool.
+                if tool not in ("bash", "apply_patch", "view_image"):
+                    pending.update(kind="other_tool", tool=tool)
         elif kind == "tool_result":
-            if pending and pending["kind"] == ev.get("tool"):
+            if pending and pending.get("tool", pending["kind"]) == ev.get("tool"):
                 pending["result"] = ev
                 yield pending
                 pending = None
@@ -405,13 +409,23 @@ def _diff(patch: str) -> str:
     return f'<div class="diff">{"".join(rows)}</div>'
 
 
+def settings(d: Path) -> dict[str, Any]:
+    try:
+        cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
+        return cfg if isinstance(cfg, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def project_name(s: dict[str, Any]) -> str:
+    """Keep the project recognizable without putting the full path in the header of a shared file."""
+    return Path(session.project_path(s) or "").name
+
+
 def export_html(d: Path) -> str:
     s = session.info(d)
     meta = s.get("meta") or {}
-    try:
-        cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        cfg = {}
+    cfg = settings(d)
     title = s.get("title") or d.name
     cwd = Path(str(s.get("cwd") or "/"))
 
@@ -490,7 +504,7 @@ def export_html(d: Path) -> str:
                  ("Context edits", str(meta.get("transcript_edits", 0)))]
     started = str(s.get("created") or "").replace("T", " ")[:16]
     head = (f'<header><h1>{html.escape(title)}</h1><div class="meta">{html.escape(str(cfg.get("model") or ""))} · '
-            f'{html.escape(str(cfg.get("reasoning_effort") or ""))} · {html.escape(str(s.get("cwd") or ""))} · '
+            f'{html.escape(str(cfg.get("reasoning_effort") or ""))} · {html.escape(project_name(s))} · '
             f'started {html.escape(str(started))}</div></header>'
             + '<div class="stats">' + "".join(f'<div class="stat"><b>{html.escape(v)}</b>{html.escape(k)}</div>'
                                               for k, v in stats) + "</div>")
