@@ -3,6 +3,14 @@ use super::*;
 use std::collections::HashSet;
 use std::time::SystemTime;
 
+#[derive(Clone, Copy, PartialEq)]
+struct Preferences {
+    limit: usize,
+    collapsed: bool,
+    pins_collapsed: bool,
+    show_workspace: bool,
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub(in crate::app) struct History {
@@ -13,6 +21,8 @@ pub(in crate::app) struct History {
     seen: BTreeMap<String, f64>,
     #[serde(skip)]
     file: Option<PathBuf>,
+    #[serde(skip)]
+    saved: Option<Preferences>,
 }
 
 impl Default for History {
@@ -24,6 +34,7 @@ impl Default for History {
             show_workspace: false,
             seen: BTreeMap::new(),
             file: None,
+            saved: None,
         }
     }
 }
@@ -189,30 +200,73 @@ pub(super) fn age(row: &Value) -> String {
 }
 
 impl History {
-    pub(in crate::app) fn load(file: PathBuf) -> Result<Self, String> {
+    pub(in crate::app) fn load(file: PathBuf) -> Result<Self, &'static str> {
         let mut history: Self = match std::fs::read(&file) {
             Ok(data) => serde_json::from_slice(&data).map_err(|_| "最近会话偏好格式错误，未覆盖原文件")?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(_) => return Err("无法读取最近会话偏好".into()),
+            Err(_) => return Err("无法读取最近会话偏好"),
         };
         history.file = Some(file);
         history.limit = history.limit.max(1);
+        history.saved = Some(history.preferences());
         Ok(history)
     }
 
-    pub(super) fn save(&self) -> Result<(), &'static str> {
+    fn preferences(&self) -> Preferences {
+        Preferences {
+            limit: self.limit,
+            collapsed: self.collapsed,
+            pins_collapsed: self.pins_collapsed,
+            show_workspace: self.show_workspace,
+        }
+    }
+
+    // A background completion should not roll back a preference or a read marker from another window.
+    // Only overlay fields the person actually changed here since our last successful read or write.
+    fn sync(&mut self) -> Result<Option<std::fs::File>, &'static str> {
+        let Some(file) = self.file.clone() else { return Ok(None) };
+        let guard =
+            local_state::try_lock(&file.with_extension("lock")).map_err(|_| "暂时无法更新最近会话，请重试")?;
+        let other = Self::load(file)?;
+        if let Some(saved) = self.saved {
+            if self.limit == saved.limit {
+                self.limit = other.limit;
+            }
+            if self.collapsed == saved.collapsed {
+                self.collapsed = other.collapsed;
+            }
+            if self.pins_collapsed == saved.pins_collapsed {
+                self.pins_collapsed = other.pins_collapsed;
+            }
+            if self.show_workspace == saved.show_workspace {
+                self.show_workspace = other.show_workspace;
+            }
+        }
+        self.seen = other.seen;
+        self.saved = other.saved;
+        Ok(Some(guard))
+    }
+
+    pub(super) fn save(&mut self) -> Result<(), &'static str> {
+        let _guard = self.sync()?;
+        self.persist()
+    }
+
+    fn persist(&mut self) -> Result<(), &'static str> {
         let Some(file) = &self.file else { return Ok(()) };
         let mut tmp = tempfile::NamedTempFile::new_in(file.parent().ok_or("偏好目录不可用")?)
             .map_err(|_| "无法写入最近会话偏好")?;
         serde_json::to_writer(&mut tmp, self).map_err(|_| "无法保存最近会话偏好")?;
         tmp.persist(file).map_err(|_| "无法保存最近会话偏好")?;
+        self.saved = Some(self.preferences());
         Ok(())
     }
 
     // On first launch, old sessions aren't new notifications. Record a running session as unread
     // if it finishes in the background, even if the completion and start have identical timestamps.
     pub(in crate::app) fn observe(&mut self, items: &[Value], visible: &Value) -> Result<(), &'static str> {
-        let mut dirty = false;
+        let _guard = self.sync()?;
+        let mut dirty = self.saved.is_some_and(|saved| saved != self.preferences());
         for row in items {
             let id = text(&row["id"]);
             if id.is_empty() {
@@ -223,12 +277,13 @@ impl History {
                 dirty = true;
                 if seen > 0. { seen } else { updated(row) }
             });
-            let value = if row["busy"] == true {
+            let previous = last.max(seen);
+            let value = if row["busy"] == true && updated(row) >= previous {
                 0.
             } else if row["id"] == *visible {
-                updated(row)
+                previous.max(updated(row))
             } else {
-                last.max(seen)
+                previous
             };
             if *last != value {
                 *last = value;
@@ -236,7 +291,7 @@ impl History {
             }
         }
         if dirty {
-            self.save()?;
+            self.persist()?;
         }
         Ok(())
     }
@@ -285,6 +340,64 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_window_cannot_overwrite_new_preferences_or_revive_a_read_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut one = History::load(file.clone()).unwrap();
+        let mut two = History::load(file.clone()).unwrap();
+        let running = [json!({"id":"a","updated":12.,"busy":true})];
+        let completed = [json!({"id":"a","updated":14.,"status":"failed"})];
+        one.observe(&running, &Value::Null).unwrap();
+        two.observe(&running, &Value::Null).unwrap();
+        two.observe(&completed, &Value::Null).unwrap();
+        assert!(two.status(&completed[0]) == Status::Failed);
+        one.observe(&completed, &json!("a")).unwrap();
+        one.show_workspace = true;
+        one.save().unwrap();
+        two.limit = 17;
+        two.save().unwrap();
+        let reopened = History::load(file).unwrap();
+        assert_eq!(reopened.limit, 17);
+        assert!(reopened.show_workspace);
+        assert!(reopened.status(&completed[0]) == Status::Idle);
+        one.observe(&completed, &Value::Null).unwrap();
+        assert_eq!(one.limit, 17);
+        assert!(two.status(&completed[0]) == Status::Idle);
+    }
+
+    #[test]
+    fn a_delayed_busy_update_cannot_undo_a_more_recent_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut one = History::load(file.clone()).unwrap();
+        let mut two = History::load(file).unwrap();
+        let latest = json!({"id":"a","updated":125.});
+        one.observe(std::slice::from_ref(&latest), &json!("a")).unwrap();
+        two.observe(&[json!({"id":"a","busy":true,"updated":124.})], &Value::Null)
+            .unwrap();
+        two.observe(std::slice::from_ref(&latest), &Value::Null).unwrap();
+        assert!(two.status(&latest) == Status::Idle);
+        two.observe(&[json!({"id":"a","updated":120.})], &json!("a")).unwrap();
+        assert!(two.status(&latest) == Status::Idle);
+    }
+
+    #[test]
+    fn unread_updates_do_not_replace_a_newly_damaged_preference_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut history = History::load(file.clone()).unwrap();
+        std::fs::write(&file, "unfinished").unwrap();
+        assert!(
+            history
+                .observe(&[json!({"id":"a","updated":30.})], &Value::Null)
+                .is_err()
+        );
+        history.limit = 9;
+        assert!(history.save().is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "unfinished");
+    }
 
     #[test]
     fn preferences_and_unread_progress_survive_restarts() {

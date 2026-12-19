@@ -20,6 +20,8 @@ mod branch;
 mod drafts;
 #[path = "library.rs"]
 mod library;
+#[path = "local_state.rs"]
+mod local_state;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "queue.rs"]
@@ -201,7 +203,7 @@ impl App {
         };
         let (history, error) = match History::load(home.join("native-recent.json")) {
             Ok(history) => (history, error),
-            Err(e) => (History::default(), e),
+            Err(e) => (History::default(), e.into()),
         };
         Self {
             bridge,
@@ -422,6 +424,7 @@ impl App {
                     }
                 }
                 Update::Tasks(Ok(data)) => {
+                    self.sync_projects();
                     if self.tasks.is_null()
                         && self.chat.state.is_null()
                         && self.group.is_empty()
@@ -1839,6 +1842,70 @@ mod tests {
         );
         assert_eq!(folder_error("The model does not exist."), None);
         assert_eq!(folder_error(&format!("{path} permission denied.")), None);
+    }
+
+    #[test]
+    fn project_categories_refresh_from_another_window_without_discarding_an_unsent_reply() {
+        let ctx = Context::default();
+        let (mut app, _requests, tx, dir) = test_app(&ctx);
+        let mut other = Projects::load(dir.path().join("native-projects.json")).unwrap();
+        let refresh = |app: &mut App| {
+            tx.send((0, Update::Tasks(Ok(json!({"items":[{"id":"first","title":"Review"}]})))))
+                .unwrap();
+            app.updates(&ctx);
+        };
+        app.chat.state = json!({"id":"first"});
+        app.restore_draft();
+        app.draft.text = "still drafting".into();
+        other.rename("", "Design").unwrap();
+        other.assign("first", "Design").unwrap();
+        refresh(&mut app);
+        assert_eq!(app.group, "Design");
+        assert_eq!(app.projects.group("first"), "Design");
+        other.rename("Design", "Layout").unwrap();
+        refresh(&mut app);
+        assert_eq!(app.group, "Layout");
+        other.delete("Layout").unwrap();
+        refresh(&mut app);
+        assert_eq!(app.group, "");
+        assert_eq!(app.draft.text, "still drafting");
+        assert_eq!(app.chat.state["id"], "first");
+    }
+
+    #[test]
+    fn removed_category_keeps_a_new_composer_bound_to_its_text() {
+        let ctx = Context::default();
+        let (mut app, _requests, tx, dir) = test_app(&ctx);
+        app.projects.rename("", "Active").unwrap();
+        app.group = "Active".into();
+        app.restore_draft();
+        app.draft.text = "A new message".into();
+        app.local.flush(&app.draft.text);
+        let mut other = Projects::load(dir.path().join("native-projects.json")).unwrap();
+        other.delete("Active").unwrap();
+        tx.send((0, Update::Tasks(Ok(json!({"items":[]}))))).unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.draft.text, "A new message");
+        assert!(app.group.is_empty());
+        app.leave_draft();
+        app.restore_draft();
+        assert_eq!(app.draft.text, "A new message");
+    }
+
+    #[test]
+    fn a_stale_project_edit_explains_the_conflict_and_can_be_retried_without_restarting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native-projects.json");
+        let mut one = Projects::load(path.clone()).unwrap();
+        one.rename("", "A").unwrap();
+        let mut two = Projects::load(path.clone()).unwrap();
+        one.assign("x", "A").unwrap();
+        assert!(two.assign("y", "A").is_err());
+        assert_eq!(two.group("x"), "A");
+        two.assign("y", "A").unwrap();
+        let merged = Projects::load(path).unwrap();
+        assert_eq!(merged.group("x"), "A");
+        assert_eq!(merged.group("y"), "A");
     }
 
     #[test]

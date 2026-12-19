@@ -50,20 +50,10 @@ fn lock(folder: &Path) -> Result<fs::File, &'static str> {
     if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err(UNAVAILABLE);
     }
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(folder.join(".lock"))
-        .map_err(|_| UNAVAILABLE)?;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        // SAFETY: the descriptor belongs to this live File. Closing it releases the advisory lock.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err("草稿正在写入，请稍后再试");
-        }
-    }
-    Ok(file)
+    local_state::try_lock(&folder.join(".lock")).map_err(|error| match error.kind() {
+        io::ErrorKind::WouldBlock => "草稿正在写入，请稍后再试",
+        _ => UNAVAILABLE,
+    })
 }
 
 impl Drafts {

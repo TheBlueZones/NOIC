@@ -22,17 +22,33 @@ pub(super) struct Projects {
 
 impl Projects {
     pub(super) fn load(file: PathBuf) -> Result<Self, String> {
-        let groups = match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "项目索引格式错误，未覆盖原文件")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Groups::new(),
-            Err(_) => return Err("无法读取项目索引".into()),
-        };
+        let groups = Self::read(&file)?;
         let mut projects = Self {
             file,
             ..Default::default()
         };
         projects.replace(groups);
         Ok(projects)
+    }
+
+    fn read(file: &std::path::Path) -> Result<Groups, String> {
+        match std::fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "项目索引格式错误，未覆盖原文件".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Groups::new()),
+            Err(_) => Err("无法读取项目索引".into()),
+        }
+    }
+
+    fn refresh(&mut self) -> Result<bool, String> {
+        if self.file.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        let saved = Self::read(&self.file)?;
+        if saved == self.groups {
+            return Ok(false);
+        }
+        self.replace(saved);
+        Ok(true)
     }
 
     fn replace(&mut self, groups: Groups) {
@@ -50,8 +66,10 @@ impl Projects {
         let parent = self.file.parent().ok_or("项目索引不可用")?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法写入项目目录")?;
         serde_json::to_writer_pretty(&mut tmp, &groups).map_err(|_| "无法写入项目索引")?;
-        if Self::load(self.file.clone())?.groups != self.groups {
-            return Err("其他窗口修改了项目，请重新载入后再试".into());
+        let _guard =
+            local_state::try_lock(&self.file.with_extension("lock")).map_err(|_| "暂时无法写入项目索引，请重试")?;
+        if self.refresh()? {
+            return Err("其他窗口修改了项目，已刷新列表，请重试".into());
         }
         tmp.persist(&self.file).map_err(|_| "项目保存失败")?;
         self.replace(groups);
@@ -462,6 +480,21 @@ fn number_shortcuts(ui: &Ui) -> (bool, Option<usize>) {
 }
 
 impl App {
+    pub(super) fn sync_projects(&mut self) {
+        if let Err(error) = self.projects.refresh() {
+            self.error = error;
+            return;
+        }
+        if let Some(id) = self.chat.state["id"].as_str() {
+            self.group = self.projects.group(id).into();
+        } else if !self.sending && !self.group.is_empty() && !self.projects.groups.contains_key(&self.group) {
+            // Categories have names, not permanent IDs. Don't guess a new destination on an external rename.
+            self.group.clear();
+            self.move_draft();
+            self.error = "原分类已被其他窗口移除，当前草稿保留在未分类中".into();
+        }
+    }
+
     pub(super) fn poll_sessions(&mut self, ctx: &Context) {
         let now = Instant::now();
         if self.next_poll <= now && !self.disconnected && !self.loading {
