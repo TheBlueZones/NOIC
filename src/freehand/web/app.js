@@ -3745,30 +3745,79 @@ function stopListening() {
 
 // What is typed (and the images attached) belongs to the session it was typed in, a new session included: switching
 // keeps it there and brings back the other one's. Attachments follow the same draft key across reloads.
-const drafts = recall("noic.drafts", {});
-const draftImages = recall("noic.draftImages", {}), draftFiles = recall("noic.draftFiles", {});
-for (const images of Object.values(draftImages)) {
-  for (const image of images) {
-    const mime = image.mime || (/\.png$/i.test(image.name) ? "image/png" : "image/jpeg");
-    image.url = `data:${mime};base64,${image.data}`;
+function draftStore(name, decode) {
+  const entries = Object.create(null), saved = new Map(), deferred = new Map();
+  function restore() {
+    const raw = recall(name, {});
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   }
+  // Attachments are immutable except for the desktop preview that can arrive after the file. Comparing
+  // references keeps a text edit from encoding megabytes of image data on each autosave.
+  function remember(key, value) {
+    if (!value?.length) saved.delete(key);
+    else saved.set(key, typeof value === "string" ? value : value.map((item) => [item, item.preview]));
+  }
+  function changed(key) {
+    const before = saved.get(key), value = entries[key];
+    if (!value?.length) return Boolean(before);
+    if (typeof value === "string") return value !== before;
+    return before?.length !== value.length
+      || value.some((item, i) => item !== before[i][0] || item.preview !== before[i][1]);
+  }
+  function adopt(key, value) {
+    if (value?.length) entries[key] = value; else delete entries[key];
+    remember(key, value);
+  }
+  for (const [key, value] of Object.entries(restore())) adopt(key, decode(value));
+  function receive() {
+    const remote = restore();
+    for (const key of new Set([...saved.keys(), ...deferred.keys(), ...Object.keys(remote)])) {
+      if (changed(key)) continue;
+      const value = decode(remote[key]);
+      // Another window's attachment must never silently join the message being written here.
+      if (key === draftKey() || attachmentReads.some((read) => read.key === key)) deferred.set(key, value);
+      else { deferred.delete(key); adopt(key, value); }
+    }
+  }
+  function enter(key) {
+    if (!deferred.has(key)) return;
+    if (!changed(key)) adopt(key, deferred.get(key));
+    deferred.delete(key);
+  }
+  function save() {
+    const patch = Object.create(null);
+    for (const key of new Set([...saved.keys(), ...Object.keys(entries)])) {
+      if (!changed(key)) continue;
+      const value = entries[key];
+      if (!value?.length) patch[key] = null;
+      else if (name === "noic.draftImages") patch[key] = value.map(({ url, ...image }) => image);
+      else if (name === "noic.draftFiles") patch[key] = value.map((file) => ({ ...file }));
+      else patch[key] = value;
+    }
+    if (!Object.keys(patch).length) return;
+    // The service enforces a byte limit and reports errors. Never evict another unsent draft by count.
+    window.freehandStorage.patchDraft(name, patch);
+    for (const key of Object.keys(patch)) { remember(key, entries[key]); deferred.delete(key); }
+  }
+  return { name, entries, save, receive, enter };
 }
+const textStore = draftStore("noic.drafts", (value) => typeof value === "string" ? value : "");
+const fileStore = draftStore("noic.draftFiles", (value) => !Array.isArray(value) ? [] : value.filter((file) =>
+  typeof file?.name === "string" && (typeof file.path === "string" || typeof file.text === "string")));
+const imageStore = draftStore("noic.draftImages", (value) => !Array.isArray(value) ? [] : value.filter((image) =>
+  typeof image?.name === "string" && typeof image.data === "string" && image.data).map((image) => {
+  const extension = image.name.match(/\.(png|webp|gif)$/i)?.[1]?.toLowerCase() || "jpeg";
+  const mime = /^image\/(png|jpeg|webp|gif)$/.test(image.mime) ? image.mime : "image/" + extension;
+  return { ...image, url: `data:${mime};base64,${image.data}` };
+}));
+const draftStores = [textStore, fileStore, imageStore];
+const drafts = textStore.entries, draftImages = imageStore.entries, draftFiles = fileStore.entries;
 const draftFolder = () => view.draftFolder === undefined ? view.cwd : view.draftFolder;
 const draftKey = () => view.session || `new:${draftFolder() || ""}`;
 let draftTimer = 0;
-const draftsTouched = new Set();                      // only these are this tab's to write: another tab has its own
 function saveDrafts() {
   clearTimeout(draftTimer);
-  try {
-    const stored = JSON.parse(localStorage.getItem("noic.drafts") || "{}");
-    for (const key of draftsTouched) { if (key in drafts) stored[key] = drafts[key]; else delete stored[key]; }
-    draftsTouched.clear();
-    const keys = Object.keys(stored);
-    for (const key of keys.slice(0, Math.max(0, keys.length - 40))) delete stored[key];   // bounded
-    localStorage.setItem("noic.drafts", JSON.stringify(stored));
-    keep("noic.draftImages", draftImages);
-    keep("noic.draftFiles", draftFiles);
-  } catch { /* full or private */ }
+  for (const store of draftStores) store.save();
 }
 addEventListener("storage", (event) => {               // typed in another tab: known here, for a switch to it
   if (event.key === "noic.seen") {
@@ -3779,22 +3828,16 @@ addEventListener("storage", (event) => {               // typed in another tab: 
     if (view.overview) drawSessions();
     return;
   }
-  if (event.key !== "noic.drafts") return;
-  try {
-    const stored = JSON.parse(event.newValue || "{}");
-    for (const key of Object.keys(drafts)) if (!(key in stored) && !draftsTouched.has(key)) delete drafts[key];
-    for (const [key, text] of Object.entries(stored)) {
-      if (!draftsTouched.has(key) && key !== draftKey()) drafts[key] = text;
-    }
-    if (view.overview) drawSessions();               // a pen may have come or gone
-  } catch { /* not ours to read */ }
+  const store = draftStores.find((s) => s.name === event.key);
+  if (!store) return;
+  store.receive();
+  if (view.overview) drawSessions();
 });
 // a reload or a closed window within the wait would lose the last words typed
 addEventListener("pagehide", saveDrafts);
 function keepDraft() {
   window.freehandSuggestions?.draftChanged();
   const key = draftKey(), had = hasDraft(key);
-  if ((drafts[key] || "") !== input.value) draftsTouched.add(key);
   if (input.value) drafts[key] = input.value; else delete drafts[key];
   if (view.images.length || pendingAttachments().some((r) => r.image)) draftImages[key] = view.images;
   else delete draftImages[key];
@@ -3809,6 +3852,7 @@ function bringDraft() {
   hidePopup();
   const key = draftKey();
   backlog.at = -1;
+  for (const store of draftStores) store.enter(key);
   input.value = drafts[key] || "";
   view.images = draftImages[key] || [];
   view.files = draftFiles[key] || [];
@@ -3874,7 +3918,6 @@ async function openSession(id, carry = false, owner = null) {
     if (carry) {
       const from = draftKey();
       delete drafts[from];
-      draftsTouched.add(from);
       delete draftImages[from];
       delete draftFiles[from];
       for (const read of attachmentReads) if (read.key === from) read.key = id;
@@ -4487,7 +4530,6 @@ function waitingNode(entry) {
         drafts[sid] = message.text + (drafts[sid] ? "\n\n" + drafts[sid] : "");
         draftFiles[sid] = [...(draftFiles[sid] || []), ...message.files];
         draftImages[sid] = [...(draftImages[sid] || []), ...images];
-        draftsTouched.add(sid);
         saveDrafts();
       }
     } finally { back.disabled = false; }
@@ -4524,7 +4566,7 @@ function returnSubmission(key, original, files = [], images = []) {
     drawThumbs();
     grow();
   } else {
-    if (prefix) { drafts[key] = prefix + typed; draftsTouched.add(key); }
+    if (prefix) drafts[key] = prefix + typed;
     if (files.length) (draftFiles[key] ||= []).unshift(...files);
     if (images.length) (draftImages[key] ||= []).unshift(...images);
     saveDrafts();

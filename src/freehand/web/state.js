@@ -3,6 +3,7 @@
   const nativeGet = Storage.prototype.getItem, nativeSet = Storage.prototype.setItem;
   const nativeRemove = Storage.prototype.removeItem;
   const known = (key) => key.startsWith("noic.");
+  const memoryOnly = new Set();
   const dictionary = new Set(["noic.drafts", "noic.draftImages", "noic.draftFiles", "noic.seen"]);
   const saved = window.freehandSavedState || {};
   const values = { ...saved };
@@ -22,12 +23,42 @@
         pending[key] = delta;
       } catch { pending[key] = value; }
     } else pending[key] = value;
+    queue(key);
+  };
+  const queue = (key) => {
     window.freehandDesktop?.saveUIState?.({ [key]: pending[key] }).catch(() => {
       lastError = "Desktop recovery backup could not be saved. Check disk space."; report();
     });
     clearTimeout(timer);
     timer = setTimeout(() => flush(), 150);
   };
+  function cache(key, value) {
+    try {
+      nativeSet.call(localStorage, key, value);
+      memoryOnly.delete(key);
+    } catch { memoryOnly.add(key); }                // Large attachments still live on the local service.
+  }
+  // Save only edited conversations. A different tab can have changed the native map before its storage
+  // event reaches this one. Reading the latest map also keeps both drafts local during a service restart.
+  function patchDraft(key, changes) {
+    if (!dictionary.has(key) || key === "noic.seen" || !Object.keys(changes).length) return;
+    let raw = values[key];
+    if (!memoryOnly.has(key)) {
+      try { raw = nativeGet.call(localStorage, key) ?? raw; } catch { /* private browsing */ }
+    }
+    const stored = Object.create(null);
+    try {
+      const data = JSON.parse(raw || "{}");
+      if (data && typeof data === "object" && !Array.isArray(data)) Object.assign(stored, data);
+    } catch { /* replace a broken entry with the edits we still have */ }
+    for (const [name, value] of Object.entries(changes)) {
+      if (value == null) delete stored[name]; else stored[name] = value;
+    }
+    values[key] = JSON.stringify(stored);
+    pending[key] = { ...(typeof pending[key] === "object" && pending[key]), ...changes };
+    queue(key);
+    cache(key, values[key]);
+  }
   const merge = (older, newer) => {
     const result = { ...older };
     for (const [key, value] of Object.entries(newer)) {
@@ -85,7 +116,7 @@
       }
     }
     for (const [key, value] of Object.entries(saved)) {
-      try { nativeSet.call(localStorage, key, value); } catch { /* large attachments live on the server */ }
+      cache(key, value);
     }
   } catch { /* memory + the server also work when browser storage is disabled */ }
   Storage.prototype.getItem = function(key) {
@@ -116,7 +147,7 @@
       if (key === "noic.seen") [old, value] = mergeSeen(old, value, nativeGet.call(this, key));
       values[key] = value;
       enqueue(key, value, old);
-      try { nativeSet.call(this, key, value); } catch { /* server remains the durable copy */ }
+      cache(key, value);
     } else nativeSet.call(this, key, value);
   };
   Storage.prototype.removeItem = function(key) {
@@ -125,7 +156,8 @@
   };
   addEventListener("storage", (event) => {
     if (known(event.key || "")) {
-      const value = event.key === "noic.seen" ? nativeGet.call(localStorage, event.key) : event.newValue;
+      if (memoryOnly.has(event.key)) return;
+      const value = dictionary.has(event.key) ? nativeGet.call(localStorage, event.key) : event.newValue;
       if (value === null) delete values[event.key]; else values[event.key] = value;
     }
   });
@@ -133,5 +165,5 @@
   document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
   addEventListener("online", () => flush());
   setInterval(() => { if (lastError) flush(); }, 5000);
-  window.freehandStorage = { flush, get error() { return lastError; } };
+  window.freehandStorage = { flush, patchDraft, get error() { return lastError; } };
 })();

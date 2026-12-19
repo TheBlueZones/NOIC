@@ -12,7 +12,10 @@ function browser(initial = {}) {
     get length() { return this.data.size; }
     key(n) { return [...this.data.keys()][n]; }
     getItem(key) { return this.data.get(key) ?? null; }
-    setItem(key, value) { this.data.set(key, String(value)); }
+    setItem(key, value) {
+      if (this.full) throw new Error("quota exceeded");
+      this.data.set(key, String(value));
+    }
     removeItem(key) { this.data.delete(key); }
   }
   const localStorage = new Storage();
@@ -47,6 +50,32 @@ function browser(initial = {}) {
 }
 
 const cases = {
+  async partial_drafts() {
+    const b = browser();
+    const { patchDraft } = b.context.freehandStorage;
+    // Another window wrote before our storage event. Publish only this window's edits to the service.
+    const key = "noic.draftFiles";
+    b.localStorage.data.set(key, JSON.stringify({ other: ["keep"] }));
+    patchDraft(key, { first: ["a"] });
+    patchDraft(key, { second: ["b"] });
+    assert.deepEqual(JSON.parse(b.localStorage.getItem(key)), { first: ["a"], second: ["b"], other: ["keep"] });
+    const first = b.flush();
+    assert.deepEqual(b.requests[0].body.changes, { [key]: { first: ["a"], second: ["b"] } });
+    b.ok();
+    await first;
+    // A quota failure must not restore the stale browser copy over a newer, larger draft.
+    b.localStorage.full = true;
+    patchDraft(key, { first: null });
+    patchDraft(key, { third: ["c"] });
+    assert.deepEqual(JSON.parse(b.localStorage.getItem(key)), { second: ["b"], other: ["keep"], third: ["c"] });
+    b.localStorage.full = false;
+    patchDraft(key, { third: ["changed"] });
+    assert.deepEqual(JSON.parse(b.localStorage.data.get(key)), { second: ["b"], other: ["keep"], third: ["changed"] });
+    const second = b.flush();
+    assert.deepEqual(b.requests[1].body.changes, { [key]: { first: null, third: ["changed"] } });
+    b.ok();
+    assert.equal(await second, true);
+  },
   async isolated_origin() {
     // A recycled loopback port can still hold the other application's browser storage.
     const b = browser({ "freehand.drafts": '{"chat":"old"}', folded: "[]", next: "{}" });
