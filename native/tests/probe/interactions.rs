@@ -3051,3 +3051,46 @@ fn heading_and_bold_use_an_emphasis_face_while_inline_code_keeps_its_monospace_f
         assert_eq!(section("queued").family, egui::FontFamily::Monospace);
     }
 }
+
+#[test]
+fn a_full_size_composer_can_review_all_quotes_and_opens_at_the_first_unanswered_one() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "Keep this draft".into();
+    app.draft.replies = vec![
+        ("First".into(), "".into()),
+        ("Second".into(), "Long note\n".repeat(12)),
+        ("Third".into(), "Done".into()),
+    ];
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let review = view.get("3 条引用");
+    assert!(review.right() < view.get("@send").left());
+    click(&ctx, &mut app, review.center());
+    let panel = frame(&ctx, &mut app, vec![]);
+    assert!(panel.has("引用 (3)") && panel.has("First"));
+    frame(&ctx, &mut app, vec![Event::Text("Answer".into())]);
+    assert_eq!(app.draft.replies[0].1, "Answer");
+    assert_eq!(app.draft.replies[1].1, "Long note\n".repeat(12));
+    assert_eq!(app.draft.replies[2].1, "Done");
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(app.draft.text, "Keep this draft");
+    assert!(rx.try_recv().is_err() && app.editor.is_none());
+}
+
+#[test]
+fn a_new_quote_in_a_short_window_focuses_its_own_reply_even_with_an_older_blank() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.replies.push(("Earlier".into(), String::new()));
+    let size = vec2(625., 405.);
+    frame_at(&ctx, &mut app, vec![], size);
+    app.add_quote(&ctx, "Just selected".into());
+    frame_at(&ctx, &mut app, vec![], size);
+    frame_at(&ctx, &mut app, vec![Event::Text("Here".into())], size);
+    assert!(app.draft.replies[0].1.is_empty());
+    assert_eq!(app.draft.replies[1].1, "Here");
+    assert!(rx.try_recv().is_err());
+}

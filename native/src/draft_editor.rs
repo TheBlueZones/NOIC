@@ -13,6 +13,7 @@ pub(super) struct Editor {
     focus: bool,
     visited_text: bool,
     visited_replies: bool,
+    new_reply: Option<usize>,
 }
 
 fn begin(page: Page) -> Editor {
@@ -21,6 +22,7 @@ fn begin(page: Page) -> Editor {
         focus: true,
         visited_text: false,
         visited_replies: false,
+        new_reply: None,
     }
 }
 
@@ -71,7 +73,7 @@ impl Draft {
     }
 }
 
-fn reply_list(ui: &mut Ui, draft: &mut Draft, focus: bool) {
+fn reply_list(ui: &mut Ui, draft: &mut Draft, focus: Option<usize>) {
     let mut remove = None;
     let last = draft.replies.len().saturating_sub(1);
     for (i, (quote, answer)) in draft.replies.iter_mut().enumerate() {
@@ -89,7 +91,7 @@ fn reply_list(ui: &mut Ui, draft: &mut Draft, focus: bool) {
                 .desired_rows(2)
                 .hint_text("回复这段引用…"),
         );
-        if focus && i == last {
+        if focus == Some(i) {
             response.request_focus();
             response.scroll_to_me(Some(egui::Align::Center));
         }
@@ -116,7 +118,10 @@ impl App {
         let index = self.draft.replies.len();
         self.draft.replies.push((text, String::new()));
         if self.fold_extras(ctx) {
-            self.editor = Some(begin(Page::Replies));
+            self.editor = Some(Editor {
+                new_reply: Some(index),
+                ..begin(Page::Replies)
+            });
         } else {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new(("quote-reply", index))));
         }
@@ -125,25 +130,25 @@ impl App {
 
     pub(super) fn draft_buttons(&mut self, ui: &mut Ui, folded: bool) {
         let enabled = self.pending.is_none() && !self.loading;
+        let quotes = self.draft.replies.len();
+        if quotes > 0 {
+            let mut label = RichText::new(format!("{quotes} 条引用")).size(12.5);
+            if self.draft.replies.iter().any(|(_, answer)| answer.trim().is_empty()) {
+                label = label.color(ui.visuals().warn_fg_color);
+            }
+            if ui
+                .add_enabled(enabled, Button::new(label))
+                .on_hover_text("查看或回复引用")
+                .clicked()
+            {
+                self.editor = Some(begin(Page::Replies));
+            }
+        }
         if folded {
             for file in &mut self.draft.attachments {
                 file.poll();
             }
-            let quotes = self.draft.replies.len();
             let files = self.draft.attachments.len();
-            if quotes > 0 {
-                let mut label = RichText::new(format!("{quotes} 条引用")).size(12.5);
-                if self.draft.replies.iter().any(|(_, answer)| answer.trim().is_empty()) {
-                    label = label.color(ui.visuals().warn_fg_color);
-                }
-                if ui
-                    .add_enabled(enabled, Button::new(label))
-                    .on_hover_text("查看或回复引用")
-                    .clicked()
-                {
-                    self.editor = Some(begin(Page::Replies));
-                }
-            }
             if files > 0 {
                 let mut label = RichText::new(format!("{files} 个附件")).size(12.5);
                 let hint = if let Err(reason) = self.draft.check() {
@@ -207,7 +212,21 @@ impl App {
                             transfer_replies(ctx, replies, INLINE, EXPANDED);
                             editor.visited_replies = true;
                         }
-                        reply_list(ui, &mut self.draft, focus);
+                        // Review jumps to the first unanswered quote. Adding a new one always
+                        // targets the new field, even if an earlier reply is still empty.
+                        let target = focus.then(|| {
+                            editor
+                                .new_reply
+                                .take()
+                                .or_else(|| {
+                                    self.draft
+                                        .replies
+                                        .iter()
+                                        .position(|(_, answer)| answer.trim().is_empty())
+                                })
+                                .unwrap_or_else(|| replies.saturating_sub(1))
+                        });
+                        reply_list(ui, &mut self.draft, target);
                     }
                     Page::Body => {
                         if !editor.visited_text {
