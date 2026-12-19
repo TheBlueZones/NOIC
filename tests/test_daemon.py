@@ -144,3 +144,57 @@ def test_stop_timeout_does_not_leave_two_live_servers(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon.subprocess, "Popen", no_start)
     with pytest.raises(RuntimeError, match="still running"):
         daemon.ensure(tmp_path)
+
+
+def test_background_control_uses_only_the_original_loopback_service(tmp_path, monkeypatch):
+    import urllib.request
+
+    from freehand import server
+    from test_server import Client
+
+    paths = []
+
+    def redirect(handler):
+        paths.append(handler.path)
+        if handler.path == "/api/ping":
+            handler.send_response(302)
+            handler.send_header("Location", "/another-route")
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+        else:
+            handler.json({"unexpected": True})
+
+    client = Client(tmp_path)
+    try:
+        state = {"url": server.address(client.httpd, client.hub), "token": client.hub.token}
+        monkeypatch.setattr(server.Handler, "do_GET", redirect)
+        result = daemon.ping(state)
+        assert result is None
+        assert paths == ["/api/ping"]
+        paths.clear()
+        result = daemon.ping({**state, "url": state["url"].replace("127.0.0.1", "localhost")})
+        assert result is None
+        assert not paths
+        monkeypatch.setattr(urllib.request, "getproxies", lambda: {"http": client.base})
+        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _: False)
+        monkeypatch.setattr(urllib.request, "_opener", None)
+        result = daemon.ping(state)
+        assert result is None
+        assert paths == ["/api/ping"]
+    finally:
+        client.close()
+
+
+def test_launcher_exit_is_reported_without_copying_the_daemon_log(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    def failed(*args, **kwargs):
+        kwargs["stdout"].write(b"private workspace information\n")
+        return SimpleNamespace(poll=lambda: 7)
+
+    monkeypatch.setattr(daemon, "START_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(daemon.subprocess, "Popen", failed)
+    with pytest.raises(RuntimeError) as info:
+        daemon.ensure(tmp_path)
+    assert "private workspace information" not in str(info.value)
+    assert "exited" in str(info.value) and "7" in str(info.value)

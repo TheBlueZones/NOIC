@@ -11,12 +11,12 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -57,12 +57,25 @@ def read_state() -> dict[str, Any] | None:
 
 
 def _call(state: dict[str, Any], path: str, body: dict[str, Any] | None = None, timeout: float = 3.0) -> Any:
-    base = state["url"].split("/?", 1)[0]
-    req = urllib.request.Request(base + path, data=None if body is None else json.dumps(body).encode(),
-                                 method="GET" if body is None else "POST",
-                                 headers={"Authorization": f"Bearer {state['token']}", "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read() or b"{}")
+    # This private address is written by server.address. Never send the bearer through environment
+    # proxies, to a host supplied by DNS or to the target of a redirect.
+    match = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})/\?token=([-A-Za-z0-9_]+)", str(state.get("url")))
+    if not match or match[2] != state.get("token") or not 0 < int(match[1]) <= 65535:
+        raise ValueError("invalid background server address")
+    conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=timeout)
+    try:
+        conn.request("GET" if body is None else "POST", path,
+                     body=None if body is None else json.dumps(body).encode(),
+                     headers={"Authorization": f"Bearer {match[2]}", "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        if not 200 <= resp.status < 300:
+            raise urllib.error.HTTPError(path, resp.status, "Local service request failed", resp.headers, None)
+        result = json.loads(resp.read() or b"{}")
+        if not isinstance(result, dict):
+            raise ValueError("invalid background server response")
+        return result
+    finally:
+        conn.close()
 
 
 def ping(state: dict[str, Any]) -> dict[str, Any] | None:
@@ -124,22 +137,19 @@ def _ensure(cwd: Path) -> dict[str, Any]:
     log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(log_fd, "ab") as log:
         prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
-        subprocess.Popen([*prefix, "web", "--daemon"], cwd=str(cwd), stdin=subprocess.DEVNULL,
-                         stdout=log, stderr=log, start_new_session=True)   # its own session: it outlives the app
+        process = subprocess.Popen([*prefix, "web", "--daemon"], cwd=str(cwd), stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=log, start_new_session=True)
     end = time.monotonic() + START_TIMEOUT_S
     while time.monotonic() < end:
         state = read_state()
         if state and state.get("build") == build and ping(state) is not None:
             return {"url": state["url"], "version": __version__, "reused": False, "stale": False}
+        code = process.poll()
+        if code is not None:
+            raise RuntimeError(f"the background server exited with status {code}, see {log_path}")
         time.sleep(0.1)
-    detail = ""
-    try:
-        tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-5:]
-        if tail:
-            detail = ": " + " | ".join(tail)
-    except OSError:
-        pass
-    raise RuntimeError(f"the background server did not start; see {log_path}{detail}")
+    # The service log may contain local paths or command output. Leave it on the user's machine.
+    raise RuntimeError(f"the background server did not start, see {log_path}")
 
 
 def serve(cwd: Path) -> int:
