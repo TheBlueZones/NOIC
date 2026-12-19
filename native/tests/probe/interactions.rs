@@ -2214,7 +2214,14 @@ fn browsing_a_filtered_folder_keeps_the_query_when_returning_from_a_preview() {
         .unwrap();
     frame(&ctx, &mut app, vec![]);
     let preview = frame(&ctx, &mut app, vec![]);
-    click(&ctx, &mut app, preview.get("返回所在目录").center());
+    assert!(preview.has("记录1999.rs") && preview.has("你好"));
+    frame(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)]);
+    let bar = frame(&ctx, &mut app, vec![]);
+    assert!(bar.has("查找此页") && !bar.has("查找当前对话"));
+    frame(&ctx, &mut app, vec![Event::Text("好".into())]);
+    let found = frame(&ctx, &mut app, vec![]);
+    assert!(found.has("1 / 1") && found.has("@find-match"));
+    click(&ctx, &mut app, found.get("返回所在目录").center());
     let (0, Action::Inspect(ticket, Page::Folder(_))) = rx.try_recv().unwrap() else {
         panic!()
     };
@@ -2340,5 +2347,48 @@ fn find_in_a_project_file_reveals_the_exact_unicode_match_without_searching_the_
     let changed = frame(&ctx, &mut app, vec![]);
     assert!(changed.has("未保存") && changed.has("😀 已更新 完成") && changed.has("😀 潮汐 A.1"));
     assert!(!changed.has("查找当前文件") && app.draft.text.is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn searching_a_large_diff_never_draws_every_row_and_navigation_returns_to_the_patch() {
+    use crate::workbench::Page;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([{"type":"user","n":0,"text":"潮位 A1"}])));
+    app.workbench.open(&mut app.bridge);
+    let (0, Action::Inspect(ticket, Page::Changes)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let body = format!(
+        "diff --git a/a b/a\n@@ -1 +1 @@\n-潮位 A1\n+潮位 A2\n{}@@ -9100 +9100 @@\n+潮位 a1 末尾\n",
+        " abcdefghijklmnopqrstuvwxyz\n".repeat(9000)
+    );
+    tx.send((0, Update::Inspection(ticket, Ok(json!({"patch":body,"files":[]})))))
+        .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)]);
+    let find = frame(&ctx, &mut app, vec![]);
+    assert!(find.has("查找此页") && !find.has("查找当前对话"));
+    frame(&ctx, &mut app, vec![Event::Text("潮位 A1".into())]);
+    let top = frame(&ctx, &mut app, vec![]);
+    assert!(top.has("1 / 2") && top.has("@find-match") && !top.has("末尾"));
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    for _ in 0..6 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let last = frame(&ctx, &mut app, vec![]);
+    assert!(last.has("2 / 2") && last.has("@find-match") && last.has("末尾") && !last.has("潮位 A2"));
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    let closed = frame(&ctx, &mut app, vec![]);
+    assert!(!closed.has("@find-match") && closed.has("末尾"));
+    click(&ctx, &mut app, closed.get("上一处").center());
+    for _ in 0..6 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let back = frame(&ctx, &mut app, vec![]);
+    assert!(back.has("潮位 A2") && !back.has("末尾") && app.draft.text.is_empty());
     assert!(rx.try_recv().is_err());
 }

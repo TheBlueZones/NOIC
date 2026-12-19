@@ -89,7 +89,7 @@ pub struct Coloring {
 }
 
 impl Coloring {
-    pub(super) fn layout(&mut self, ui: &Ui, text: &str, language: &str) -> LayoutJob {
+    pub(crate) fn layout(&mut self, ui: &Ui, text: &str, language: &str) -> LayoutJob {
         if text.len() <= 512 || text.len() > 128 * 1024 || matches!(language, "diff" | "patch" | "mermaid" | "mmd")
         {
             self.current = None;

@@ -8,6 +8,7 @@ const STEP: usize = 128;
 #[derive(Default)]
 pub(super) struct Find {
     open: bool,
+    readonly: bool,
     focus: bool,
     composing: bool,
     query: String,
@@ -32,8 +33,22 @@ fn select(ctx: &Context, id: Id, range: Range<usize>) {
 }
 
 impl Find {
+    pub(super) fn readonly() -> Self {
+        Self {
+            readonly: true,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn dismiss(&mut self, ctx: &Context, id: Id) {
+        self.open = false;
+        self.composing = false;
+        ctx.memory_mut(|m| m.surrender_focus(id.with("find")));
+    }
+
     pub(super) fn begin(&mut self, ctx: &Context, id: Id, body: &str) {
-        if ctx.memory(|m| m.has_focus(id))
+        if !self.readonly
+            && ctx.memory(|m| m.has_focus(id))
             && let Some(cursor) = TextEdit::load_state(ctx, id).and_then(|s| s.cursor.char_range())
         {
             let selection = cursor.as_sorted_char_range();
@@ -102,6 +117,10 @@ impl Find {
     }
 
     fn close(&mut self, ctx: &Context, id: Id, body: &str) {
+        if self.readonly {
+            self.dismiss(ctx, id);
+            return;
+        }
         if !self.changed && !self.range.is_empty() && !ctx.memory(|m| m.has_focus(id)) {
             let start = body[..self.range.start].chars().count();
             let len = body[self.range.clone()].chars().count();
@@ -162,7 +181,11 @@ impl Find {
                 TextEdit::singleline(&mut self.query)
                     .id(query)
                     .char_limit(256)
-                    .hint_text("查找当前文件")
+                    .hint_text(if self.readonly {
+                        "查找此页"
+                    } else {
+                        "查找当前文件"
+                    })
                     .desired_width((ui.available_width() - 223.).max(95.)),
             );
             if std::mem::take(&mut self.focus) {

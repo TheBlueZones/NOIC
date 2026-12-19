@@ -137,6 +137,22 @@ pub fn read_marked(ui: &mut Ui, text: &str, lang: &str, wrap: bool, spot: Option
         });
 }
 
+pub fn numbers(ui: &mut Ui, start: usize, end: usize, total: usize) {
+    use std::fmt::Write;
+    let width = total.max(100).ilog10() as usize + 1;
+    let mut value = String::with_capacity((end - start) * (width + 1));
+    for i in start..end {
+        if i != start {
+            value.push('\n');
+        }
+        let _ = write!(value, "{:>width$}", i + 1);
+    }
+    let mut lines = LayoutJob::default();
+    append(&mut lines, &value, ui.visuals().weak_text_color(), Color32::TRANSPARENT);
+    ui.add(egui::Label::new(lines).selectable(false).extend());
+    ui.add_space(9.);
+}
+
 impl Coloring {
     pub fn edit(
         &mut self,
@@ -163,16 +179,7 @@ impl Coloring {
                     if text.len() <= 128 * 1024 {
                         let count = text.split('\n').count();
                         if count <= 4096 {
-                            let mut lines = LayoutJob::default();
-                            let numbers = (1..=count).map(|i| format!("{i:>3}")).collect::<Vec<_>>().join("\n");
-                            append(
-                                &mut lines,
-                                &numbers,
-                                ui.visuals().weak_text_color(),
-                                Color32::TRANSPARENT,
-                            );
-                            ui.add(egui::Label::new(lines).selectable(false).extend());
-                            ui.add_space(9.);
+                            numbers(ui, 0, count, count);
                         }
                     }
                     let rows = (ui.available_height() / 21.).clamp(2., 100.).floor() as usize;

@@ -9,6 +9,7 @@ mod git_tests;
 #[cfg(feature = "window-test")]
 #[path = "../tests/probe/panel.rs"]
 mod panel;
+mod reader;
 use crate::api::{Api, Reply};
 use crate::bridge::{Action, Bridge};
 use crate::chat::{rows, text};
@@ -17,6 +18,7 @@ use editor::Editor;
 use eframe::egui::{self, ScrollArea, Ui};
 use files::{Files, Folder};
 use git::GitPanel;
+use reader::Reader;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -128,38 +130,44 @@ fn external(ui: &mut Ui, path: &str) -> Option<ActionUi> {
     next
 }
 
-fn preview(ui: &mut Ui, path: &str, data: &Value) -> Option<ActionUi> {
+fn preview(ui: &mut Ui, path: &str, data: &Value, mut reader: Option<&mut Reader>) -> Option<ActionUi> {
     let mut next = None;
     ui.horizontal_wrapped(|ui| {
         if ui.button("返回所在目录").clicked() {
             next = parent(path);
         }
-        if (data["text"].is_string() || data["rows"].is_array()) && ui.button("编辑文本").clicked() {
+        if reader.is_some() && ui.button("编辑文本").clicked() {
             next = Some(ActionUi::Visit(Page::Document(path.into())));
         }
         if let Some(action) = external(ui, path) {
             next = Some(action);
         }
-    });
-    ui.label(path);
-    ScrollArea::both().show(ui, |ui| {
-        if let Some(content) = data["text"].as_str() {
-            ui.monospace(content);
-        } else if data["rows"].is_array() {
-            for row in rows(&data["rows"]) {
-                ui.monospace(rows(row).iter().map(text).collect::<Vec<_>>().join("  |  "));
-            }
-            if data["cut"] == true {
-                ui.weak("表格预览已截断，编辑时加载原文");
-            }
-        } else {
-            ui.weak("当前仅预览文本文件与表格。");
+        if let Some(r) = &mut reader {
+            r.tools(ui);
         }
     });
+    let file = Path::new(path);
+    ui.horizontal(|ui| {
+        let name = file.file_name().and_then(|s| s.to_str()).unwrap_or(path);
+        ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate())
+            .on_hover_text(path);
+        if let Some(folder) = file.parent().and_then(|p| p.to_str()) {
+            ui.add(egui::Label::new(egui::RichText::new(folder).weak().small()).truncate())
+                .on_hover_text(path);
+        }
+    });
+    if let Some(reader) = reader {
+        if data["cut"] == true {
+            ui.weak("表格预览已截断，编辑时加载原文");
+        }
+        reader.show(ui);
+    } else {
+        ui.weak("当前仅预览文本文件与表格。");
+    }
     next
 }
 
-fn patch(ui: &mut Ui, page: &Page, data: &Value) -> Option<ActionUi> {
+fn patch(ui: &mut Ui, page: &Page, data: &Value, reader: Option<&mut Reader>) -> Option<ActionUi> {
     let mut next = None;
     if let Page::Turn(n, ..) | Page::Check(n, ..) = page {
         if matches!(page, Page::Check(..)) {
@@ -202,14 +210,17 @@ fn patch(ui: &mut Ui, page: &Page, data: &Value) -> Option<ActionUi> {
     if let Page::Diff { path, staged, .. } = page {
         ui.strong(format!("{} · {path}", if *staged { "暂存区" } else { "工作区" }));
     }
-    let patch = text(&data["patch"]);
-    if patch.is_empty() {
+    if let Some(reader) = reader {
+        ui.horizontal_wrapped(|ui| {
+            reader.tools(ui);
+            if data["cut"] == true {
+                ui.weak("仅显示部分内容");
+            }
+        });
+        reader.show(ui);
+    } else {
         ui.weak(data["off"].as_str().unwrap_or("没有可用的变更"));
     }
-    if data["cut"] == true {
-        ui.weak("仅显示部分内容");
-    }
-    ui.push_id("diff", |ui| crate::snippet::read(ui, patch, "diff", false));
     next
 }
 
@@ -221,6 +232,7 @@ pub struct Workbench {
     generation: u64,
     files: Files,
     editor: Option<Editor>,
+    reader: Option<Reader>,
     git: GitPanel,
     confirm: Option<ActionUi>,
     new_chat: Option<String>,
@@ -241,8 +253,10 @@ impl Workbench {
         }
         if let Some(editor) = &mut self.editor {
             editor.keys(ctx);
-        } else if matches!(self.result, Some((Page::Folder(_), Ok(_))))
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+        } else if let Some(reader) = &mut self.reader {
+            reader.keys(ctx);
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+            && matches!(self.result, Some((Page::Folder(_), Ok(_))))
         {
             self.files.focus = true;
         }
@@ -315,6 +329,7 @@ impl Workbench {
             return;
         }
         self.editor = None;
+        self.reader = None;
         self.result = None;
         self.notice.clear();
         self.error.clear();
@@ -351,6 +366,7 @@ impl Workbench {
         if let (Page::Git, Ok(data)) = (&page, &reply) {
             self.git.sync(data);
         }
+        self.reader = reply.as_mut().ok().and_then(|data| Reader::load(&page, data));
         self.result = Some((page, reply));
     }
 
@@ -466,10 +482,10 @@ impl Workbench {
         };
         nav.or_else(|| match page {
             Page::Folder(_) => self.files.folder(ui, data),
-            Page::Preview(path) => preview(ui, path, data),
+            Page::Preview(path) => preview(ui, path, data, self.reader.as_mut()),
             Page::Document(_) => self.editor.as_mut()?.show(ui),
             Page::Git => self.git.show(ui, data),
-            _ => patch(ui, page, data),
+            _ => patch(ui, page, data, self.reader.as_mut()),
         })
     }
 
