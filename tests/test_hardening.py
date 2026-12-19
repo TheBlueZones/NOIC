@@ -579,3 +579,71 @@ def test_the_pages_markdown_reads_as_the_model_writes_it(source, wanted):
           f"process.stdout.write(ctx.markdown({json.dumps(source)}));")
     out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=10)
     assert wanted in out.stdout, out.stdout
+
+
+def test_terminal_delete_cannot_erase_a_session_locked_by_a_running_turn(tmp_path, isolated_home, capsys):
+    folder = session.create(tmp_path, interactive=True)
+    trace = isolated_home / "trace" / folder.name
+    trace.mkdir(parents=True)
+    (trace / "record").write_text("keep")
+    with runtime.Agent(folder)._session_lock():
+        assert cli.main(["sessions", "rm", folder.name, "-y"]) == 1
+        assert "working" in capsys.readouterr().err
+        assert (folder / "session.json").exists() and (trace / "record").read_text() == "keep"
+    assert cli.main(["sessions", "rm", folder.name, "-y"]) == 0
+    assert not folder.exists() and not trace.exists()
+
+
+def test_trash_collisions_never_nest_a_second_record_under_an_unrelated_one(tmp_path, isolated_home, monkeypatch):
+    folder = session.create(tmp_path, interactive=True)
+    trash = isolated_home / "trash"
+    (trash / folder.name).mkdir(parents=True)
+    (trash / f"{folder.name}-123456").mkdir()
+    monkeypatch.setattr(session.time, "time", lambda: 123456)
+    destination = session.trash(folder)
+    assert destination.parent == trash and (destination / "session.json").is_file()
+    assert not any((trash / f"{folder.name}-123456").iterdir())
+
+
+def test_web_trash_uses_the_same_advisory_lock_and_announces_only_a_completed_move(tmp_path, monkeypatch):
+    import fcntl
+    hub = server.Hub(tmp_path)
+    controller = hub.create(None)
+    folder = controller.dir
+    held = []
+
+    def fail_move(src, dst):
+        with (folder / ".state" / "session.lock").open("a+") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+        raise PermissionError("Permission denied")
+
+    monkeypatch.setattr(shutil, "move", fail_move)
+    seq = controller.seq
+    with pytest.raises(server.ApiError) as refused:
+        hub.remove(folder.name)
+    assert refused.value.status == 409 and held == [True]
+    assert not controller.closed and controller.seq == seq
+    assert hub.controller(folder.name) is controller
+    assert (folder / "session.json").exists() and not (folder / session.TRASHED_AT).exists()
+
+
+def test_web_refuses_to_discard_a_live_shell_or_send_from_a_stale_window(tmp_path):
+    from freehand.control import ControlError
+    hub = server.Hub(tmp_path)
+    c = hub.create(None)
+    c.shell_proc = []
+    with pytest.raises(server.ApiError, match="shell"):
+        hub.remove(c.dir.name)
+    assert not c.closed and c.dir.exists()
+    c.shell_proc = None
+    hub.remove(c.dir.name)
+    assert not c.dir.exists() and c.closed
+    with pytest.raises(ControlError, match="deleted"):
+        c.send("from a stale window")
+    with pytest.raises(ControlError, match="deleted"):
+        c.shell("true")
+    assert not c.dir.exists()

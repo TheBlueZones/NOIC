@@ -750,12 +750,22 @@ def cmd_sessions(args: argparse.Namespace) -> int:
                 print(text)
             return 0
         title = one_line(session.info(d).get("title") or "untitled")
-        if not args.yes and input(f"Delete session {one_line(d.name)} ({title})? [y/N] ").lower() != "y":
+        if not args.yes and input(f"Permanently delete {one_line(d.name)} ({title})? [y/N] ").lower() != "y":
             return 1
-        import shutil
         from freehand.runtime import calltrace
-        shutil.rmtree(d)
-        shutil.rmtree(calltrace.trace_dir(d), ignore_errors=True)
+        try:
+            with session.removal_lock(d):
+                shutil.rmtree(d)
+        except (OSError, RuntimeError) as exc:
+            print(f"Could not delete session: {one_line(exc)}", file=sys.stderr)
+            return 1
+        try:
+            shutil.rmtree(calltrace.trace_dir(d))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"Session deleted, but could not remove its trace: {one_line(exc)}", file=sys.stderr)
+            return 1
         print(f"Deleted {one_line(d.name)}")
         return 0
     return _list_sessions(args)

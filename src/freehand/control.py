@@ -610,6 +610,7 @@ class Controller:
             raise ControlError("The message is empty.")
         text = text or "(see the image)"
         with self.lock:
+            self.ensure_open()
             if self.busy:
                 attachments = []
                 for name, data in images or []:
@@ -904,7 +905,12 @@ class Controller:
         if snap is not None:
             snap.wait()
 
+    def ensure_open(self) -> None:
+        if self.closed or not self.dir.is_dir():
+            raise ControlError("This session has been deleted.")
+
     def idle(self) -> None:
+        self.ensure_open()
         if self.busy:
             raise ControlError("This waits until the model is done.")
 
@@ -918,6 +924,7 @@ class Controller:
         box: list[Any] = []
         cancel = threading.Event()
         with self.lock:
+            self.ensure_open()
             if self.shell_proc is not None:
                 raise ControlError("A shell command is already running. Stop it before starting another.")
             self.invalidate_suggestion()
@@ -941,6 +948,7 @@ class Controller:
         if share:
             shared = f"I ran this command myself:\n$ {command}\n{output.rstrip()}\n[exit {rc}]"
             with self.lock:
+                self.ensure_open()
                 if self.busy:
                     self.agent.queue_message(shared)
                 else:

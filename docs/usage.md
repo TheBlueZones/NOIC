@@ -197,6 +197,10 @@ list covers this directory. Add `--all` for other folders. Results include archi
 by your last message. A match in the conversation shows a short excerpt. The search happens on this machine.
 As with any shell command, avoid putting secrets in the query or sharing sensitive output.
 
+`noic sessions rm ID` permanently deletes the selected conversation and its request trace after confirmation.
+To keep a recoverable copy, use Delete in the browser or Ctrl-D in the terminal's `/resume` list. These actions
+move a session to `~/.noic/trash/`. A running turn holds the session lock until it finishes.
+
 ```bash
 noic web              # opens http://127.0.0.1:<port>/ in your browser; Ctrl-C stops it
 noic web --no-open --port 8123
