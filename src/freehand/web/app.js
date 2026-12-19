@@ -2728,6 +2728,7 @@ function setState(state) {
   if (busy && state.since) view.turnStart = state.since * 1000;
   setWorking(busy);
   $("composer").classList.toggle("busy", busy);
+  $("crumb").classList.toggle("raw", Boolean(state && state.project !== null));
   $("crumb").textContent = state ? (state.project === null ? "No project" : baseName(state.project || state.cwd)) : "";
   $("crumb").title = state?.cwd || "";
   drawModel();
@@ -2836,7 +2837,7 @@ function modelLogo(name, redraw) {
 }
 
 function modelName(name, text) {
-  const span = el("span", "name");
+  const span = el("span", name ? "name raw" : "name");
   const logo = name ? modelLogo(name, () => { if (span.isConnected) span.prepend(modelLogo(name) || ""); }) : null;
   if (logo) span.append(logo);
   span.append(text);
@@ -3113,7 +3114,7 @@ function sessionRow(s, meta) {
     event.stopPropagation();
     popMenu(more, sessionMenu(s.id, s.title, s, more));
   });
-  const name = el("span", "name", s.title || "(no title)");
+  const name = el("span", s.title ? "name raw" : "name", s.title || "(no title)");
   if (s.pinned) {
     const pin = icon("pin");
     pin.setAttribute("aria-label", "pinned");
@@ -5017,7 +5018,7 @@ function pickModelAndEffort() {
         if (!data.models.length && !q) group.append(el("p", "empty", "This connection lists no models."));
       }
       if (!group.childElementCount) return;              // the search filtered the group out, heading included
-      const heading = el("h3", "model-heading", connection.name);
+      const heading = el("h3", "model-heading raw", connection.name);
       heading.id = `model-group-${connection.id}`;      // the group is named by its heading, so a screen reader
       group.prepend(heading);                            // tells apart the same model id in different groups
       group.setAttribute("aria-labelledby", heading.id);

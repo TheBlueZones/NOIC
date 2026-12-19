@@ -266,7 +266,7 @@
   ];
   const translate = (source) => {
     const key = source.trim();
-    if (zh[key]) return zh[key];
+    if (Object.hasOwn(zh, key)) return zh[key];
     for (const [re, to] of patterns) if (re.test(key)) return key.replace(re, to);
     return null;
   };
@@ -535,53 +535,108 @@
       "尚未创建。写好 $1 后，模型会在每个会话开始时读取。"],
   );
   const originals = new WeakMap();
-  let language = "en", scheduled = false;
+  let language = "en", scheduled = 0;
   // the conversation itself is never translated, only the chrome around it (the welcome page, the folded work's
   // summaries, the footers of replies)
   const excluded = "#log .say,#log .you,#log .step,code,pre,.math,textarea,.file-name,.commit-row,"
-    + ".palette-option,#title,.terminal-screen,.d-body,.diagnostic,.model-status,#next-question-text,.raw";
+    + ".palette-option,#title,.terminal-screen,.d-body,.diagnostic,.model-status,#next-question-text,.raw,"
+    + "#sessions .proj-head .name,#session-search .project .name,#session-search .line,#pinned-list .row .meta,"
+    + "#session-search .row:not(.project) .meta,.act-title,.act-sub,.model-checklist-name,#service .name,"
+    + ".git-branch b,.chip.branch span,.wb-breadcrumb .crumb,[translate=no]";
+  const literalTitles = "#sessions .row,#sessions .proj-head,.pop.models [role=option],.preview-breadcrumb";
   const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,#log .welcome,"
     + "#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
     + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest";
-  function update() {
-    scheduled = false;
-    for (const root of document.querySelectorAll(roots)) {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        if (node.parentElement?.closest(excluded)) continue;
-        let source = originals.get(node) || node.nodeValue;
-        if (node.nodeValue !== source && node.nodeValue !== translate(source)) source = node.nodeValue;
-        const translated = translate(source);
-        if (!translated) continue;
-        originals.set(node, source);
-        const value = language === "zh" ? translated : source;
-        if (node.nodeValue !== value) node.nodeValue = value;
-      }
-      for (const node of root.querySelectorAll("[placeholder],[aria-label],[title]")) {
-        if (node.closest(excluded)) continue;
-        for (const key of ["placeholder", "aria-label", "title"]) {
-          const originalKey = "data-i18n-" + key;
-          const now = node.getAttribute(key);
-          let original = node.getAttribute(originalKey) || now;
-          // set anew by the page since (a tooltip that says what is current): that is the original now
-          if (now !== null && now !== original && now !== translate(original)) original = now;
-          // a tooltip with a key in it ("Hide the sidebar (⌘B)") is found by pattern, as text is
-          const to = original === null ? null : translate(original);
-          if (!to) { if (node.hasAttribute(originalKey)) node.removeAttribute(originalKey); continue; }
-          node.setAttribute(originalKey, original);
-          node.setAttribute(key, language === "zh" ? to : original);
-        }
-      }
+  const attributes = ["placeholder", "aria-label", "title"];
+  const attributeSelector = attributes.map((key) => "[" + key + "]").join(",");
+  function localized(node, key, value) {
+    // A UI control can change its label without replacing its node. Switch back to the latest source only
+    // if the text we translated is still there. Removed attributes must stay removed.
+    const labels = originals.get(node), previous = labels?.[key];
+    if (previous && previous.rendered === value && language === "zh") return value;
+    const source = previous && previous.rendered === value ? previous.source : value;
+    if (previous) delete labels[key];
+    if (language !== "zh" || !source) return source;
+    const rendered = translate(source);
+    if (!rendered) return source;
+    const saved = labels || {};
+    saved[key] = { source, rendered };
+    if (!labels) originals.set(node, saved);
+    return rendered;
+  }
+  function localizeText(node) {
+    const text = localized(node, "text", node.nodeValue);
+    if (text !== node.nodeValue) node.nodeValue = text;
+  }
+  function localizeAttributes(node) {
+    for (const key of attributes) {
+      const now = node.getAttribute(key);
+      if (key === "title" && node.matches(literalTitles)) continue;
+      const value = localized(node, key, now);
+      if (value !== now) node.setAttribute(key, value);
     }
   }
-  const observer = new MutationObserver(() => {
-    if (!scheduled) { scheduled = true; requestAnimationFrame(update); }
+  function localizeTree(root) {
+    if (root.nodeType !== Node.TEXT_NODE && root.nodeType !== Node.ELEMENT_NODE) return;
+    const element = root.nodeType === Node.TEXT_NODE ? root.parentElement : root;
+    if (!element?.isConnected || element.closest(excluded)) return;
+    if (!element.closest(roots)) {
+      // A whole turn can arrive in one insertion, with a few controls among many lines of raw text.
+      if (element === root) for (const child of element.querySelectorAll(roots)) localizeTree(child);
+      return;
+    }
+    if (element !== root) { localizeText(root); return; }
+    if (root.matches(attributeSelector)) localizeAttributes(root);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => node.nodeType === Node.ELEMENT_NODE && node.matches(excluded)
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType === Node.TEXT_NODE) localizeText(node);
+      else if (node.matches(attributeSelector)) localizeAttributes(node);
+    }
+  }
+  const added = new Set(), relabeled = new Set();
+  function update() {
+    scheduled = 0;
+    for (const node of added) {
+      let parent = node.parentElement;
+      while (parent && !added.has(parent)) parent = parent.parentElement;
+      if (!parent) localizeTree(node);
+    }
+    for (const node of relabeled) {
+      if (node.isConnected && node.closest(roots) && !node.closest(excluded)) localizeAttributes(node);
+    }
+    added.clear();
+    relabeled.clear();
+    observer.takeRecords();                         // don't rescan the changes we just made
+  }
+  const observer = new MutationObserver((records) => {
+    for (const change of records) {
+      const target = change.target;
+      const element = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
+      if (!element?.isConnected || element.closest?.(excluded)) continue;
+      if (change.type === "attributes") relabeled.add(target);
+      else if (change.type === "characterData") added.add(target);
+      else for (const node of change.addedNodes) added.add(node);
+    }
+    if (!scheduled && (added.size || relabeled.size)) scheduled = requestAnimationFrame(update);
   });
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
   window.freehandLanguage = (value) => {
+    observer.disconnect();
+    if (scheduled) cancelAnimationFrame(scheduled);
+    scheduled = 0;
+    added.clear();
+    relabeled.clear();
+    const wasChinese = language === "zh";
     language = value;
     document.documentElement.lang = value === "zh" ? "zh-CN" : "en";
-    update();
+    if (wasChinese || language === "zh") {
+      for (const root of document.querySelectorAll(roots)) localizeTree(root);
+    }
+    if (language === "zh") observer.observe(document.body, {
+      childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: attributes,
+    });
   };
 })();
