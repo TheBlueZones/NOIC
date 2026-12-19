@@ -253,16 +253,6 @@ def trash_entry(name: Any) -> Path:
     return folder
 
 
-def trash_metadata(folder: Path) -> dict:
-    try:
-        stamp = (folder / session.TRASHED_AT).lstat()
-    except FileNotFoundError:                           # entries created before retention timestamps
-        stamp = folder.lstat()
-    details = (folder / "session.json").lstat()
-    revision = f"{stamp.st_ino:x}-{stamp.st_mtime_ns:x}-{details.st_ino:x}-{details.st_mtime_ns:x}"
-    return {"deleted_at": stamp.st_mtime, "revision": revision}
-
-
 def trash_list() -> list[dict]:
     items = []
     root = auth.home() / "trash"
@@ -270,7 +260,7 @@ def trash_list() -> list[dict]:
         require(not root.is_symlink(), "Cannot read a linked Trash folder.")
         for record in all_records(True):
             try:
-                stamp = trash_metadata(root / record["id"])
+                stamp = session.trash_metadata(root / record["id"])
             except OSError:
                 continue
             items.append({**stamp, "id": record["id"], "title": record.get("title"), "cwd": record.get("cwd"),
@@ -283,7 +273,7 @@ def change_trash(action: str, data: dict) -> dict:
     name = data.get("id")
     with session.trash_lock():
         source = trash_entry(name)
-        if "revision" in data and data["revision"] != trash_metadata(source)["revision"]:
+        if "revision" in data and data["revision"] != session.trash_metadata(source)["revision"]:
             raise WorkbenchError("The Trash entry has changed. Refresh and try again.", 409, code="trash_changed")
         if action == "restore":
             target = session.sessions_dir() / name

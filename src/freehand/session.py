@@ -870,8 +870,23 @@ def trash_lock() -> Iterator[None]:
         yield
 
 
+def trash_metadata(folder: Path) -> dict:
+    try:
+        stamp = (folder / TRASHED_AT).lstat()
+    except FileNotFoundError:                           # entries created before retention timestamps
+        stamp = folder.lstat()
+    details = (folder / "session.json").lstat()
+    revision = f"{stamp.st_ino:x}-{stamp.st_mtime_ns:x}-{details.st_ino:x}-{details.st_mtime_ns:x}"
+    return {"deleted_at": stamp.st_mtime, "revision": revision}
+
+
 def trash(d: Path) -> Path:
     """Move a session out of the active list. A move back from trash restores it."""
+    return trash_with_receipt(d)[0]
+
+
+def trash_with_receipt(d: Path) -> tuple[Path, str]:
+    """Identify this exact move for Undo before another client can restore or replace it."""
     import shutil
     with trash_lock(), removal_lock(d):
         target = auth.home() / "trash" / d.name
@@ -892,7 +907,7 @@ def trash(d: Path) -> Path:
             with contextlib.suppress(OSError):
                 marker.unlink()
             raise
-        return target
+        return target, trash_metadata(target)["revision"]
 
 
 def set_title(d: Path, title: str) -> None:

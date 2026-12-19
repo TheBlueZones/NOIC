@@ -850,7 +850,7 @@ class Hub:
         with self._signin_lock:
             return dict(state)
 
-    def remove(self, sid: str) -> None:
+    def remove(self, sid: str) -> dict[str, str]:
         """Take a session out of the list. Its directory is moved to trash/ under Freehand's home, not deleted."""
         c = self.controller(sid)
         with c.lock:
@@ -861,7 +861,7 @@ class Hub:
             if any(t.process.poll() is None for t in owned):
                 raise ApiError(409, "Close this conversation's integrated terminals before deleting it.")
             try:
-                session.trash(c.dir)
+                target, revision = session.trash_with_receipt(c.dir)
             except (OSError, RuntimeError) as exc:
                 raise ApiError(409, f"Could not move this session to trash. {exc}") from None
             for terminal in owned:
@@ -872,6 +872,7 @@ class Hub:
         with self.lock:
             if self.controllers.get(sid) is c:
                 del self.controllers[sid]
+        return {"id": target.name, "revision": revision}
 
     def files(self, cwd: Path, q: str) -> list[str]:
         """Paths in *cwd* that match what was typed after an @, best first: git's own list where there is one."""
@@ -1480,8 +1481,8 @@ class Handler(BaseHTTPRequestHandler):
             if action == "branch":
                 return {"id": c.branch(int(data.get("n", -1))).name}
             if action == "delete":
-                hub.remove(parts[2])
-                return {"ok": True}
+                receipt = hub.remove(parts[2])
+                return {"ok": True, "trash": receipt} if data.get("receipt") is True else {"ok": True}
             if action == "interrupt":
                 c.interrupt()
                 return {"ok": True}

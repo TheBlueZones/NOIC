@@ -1764,7 +1764,7 @@ function showEvent(ev) {
   if (ev.at) view.clock = ev.at * 1000; else if (!view.replaying) view.clock = Date.now();
   switch (ev.type) {
     case "deleted":                                   // in another tab or window
-      if (view.deleting === view.session) break;
+      if (view.deleting?.id === view.session) { view.deleting.observed = true; break; }
       toast("this session was deleted (moved to Freehand's trash folder)");
       clearSession();
       loadOverview().catch(() => {});
@@ -3562,18 +3562,30 @@ const renameSession = guard(async (id, title) => {
 const deleteSession = guard(async (id, title) => {
   const sure = await confirmDialog("Delete this session?", `“${title || id}”\nIt is moved to the trash folder in `
     + "Freehand's home, not erased. The files it changed stay as they are.", "Delete", { danger: true });
-  if (!sure) return;
-  view.deleting = id;                                 // its "deleted" event is this tab's own doing
-  await api(`/api/sessions/${id}/delete`, {});
-  const wasOpen = id === view.session;
-  if (wasOpen) clearSession();
+  if (!sure || view.deleting) return;
+  const pending = view.deleting = { id };
+  let moved, owner;
+  try {
+    moved = await api(`/api/sessions/${id}/delete`, { receipt: true });
+  } finally {
+    view.deleting = null;
+    // The event can precede the response, including when another tab won the race.
+    if ((moved || pending.observed) && id === view.session) {
+      clearSession();
+      owner = recipient();
+    }
+    if (!moved && pending.observed) loadOverview().catch(() => {});
+  }
+  const entry = moved.trash;
+  if (entry?.id && entry.id !== id) moveDraft(id, entry.id);
   await loadOverview();
-  toast("moved to the trash", ["Undo", guard(async () => {
-    const back = await api("/api/workbench/restore", { session: null, id });
+  toast("moved to the trash", entry?.revision ? ["Undo", guard(async () => {
+    const back = await api("/api/workbench/restore", { session: null, id: entry.id, revision: entry.revision });
     await loadOverview();
-    if (wasOpen && !view.session) await openSession(back.id);
+    if (owner && stillHere(owner) && !input.value && !view.images.length && !view.files.length &&
+        !attachmentReads.some(read => read.key === owner.key)) await openSession(back.id);
     toast("restored");
-  })]);
+  })] : null);
 });
 
 const NEEDS_MODEL = "Connect a model to send this. Your message stays here until you do.";
@@ -3848,6 +3860,17 @@ function keepDraft() {
   // the first character typed, or the last one taken out, moves the session in the sidebar and puts its pen on or off
   if (view.session && view.overview && had !== hasDraft(key)) drawSessions();
 }
+// A name collision in Trash gives the moved conversation a new key, also used on restore.
+function moveDraft(from, to) {
+  if (draftKey() === from || hasDraft(to) || attachmentReads.some(read => read.key === to)) return;
+  for (const { entries } of draftStores) {
+    if (entries[from]) entries[to] = entries[from];
+    delete entries[from];
+  }
+  for (const read of attachmentReads) if (read.key === from) read.key = to;
+  saveDrafts();
+}
+
 function bringDraft() {
   hidePopup();
   const key = draftKey();

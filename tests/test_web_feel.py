@@ -268,3 +268,51 @@ def test_files_held_over_the_window_ring_the_input_in_the_logos_colours(page, tm
     page.eval(f"{DRAG}('dragleave')")
     assert not page.eval("$('composer').classList.contains('drop')")
     assert page.eval(f"{RING}.content") == "none"
+
+
+def delete_current(page):
+    page.eval("void deleteSession(view.session, 'a title')")
+    page.wait_for("dialog.open && Boolean(dialog.querySelector('.btn.danger'))")
+    ui.click(page, "#dialog .btn.danger")
+    page.wait_for("view.session === null && Boolean(document.querySelector('.toast button'))")
+
+
+def test_undo_uses_the_actual_trash_entry_and_carries_the_draft_on_name_collision(page, tmp_path):
+    import shutil
+    sid = session(page, tmp_path)
+    root = sessions.sessions_dir()
+    older = root.parent / "trash" / sid
+    shutil.copytree(root / sid, older)
+    sessions.set_title(older, "older record")
+    sessions.set_title(root / sid, "my record")
+    page.eval("input.value = '未发送'; input.dispatchEvent(new Event('input'))")
+    delete_current(page)
+    ui.click(page, ".toast button")
+    page.wait_for("Boolean(view.session)")
+    restored = page.eval("view.session")
+    assert restored != sid and sessions.info(root / restored)["title"] == "my record"
+    assert sessions.info(older)["title"] == "older record"
+    assert page.eval("input.value") == "未发送"
+    assert not page.eval("drafts[" + json.dumps(sid) + "] || view.deleting || null")
+    assert not page.exceptions
+
+
+def test_a_stale_undo_does_not_restore_the_next_deletion(page, tmp_path):
+    sid = session(page, tmp_path)
+    delete_current(page)
+    page.eval(f"api('/api/workbench/restore', {{id: {sid!r}}})")
+    page.eval(f"api('/api/sessions/{sid}/delete', {{}})")
+    ui.click(page, ".toast button")
+    page.wait_for("Boolean(view.session || $('notice').textContent)")
+    assert page.eval("view.session") is None
+    assert page.eval("api('/api/workbench/trash').then(data => data.items[0].id)") == sid
+
+
+def test_undo_does_not_take_over_a_new_draft(page, tmp_path):
+    sid = session(page, tmp_path)
+    delete_current(page)
+    page.eval("input.value = 'another task'; input.dispatchEvent(new Event('input'))")
+    ui.click(page, ".toast button")
+    page.wait_for("[...document.querySelectorAll('.toast')].some(t => /restored/i.test(t.textContent))")
+    assert page.eval("[view.session, input.value]") == [None, "another task"]
+    assert (sessions.sessions_dir() / sid).is_dir()
