@@ -429,6 +429,14 @@ struct Editor {
     diff: String,
 }
 
+fn code_source(part: &Part) -> Option<(&str, &str)> {
+    match part {
+        Part::Code { source, language } => Some((language, source)),
+        Part::Drawing(d) => Some((d.engine.label(), &d.source)),
+        Part::Markdown(_) => None,
+    }
+}
+
 #[derive(Default)]
 struct Catalog {
     generation: u64,
@@ -577,10 +585,8 @@ impl Cards {
             self.catalog.indexed += 1;
             if let Message::Assistant(_, parts) = &chat.messages[message] {
                 for (n, part) in parts.iter().enumerate() {
-                    let (language, source) = match part {
-                        Part::Code { source, language } => (language.as_str(), source.as_str()),
-                        Part::Drawing(d) => (d.engine.label(), d.source.as_str()),
-                        Part::Markdown(_) => continue,
+                    let Some((language, source)) = code_source(part) else {
+                        continue;
                     };
                     let key = Key::new(session, self.catalog.replies, n, language, source);
                     self.register(key, language, source);
@@ -591,8 +597,32 @@ impl Cards {
         }
     }
 
-    pub fn block(&self, message: usize, part: usize) -> Key {
-        self.catalog.blocks[&(message, part)]
+    pub fn block(
+        &mut self,
+        ui: &mut Ui,
+        drawings: &mut Drawings,
+        index: (usize, usize),
+        part: &Part,
+        spot: Option<Spot<'_>>,
+    ) {
+        if let Some(&key) = self.catalog.blocks.get(&index) {
+            self.inline(ui, drawings, key, spot);
+        } else if let Some((language, source)) = code_source(part) {
+            // Between output items a fence can already be complete, but the provider may append or retry.
+            // Display its source without opening an editable copy or rendering a diagram that can disappear.
+            let p = palette(ui);
+            Frame::new()
+                .corner_radius(10)
+                .fill(p.code)
+                .stroke(Stroke::new(1_f32, p.border))
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.add(egui::Label::new(RichText::new(language).monospace().size(12.).weak()).truncate());
+                    ui.set_max_height(390.);
+                    snippet::read_marked(ui, source, language, true, spot);
+                });
+        }
     }
 
     fn register(&mut self, key: Key, language: &str, source: &str) {

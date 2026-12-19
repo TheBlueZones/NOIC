@@ -2899,3 +2899,37 @@ fn a_short_window_keeps_export_and_archive_inside_the_menu_at_maximum_zoom() {
         );
     }
 }
+
+#[test]
+fn code_and_drawings_are_readable_between_stream_items_but_only_final_cards_are_editable() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.state = json!({"id":"streamed","busy":true});
+    app.chat.apply(&json!({"type":"user","n":0,"text":"Show both"}));
+    for (language, source) in [("rust", "let partial = 1;"), ("d2", "left -> right")] {
+        app.chat
+            .apply(&json!({"type":"text","delta":format!("```{language}\n{source}\n```")}));
+        app.chat.apply(&json!({"type":"block_end"}));
+        for _ in 0..2 {
+            let view = frame(&ctx, &mut app, vec![]);
+            assert!(view.has(source));
+            assert!(!view.has("编辑"));
+        }
+        app.chat.apply(&json!({"type":"retry"}));
+        let retry = frame(&ctx, &mut app, vec![]);
+        assert!(!retry.has(source) && !retry.has("编辑"));
+    }
+    app.chat
+        .apply(&json!({"type":"text","delta":"```rust\nlet partial = "}));
+    app.chat.apply(&json!({"type":"block_end"}));
+    frame(&ctx, &mut app, vec![]);
+    app.chat.apply(&json!({"type":"text","delta":"42;\n```"}));
+    app.chat.apply(&json!({"type":"block_end"}));
+    let before = frame(&ctx, &mut app, vec![]);
+    assert!(before.has("let partial = 42;") && !before.has("编辑"));
+    app.chat.apply(&json!({"type":"turn_end","status":"replied"}));
+    let after = frame(&ctx, &mut app, vec![]);
+    assert!(after.has("let partial = 42;") && after.has("编辑"));
+    assert!(!after.has("let partial = 1;") && !after.has("left -> right"));
+}

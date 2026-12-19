@@ -1166,8 +1166,7 @@ impl App {
                                                         block.inner
                                                     }
                                                     _ => {
-                                                        let key = self.cards.block(i, n);
-                                                        self.cards.inline(ui, &mut self.drawings, key, hit);
+                                                        self.cards.block(ui, &mut self.drawings, (i, n), part, hit);
                                                         None
                                                     }
                                                 });

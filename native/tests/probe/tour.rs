@@ -417,6 +417,8 @@ const STEPS: &[Step] = &[
     Shot("compact-git", "工作区"),
     Click("@close"),
     Click("•••"),
+    Hover("工作区与输入"),
+    Shot("compact-workspace", "离线画布"),
     Click("离线画布"),
     Shot("compact-studio", "分屏"),
     Click("查看原文"),
