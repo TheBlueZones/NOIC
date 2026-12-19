@@ -278,12 +278,15 @@ impl History {
             let seen = row["seen"].as_f64().unwrap_or_default();
             let last = self.seen.entry(id.to_owned()).or_insert_with(|| {
                 dirty = true;
-                if seen > 0. { seen } else { updated(row) }
+                if seen > 0. || row["busy"] == true {
+                    seen
+                } else {
+                    updated(row)
+                }
             });
             let previous = last.max(seen);
-            let value = if row["busy"] == true && updated(row) >= previous {
-                0.
-            } else if row["id"] == *visible {
+            // A late running poll from another window must never move a read marker backwards.
+            let value = if row["busy"] != true && row["id"] == *visible {
                 previous.max(updated(row))
             } else {
                 previous
@@ -378,10 +381,12 @@ mod tests {
         let mut two = History::load(file).unwrap();
         let latest = json!({"id":"a","updated":125.});
         one.observe(std::slice::from_ref(&latest), &json!("a")).unwrap();
-        two.observe(&[json!({"id":"a","busy":true,"updated":124.})], &Value::Null)
-            .unwrap();
-        two.observe(std::slice::from_ref(&latest), &Value::Null).unwrap();
-        assert!(two.status(&latest) == Status::Idle);
+        for stamp in [124., 125.] {
+            two.observe(&[json!({"id":"a","busy":true,"updated":stamp})], &Value::Null)
+                .unwrap();
+            two.observe(std::slice::from_ref(&latest), &Value::Null).unwrap();
+            assert!(two.status(&latest) == Status::Idle, "resurrected at {stamp}");
+        }
         two.observe(&[json!({"id":"a","updated":120.})], &json!("a")).unwrap();
         assert!(two.status(&latest) == Status::Idle);
     }

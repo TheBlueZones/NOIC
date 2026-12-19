@@ -9,6 +9,7 @@ pub(super) struct Navigation {
     pub(super) search: search::Search,
     pub(super) jump: Option<usize>,
     pub(super) away: bool,
+    pub(super) unread: Option<(usize, &'static str)>,
     pub(super) latest: bool,
     pub(super) current: usize,
     focus: bool,
@@ -181,9 +182,14 @@ impl Navigation {
         if self.away {
             let p = ripple::palette(ui);
             ui.vertical_centered(|ui| {
-                let button = Button::new(RichText::new("回到最新 ↓").size(12.5).color(p.soft))
-                    .fill(p.surface)
-                    .stroke(Stroke::new(1_f32, p.border));
+                let latest = RichText::new("回到最新 ↓").size(12.5).color(p.soft);
+                let button = if let Some((_, status)) = self.unread {
+                    Button::new((RichText::new(status).size(12.5).color(p.accent), latest))
+                } else {
+                    Button::new(latest)
+                }
+                .fill(p.surface)
+                .stroke(Stroke::new(1_f32, p.border));
                 if ui.add(button).clicked() {
                     self.latest = true;
                     self.open = false;

@@ -547,6 +547,47 @@ impl App {
         }
     }
 
+    pub(super) fn track_reply(&mut self) {
+        // Check once per task snapshot or session switch, even when the sidebar is hidden.
+        self.navigation.unread = self.chat.state["id"].as_str().and_then(|id| {
+            let items = rows(&self.tasks["items"]);
+            let (i, row) = items.iter().enumerate().find(|(_, row)| row["id"] == id)?;
+            let label = match self.history.status(row) {
+                Status::Unread => "有新回复",
+                Status::Failed => recent::issue(row)?,
+                _ => return None,
+            };
+            Some((i, label))
+        });
+    }
+
+    pub(super) fn acknowledge_reply(&mut self, ctx: &Context) {
+        let Some((index, _)) = self.navigation.unread else {
+            return;
+        };
+        if self.navigation.away
+            || self.chat.messages.is_empty()
+            || self.chat.busy()
+            || self.recovering
+            || self.disconnected
+            || !ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
+            || !self.accepts_composer_input(ctx)
+            || ctx.will_discard()
+        {
+            return;
+        }
+        self.navigation.unread = None;
+        if let Some(row) = rows(&self.tasks["items"]).get(index)
+            && row["id"] == self.chat.state["id"]
+        {
+            if let Err(error) = self.history.observe(std::slice::from_ref(row), &row["id"]) {
+                self.error = error.into();
+            }
+            self.sidebar_order = None;
+            ctx.request_repaint();
+        }
+    }
+
     fn ticket(&self) -> Option<&Value> {
         let id = self.linked.as_deref()?;
         rows(&self.tasks["development"]).iter().find(|t| t["id"] == id)
@@ -1026,6 +1067,70 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn completed_in_background(blocked: &str) {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, _dir) = super::super::tests::test_app(&ctx);
+        app.home = json!({"ready":true});
+        app.chat.restore(&json!({"state":{"id":"current"}, "history":[
+            {"type":"user","text":"核对一下"}, {"type":"assistant","text":"内层复核通过"}
+        ]}));
+        if blocked == "history" {
+            for _ in 0..24 {
+                app.chat.apply(&json!({"type":"user","text":"之前的问题"}));
+                app.chat.apply(&json!({"type":"assistant","text":"之前的结论"}));
+            }
+            app.navigation.jump = Some(0);
+        }
+        let previous = json!({"id":"current","busy":true,"updated":10.});
+        let done = json!({"id":"current","title":"验收","updated":11.});
+        app.history.observe(&[previous], &Value::Null).unwrap();
+        tx.send((0, Update::Tasks(Ok(json!({"items":[done]}))))).unwrap();
+        let frame = |app: &mut App, focused| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1100., 660.))),
+                focused,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.updates(ctx);
+                app.workspace(ctx);
+            });
+        };
+        app.preferences.open = blocked == "preferences";
+        app.recovering = blocked == "replay";
+        app.chat.state["busy"] = json!(blocked == "stream");
+        frame(&mut app, blocked != "background");
+        assert!(
+            app.history.status(&done) == Status::Unread,
+            "marked read behind {blocked}"
+        );
+        if blocked == "history" {
+            assert!(app.navigation.away);
+            assert_eq!(app.navigation.unread, Some((0, "有新回复")));
+            frame(&mut app, true);
+            assert!(app.history.status(&done) == Status::Unread);
+            app.navigation.latest = true;
+        }
+        app.preferences.open = false;
+        app.recovering = false;
+        app.chat.state["busy"] = json!(false);
+        for _ in 0..3 {
+            frame(&mut app, true);
+        }
+        assert!(app.navigation.unread.is_none());
+        assert!(
+            app.history.status(&done) == Status::Idle,
+            "still unread after returning from {blocked}"
+        );
+    }
+
+    #[test]
+    fn only_mark_the_finished_reply_after_it_is_actually_visible() {
+        for reason in ["preferences", "replay", "stream", "background", "history"] {
+            completed_in_background(reason);
+        }
+    }
 
     #[test]
     fn status_and_pin_leave_room_for_long_session_titles() {

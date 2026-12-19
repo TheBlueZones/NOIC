@@ -449,17 +449,13 @@ impl App {
                     {
                         self.linked = None;
                     }
-                    let visible = if ctx.input(|i| i.focused) {
-                        &self.chat.state["id"]
-                    } else {
-                        &Value::Null
-                    };
-                    if let Err(err) = self.history.observe(rows(&data["items"]), visible) {
+                    if let Err(err) = self.history.observe(rows(&data["items"]), &Value::Null) {
                         self.error = err.into();
                     }
                     self.library.refresh_recents(&data, &self.projects);
                     self.sidebar_order = None;
                     self.tasks = data;
+                    self.track_reply();
                     self.task_error.clear();
                 }
                 Update::Tasks(Err(e)) => self.task_error = e,
@@ -501,6 +497,7 @@ impl App {
                         self.models = Default::default();
                     }
                     self.chat.restore(&data);
+                    self.track_reply();
                     self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
                     self.sync_title();
                     self.next_poll = Instant::now();
@@ -678,6 +675,7 @@ impl App {
         self.panels(ctx);
         self.library_panel(ctx);
         self.close_request(ctx);
+        self.acknowledge_reply(ctx);
     }
 
     fn header(&mut self, ctx: &Context) {
