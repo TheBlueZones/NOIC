@@ -14,6 +14,8 @@ enum Tab {
 #[derive(Default)]
 pub(super) struct Preferences {
     pub(super) open: bool,
+    pub(super) retained: bool,
+    checked_service: bool,
     tab: Tab,
     focus: Option<egui::Id>,
     refresh: Option<&'static str>,
@@ -28,6 +30,7 @@ impl Preferences {
             self.focus = ctx.memory(|m| m.focused());
         }
         self.open = true;
+        self.checked_service = false;
         self.picker.dismiss();
         self.refresh = None;
         self.tab = if shortcuts { Tab::Shortcuts } else { Tab::General };
@@ -138,7 +141,82 @@ impl App {
         }
     }
 
+    pub(super) fn retained_service(&self) -> Option<String> {
+        if !self.preferences.retained || self.disconnected {
+            return None;
+        }
+        let version = text(&self.home["version"]);
+        let label = if !version.is_empty()
+            && version.len() <= 18
+            && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            format!("沿用原服务 {version}")
+        } else {
+            "沿用原服务".into()
+        };
+        Some(label)
+    }
+
+    fn can_switch_service(&self) -> bool {
+        self.preferences.retained
+            && !self.disconnected
+            && !self.loading
+            && !self.recovering
+            && self.opening.is_none()
+            && self.pending.is_none()
+            && !self.chat.busy()
+            && !self.signin.busy()
+            && !self.export.saving()
+            && !self.preferences.picker.busy()
+            && !self.workbench.is_open()
+            && !matches!(self.models.list, List::Loading)
+            && !matches!(self.archive.list, List::Loading)
+    }
+
+    fn service_controls(&mut self, ui: &mut Ui) {
+        if self.preferences.checked_service && self.disconnected {
+            ui.horizontal_wrapped(|ui| {
+                note(ui, "本机服务连接中断，草稿已保留。");
+                if ui.button("重新连接").clicked() {
+                    self.reconnect(ui.ctx());
+                }
+            });
+        } else if self.preferences.checked_service && self.loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                note(ui, "正在检查本机服务…");
+            });
+        } else if let Some(label) = self.retained_service() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(label);
+                if ui
+                    .add_enabled(self.can_switch_service(), Button::new("切换到本版服务"))
+                    .clicked()
+                {
+                    // The launcher rechecks all windows, terminal processes and logins before switching.
+                    self.preferences.checked_service = true;
+                    self.reconnect(ui.ctx());
+                }
+            });
+            if self.workbench.is_open() {
+                note(ui, "请先保存修改并关闭工作台。");
+            } else if self.preferences.checked_service && !self.loading {
+                note(ui, "原服务仍在使用中。请等待任务或登录完成，关闭集成终端后再试。");
+            } else {
+                note(ui, "请等当前操作完成后再切换。切换时会保留当前对话和草稿。");
+            }
+        } else if self.preferences.checked_service {
+            note(ui, "已连接本版服务。");
+        } else {
+            return;
+        }
+        ui.add_space(5.);
+        ui.separator();
+        ui.add_space(5.);
+    }
+
     fn general_preferences(&mut self, ui: &mut Ui) {
+        self.service_controls(ui);
         let theme = match text(&self.home["theme"]) {
             "system" => "system",
             "light" => "light",
@@ -309,5 +387,44 @@ impl App {
                 self.restore_focus(id);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_service_is_local_to_the_connection_and_handoff_waits_for_unfinished_work() {
+        let ctx = Context::default();
+        let (mut app, rx, tx, _dir) = super::super::tests::test_app(&ctx);
+        app.draft.text = "保留这段未发送的文字".into();
+        let old = || Update::Overview(json!({"version":"0.2.0","ready":true}));
+        tx.send((0, old())).unwrap();
+        app.updates(&ctx);
+        assert!(app.retained_service().is_none());
+        tx.send((u64::MAX, Update::Retained(true))).unwrap();
+        tx.send((0, old())).unwrap();
+        app.updates(&ctx);
+        assert_eq!(app.retained_service().as_deref(), Some("沿用原服务 0.2.0"));
+        assert!(app.can_switch_service());
+        app.chat.state = json!({"id":"session","busy":true});
+        assert!(!app.can_switch_service());
+        app.chat.state["busy"] = json!(false);
+        app.archive.list = List::Loading;
+        assert!(!app.can_switch_service());
+        app.archive.list = List::Idle;
+        app.home["version"] = json!("private/path?query");
+        assert_eq!(app.retained_service().as_deref(), Some("沿用原服务"));
+        app.home["version"] = json!(env!("CARGO_PKG_VERSION"));
+        assert!(app.retained_service().is_some()); // two builds can use the same version
+        assert!(app.can_switch_service());
+        assert!(matches!(app.resume_destination(), Action::Open(id) if id == "session"));
+        tx.send((u64::MAX, Update::Retained(false))).unwrap();
+        app.updates(&ctx);
+        assert!(app.retained_service().is_none());
+        assert!(!app.can_switch_service());
+        assert_eq!(app.draft.text, "保留这段未发送的文字");
+        assert!(rx.try_recv().is_err());
     }
 }

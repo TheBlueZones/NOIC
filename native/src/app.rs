@@ -379,6 +379,7 @@ impl App {
         self.album.tick_and_retry(&self.loader);
         while let Some(msg) = self.bridge.next() {
             match msg {
+                Update::Retained(retained) => self.preferences.retained = retained,
                 Update::Overview(data) => {
                     self.preferences.refreshed(true);
                     if data["ready"] == true

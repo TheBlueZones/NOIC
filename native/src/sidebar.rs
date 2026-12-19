@@ -629,6 +629,7 @@ impl App {
         let mut request = None;
         let mut move_to = None;
         let mut create = None;
+        let retained = self.retained_service();
         let items = rows(&self.tasks["items"]);
         let tickets = rows(&self.tasks["development"]);
         if self
@@ -708,6 +709,11 @@ impl App {
             });
             ui.add_space(6.);
             ui.separator();
+            if let Some(label) = retained
+                && ripple::nav(ui, "refresh", &label, "查看", false)
+            {
+                self.preferences.show(ctx, false);
+            }
             if !self.task_error.is_empty() {
                 ui.weak(&self.task_error);
             }

@@ -70,6 +70,7 @@ pub struct Api {
     port: u16,
     origin: String,
     bearer: String,
+    pub retained: bool,
 }
 
 impl Api {
@@ -85,7 +86,9 @@ impl Api {
             return Err("本地会话服务未能启动，请重试".into());
         }
         let data: Value = serde_json::from_slice(&output.stdout).map_err(|_| "无法识别本地服务")?;
-        Self::from_address(data["url"].as_str().unwrap_or_default())
+        let mut api = Self::from_address(data["url"].as_str().unwrap_or_default())?;
+        api.retained = data["stale"] == true;
+        Ok(api)
     }
 
     pub(crate) fn from_address(address: &str) -> Result<Self, String> {
@@ -114,6 +117,7 @@ impl Api {
             port,
             origin: format!("http://127.0.0.1:{port}"),
             bearer: bearer.to_string(),
+            retained: false,
         })
     }
 
@@ -381,6 +385,52 @@ mod tests {
         assert!(reader.join().unwrap().is_err());
         assert!(started.elapsed() < Duration::from_secs(1), "SSE abort stalled");
         server.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the packaged Python service and bash, never a model"]
+    fn upgrades_reuse_the_running_service_until_a_local_command_has_finished() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let launch = |build| {
+            let mut cmd = core_command();
+            cmd.env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", home.path())
+                .env("NOIC_HOME", home.path())
+                .env("NOIC_WEB_IDLE_S", "10")
+                .env("NOIC_WEB_BUILD", build)
+                .current_dir(&project);
+            Api::start(cmd).unwrap()
+        };
+        let original = launch("first");
+        assert!(!original.retained);
+        original.post("trust", &json!({"cwd":project,"trusted":true})).unwrap();
+        let created = original.post("sessions", &json!({"cwd":project})).unwrap();
+        let id = created["id"].as_str().unwrap();
+        let path = format!("sessions/{id}/shell");
+        let running = original.clone();
+        let command = std::thread::spawn(move || {
+            let command = "touch ready; for i in {1..200}; do test -f done && exit 0; sleep 0.1; done; exit 1";
+            running.post(&path, &json!({"command":command,"share":false}))
+        });
+        let started = std::time::Instant::now();
+        while !project.join("ready").exists() {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let kept = launch("second");
+        assert!(kept.retained);
+        assert_eq!(kept.get("ping").unwrap()["build"], "first");
+        assert!(kept.post("shutdown", &json!({})).is_err());
+        std::fs::write(project.join("done"), b"").unwrap();
+        assert_eq!(command.join().unwrap().unwrap()["rc"], 0);
+        let switched = launch("second");
+        assert!(!switched.retained);
+        assert_eq!(switched.get("ping").unwrap()["build"], "second");
+        assert_eq!(switched.snapshot(id).unwrap()["state"]["id"], id);
+        switched.post("shutdown", &json!({})).unwrap();
     }
 
     #[test]

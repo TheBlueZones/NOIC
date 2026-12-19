@@ -69,6 +69,7 @@ pub enum Action {
 }
 
 pub enum Update {
+    Retained(bool),
     Overview(Value),
     Snapshot(Value),
     Event(Value),
@@ -265,6 +266,7 @@ impl Bridge {
                     return;
                 }
             };
+            sink.send_global(Update::Retained(api.retained));
             let (slow_tx, slow_rx) = mpsc::channel();
             let (bg_tx, bg_rx) = mpsc::channel();
             let (search_tx, search_rx) = mpsc::channel();
