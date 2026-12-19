@@ -627,9 +627,11 @@ impl App {
         let mut open = None;
         let mut new_here = false;
         let mut request = None;
+        let mut remove = None;
         let mut move_to = None;
         let mut create = None;
         let retained = self.retained_service();
+        let previous_service = retained.is_some();
         let items = rows(&self.tasks["items"]);
         let tickets = rows(&self.tasks["development"]);
         if self
@@ -763,6 +765,24 @@ impl App {
                                     request = Some(Action::Flag(id.to_owned(), "archived", true));
                                     ui.close();
                                 }
+                                let blocked = previous_service
+                                    || self.loading
+                                    || self.disconnected
+                                    || self.recovering
+                                    || self.pending.is_some()
+                                    || self.archive.trash.busy()
+                                    || matches!(state, Status::Running | Status::Waiting)
+                                    || self.chat.state["id"] == id && self.chat.busy();
+                                let button = ui.add_enabled(!blocked, Button::new("移到废纸篓…"));
+                                if button.clicked() {
+                                    remove = Some(id.to_owned());
+                                    ui.close();
+                                }
+                                button.on_disabled_hover_text(if previous_service {
+                                    "请先切换到新版服务"
+                                } else {
+                                    "请等待当前任务或操作结束"
+                                });
                                 ui.separator();
                                 ui.weak("移至项目");
                                 for target in self.projects.groups.keys().map(String::as_str).chain([""]) {
@@ -944,13 +964,15 @@ impl App {
                 if ripple::nav(&mut cols[0], "gear", "设置", "", self.preferences.open) {
                     self.preferences.show(ctx, false);
                 }
-                if ripple::nav(&mut cols[1], "inbox", "已归档", "", self.archive.open) && self.archive.begin() {
+                if ripple::nav(&mut cols[1], "inbox", "会话管理", "", self.archive.open) && self.archive.begin()
+                {
                     request = Some(Action::Archived);
                 }
             });
         });
         if dismissed
             || open.is_some()
+            || remove.is_some()
             || new_here
             || create.is_some()
             || self.edit_group.is_some()
@@ -961,6 +983,9 @@ impl App {
             || self.cards.editing()
         {
             self.drawer = false;
+        }
+        if let Some(id) = remove {
+            self.review_removal(id);
         }
         if let Some(action) = request {
             self.dispatch(action);

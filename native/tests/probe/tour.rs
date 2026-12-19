@@ -242,7 +242,7 @@ const STEPS: &[Step] = &[
     Press(Key::Enter),
     Shot("search", "没有匹配的会话"),
     Press(Key::Escape),
-    Click("已归档"),
+    Click("会话管理"),
     // The modal re-centers on the frame after the loading spinner gives way to the list.
     See("暂无归档会话"),
     Shot("archive", "暂无归档会话"),
@@ -394,7 +394,7 @@ const STEPS: &[Step] = &[
     Press(Key::Enter),
     Shot("search-in-conversation", "1 / 1"),
     Press(Key::Escape),
-    Click("已归档"),
+    Click("会话管理"),
     Shot("restore", "打开后可从右上角「•••」菜单移出归档。"),
     Click("@close"),
     Click("•••"),
@@ -931,7 +931,7 @@ impl App {
                             center
                         };
                         let prefs = one("设置");
-                        let archive = one("已归档");
+                        let archive = one("会话管理");
                         assert!(one("@gear").x < prefs.x && prefs.x < archive.x);
                         assert!((prefs.y - archive.y).abs() < 4.);
                     }

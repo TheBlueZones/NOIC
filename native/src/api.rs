@@ -12,8 +12,14 @@ pub mod export;
 
 pub type Reply = Result<Value, String>;
 
+pub fn valid_session_id(id: &str) -> bool {
+    !matches!(id, "" | "." | "..") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+}
+
 fn service_error(data: &Value) -> String {
     match data["code"].as_str() {
+        Some("session_changed") => "会话有更新，请重新核对后再移到废纸篓。".into(),
+        Some("trash_collision") => "废纸篓已有相同编号。为保留草稿，当前会话已保留，可以先归档。".into(),
         Some("trash_changed") => "这条记录已被其他窗口改动，请刷新废纸篓。".into(),
         Some("connection_changed") => "默认连接已更改，消息未发送。请检查当前连接。".into(),
         Some("git_push_pending") => {
@@ -230,7 +236,7 @@ impl Api {
     }
 
     pub fn open_events(&self, id: &str, after: Option<u64>) -> Result<Option<(Events, EventAbort)>, String> {
-        if matches!(id, "" | "." | "..") || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+        if !valid_session_id(id) {
             return Err("无效的会话标识".into());
         }
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
@@ -524,6 +530,27 @@ mod tests {
         .load(&api, sid)
         .unwrap();
         assert_eq!(patch["patch"], "+NOIC local example");
+        let preview = || api.get(&format!("sessions/{sid}/removal")).unwrap();
+        let reviewed = preview();
+        assert_eq!(reviewed["project"], project.to_string_lossy().as_ref());
+        let remove = |item: &Value| {
+            api.post(
+                &format!("sessions/{sid}/delete"),
+                &json!({"revision":item["revision"],"receipt":true,"preserve_id":true}),
+            )
+        };
+        api.post(&format!("sessions/{sid}/title"), &json!({"title":"第二版"}))
+            .unwrap();
+        assert!(remove(&reviewed).unwrap_err().contains("有更新"));
+        let moved = remove(&preview()).unwrap();
+        assert_eq!(moved["trash"]["id"], sid);
+        assert!(api.snapshot(sid).is_err());
+        assert_eq!(api.post("workbench/restore", &moved["trash"]).unwrap()["id"], sid);
+        assert_eq!(api.snapshot(sid).unwrap()["state"]["title"], "第二版");
+        assert_eq!(
+            std::fs::read_to_string(project.join(name)).unwrap(),
+            "NOIC local example"
+        );
         assert!(api.post("shutdown", &json!({})).is_ok());
     }
 }

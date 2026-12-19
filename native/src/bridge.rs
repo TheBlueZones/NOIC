@@ -45,6 +45,9 @@ impl Login {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Trash {
+    Preview(String, u64),
+    Move(String, String),
+    Undo(String, String),
     List,
     Restore(String, String),
 }
@@ -53,7 +56,15 @@ impl Trash {
     fn perform(&self, api: &Api) -> Reply {
         match self {
             Self::List => api.get("workbench/trash"),
-            Self::Restore(id, revision) => api.post("workbench/restore", &json!({"id":id,"revision":revision})),
+            Self::Preview(id, _) | Self::Move(id, _) if !api::valid_session_id(id) => Err("会话编号无效".into()),
+            Self::Preview(id, _) => api.get(&format!("sessions/{id}/removal")),
+            Self::Move(id, revision) => api.post(
+                &format!("sessions/{id}/delete"),
+                &json!({"revision":revision,"preserve_id":true,"receipt":true}),
+            ),
+            Self::Restore(id, revision) | Self::Undo(id, revision) => {
+                api.post("workbench/restore", &json!({"id":id,"revision":revision}))
+            }
         }
     }
 }

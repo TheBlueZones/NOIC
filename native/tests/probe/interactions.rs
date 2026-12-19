@@ -2088,7 +2088,7 @@ fn a_lost_connection_dismisses_the_archive_spinner_and_exposes_reconnect() {
     let (mut app, rx, tx, _dir) = test_app(&ctx);
     app.home = json!({"ready":true});
     let first = frame(&ctx, &mut app, vec![]);
-    click(&ctx, &mut app, first.get("已归档").center());
+    click(&ctx, &mut app, first.get("会话管理").center());
     assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
     assert!(app.archive.open);
     tx.send((0, Update::Offline("服务已停止".into()))).unwrap();
@@ -2104,13 +2104,13 @@ fn closing_and_reopening_the_archive_while_loading_does_not_queue_another_full_s
     let (mut app, rx, _tx, _dir) = test_app(&ctx);
     app.home = json!({"ready":true});
     let first = frame(&ctx, &mut app, vec![]);
-    click(&ctx, &mut app, first.get("已归档").center());
+    click(&ctx, &mut app, first.get("会话管理").center());
     assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
     frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(!app.archive.open);
     frame(&ctx, &mut app, vec![]);
     let view = frame(&ctx, &mut app, vec![]);
-    click(&ctx, &mut app, view.get("已归档").center());
+    click(&ctx, &mut app, view.get("会话管理").center());
     assert!(app.archive.open);
     assert!(rx.try_recv().is_err());
 }
@@ -2122,7 +2122,7 @@ fn archive_errors_are_local_retryable_and_large_lists_only_draw_visible_rows() {
     app.home = json!({"ready":true});
     app.draft.text = "keep this draft".into();
     let first = frame(&ctx, &mut app, vec![]);
-    click(&ctx, &mut app, first.get("已归档").center());
+    click(&ctx, &mut app, first.get("会话管理").center());
     assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
     tx.send((0, Update::Archived(Err("请稍后重试".into())))).unwrap();
     frame(&ctx, &mut app, vec![]);
@@ -3177,7 +3177,7 @@ fn restoring_a_filtered_trash_entry_waits_for_the_matching_receipt_and_a_separat
     app.home = json!({"ready":true});
     app.draft.text = "keep this unsent draft".into();
     let first = frame(&ctx, &mut app, vec![]);
-    click(&ctx, &mut app, first.get("已归档").center());
+    click(&ctx, &mut app, first.get("会话管理").center());
     assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
     tx.send((0, Update::Archived(Ok(json!({"hits":[]}))))).unwrap();
     frame(&ctx, &mut app, vec![]);
@@ -3286,4 +3286,139 @@ fn a_stale_restore_can_be_refreshed_at_maximum_zoom_without_leaving_the_open_dra
     render(&mut app);
     let view = render(&mut app);
     assert!(view.has("废纸篓是空的") && !view.has("废纸篓已变化"));
+}
+
+fn session_context(ctx: &Context, app: &mut App, title: &str) -> View {
+    let pos = frame(ctx, app, vec![]).get(title).center();
+    for pressed in [true, false] {
+        let button = Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, app, vec![Event::PointerMoved(pos), button]);
+    }
+    frame(ctx, app, vec![])
+}
+
+#[test]
+fn sidebar_trash_requires_an_explicit_review_and_cancel_keeps_the_current_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "保留未发出的文字".into();
+    let item = json!({"id":"history","title":"会话历史","updated":100});
+    tx.send((0, Update::Tasks(Ok(json!({"items":[item]}))))).unwrap();
+    let menu = session_context(&ctx, &mut app, "会话历史");
+    let preview = click(&ctx, &mut app, menu.get("移到废纸篓…").center());
+    assert!(preview.has("正在核对会话") && !preview.has("确认移入"));
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Trash(_)))));
+    click(&ctx, &mut app, preview.get("取消").center());
+    assert!(!app.archive.open && rx.try_recv().is_err());
+    assert_eq!(app.draft.text, "保留未发出的文字");
+}
+
+#[test]
+fn sidebar_trash_waits_for_the_matching_receipt_before_offering_undo_in_both_event_orders() {
+    use crate::bridge::Trash;
+    for event_first in [true, false] {
+        let ctx = Context::default();
+        let (mut app, rx, tx, _dir) = test_app(&ctx);
+        app.home = json!({"ready":true});
+        app.chat.state = json!({"id":"a","title":"original"});
+        app.draft.text = "my unsent question".into();
+        app.review_removal("a".into());
+        let Ok((0, Action::Trash(preview))) = rx.try_recv() else {
+            panic!()
+        };
+        let entry = json!({"id":"a", "title":"核对新版标题", "revision":"first", "project":"/path"});
+        tx.send((0, Update::Trash(preview, Ok(entry)))).unwrap();
+        frame(&ctx, &mut app, vec![]);
+        let review = frame(&ctx, &mut app, vec![]);
+        assert!(review.has("核对新版标题") && review.has("/path") && rx.try_recv().is_err());
+        click(&ctx, &mut app, review.get("确认移入").center());
+        let op = Trash::Move("a".into(), "first".into());
+        assert!(matches!(rx.try_recv(), Ok((0, Action::Trash(sent))) if sent == op));
+        let event = || tx.send((0, Update::Event(json!({"type":"deleted"})))).unwrap();
+        if event_first {
+            event();
+            let waiting = frame(&ctx, &mut app, vec![]);
+            assert!(waiting.has("正在移到废纸篓") && !waiting.has("已移到废纸篓"));
+            assert!(rx.try_recv().is_err());
+        }
+        let moved = json!({"ok":true,"trash":{"id":"a","revision":"receipt"}});
+        tx.send((0, Update::Trash(op, Ok(moved)))).unwrap();
+        if !event_first {
+            event();
+        }
+        let notice = frame(&ctx, &mut app, vec![]);
+        assert!(matches!(rx.try_recv(), Ok((1, Action::Home(None)))));
+        assert!(app.chat.state.is_null() && app.error.is_empty());
+        assert!(app.drafts.values().any(|d| d.draft.text == "my unsent question"));
+        assert!(notice.has("已移到废纸篓"));
+        tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+        let notice = frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, notice.get("撤销").center());
+        let op = Trash::Undo("a".into(), "receipt".into());
+        assert!(matches!(rx.try_recv(), Ok((1, Action::Trash(sent))) if sent == op));
+        app.draft.text = "另一段草稿".into();
+        tx.send((1, Update::Trash(op, Ok(json!({"id":"a"}))))).unwrap();
+        let restored = frame(&ctx, &mut app, vec![]);
+        assert!(restored.has("已恢复会话") && restored.has("打开会话"));
+        assert_eq!(app.draft.text, "另一段草稿");
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
+fn stale_trash_reviews_cannot_reenable_confirmation_or_apply_a_failed_request_twice() {
+    use crate::bridge::Trash;
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"active"});
+    app.draft.text = "another message".into();
+    app.review_removal("b".into());
+    let Ok((0, Action::Trash(first))) = rx.try_recv() else {
+        panic!()
+    };
+    frame(&ctx, &mut app, vec![]);
+    let checking = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, checking.get("取消").center());
+    app.review_removal("b".into());
+    let Ok((0, Action::Trash(second))) = rx.try_recv() else {
+        panic!()
+    };
+    let preview = json!({"id":"b","title":"other","revision":"r"});
+    tx.send((0, Update::Trash(first, Ok(preview.clone())))).unwrap();
+    let still_checking = frame(&ctx, &mut app, vec![]);
+    assert!(still_checking.has("正在核对会话") && !still_checking.has("确认移入"));
+    tx.send((0, Update::Trash(second, Ok(preview)))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let reviewed = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, reviewed.get("确认移入").center());
+    let op = Trash::Move("b".into(), "r".into());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Trash(sent))) if sent == op));
+    tx.send((0, Update::Trash(op, Err("会话有更新".into())))).unwrap();
+    let failed = frame(&ctx, &mut app, vec![]);
+    assert!(failed.has("会话有更新") && !failed.has("确认移入") && !failed.has("撤销"));
+    assert_eq!(app.chat.state["id"], "active");
+    assert_eq!(app.draft.text, "another message");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn sidebar_trash_does_not_offer_to_remove_a_busy_or_waiting_conversation() {
+    for state in [json!({"busy":true}), json!({"pendingInteraction":true})] {
+        let ctx = Context::default();
+        let (mut app, rx, tx, _dir) = test_app(&ctx);
+        app.home = json!({"ready":true});
+        let mut item = json!({"id":"active","title":"当前工作","updated":100});
+        item.as_object_mut().unwrap().extend(state.as_object().unwrap().clone());
+        tx.send((0, Update::Tasks(Ok(json!({"items":[item]}))))).unwrap();
+        let menu = session_context(&ctx, &mut app, "当前工作");
+        click(&ctx, &mut app, menu.get("移到废纸篓…").center());
+        assert!(!app.archive.open && rx.try_recv().is_err());
+    }
 }

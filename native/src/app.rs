@@ -374,6 +374,37 @@ impl App {
         self.dispatch(action)
     }
 
+    fn session_removed(&mut self, elsewhere: bool) {
+        self.recovering = false;
+        self.reject_pending();
+        self.leave_draft();
+        self.loading = true;
+        self.chat = Conversation::default();
+        self.navigation = Default::default();
+        self.queue_open = false;
+        self.branch = None;
+        self.album = Album::default();
+        self.preview = None;
+        self.editor = None;
+        self.models = Default::default();
+        self.archive = Archive::default();
+        self.title.clear();
+        self.rename = None;
+        self.group.clear();
+        self.linked = None;
+        self.cwd = None;
+        if !self.workbench.prevent_leave() {
+            self.workbench = Workbench::default();
+        }
+        let _ = self.cards.leave();
+        if elsewhere {
+            self.error = "该会话已在其他窗口中被删除".into();
+        } else {
+            self.error.clear();
+        }
+        self.dispatch(Action::Home(None));
+    }
+
     fn updates(&mut self, ctx: &Context) {
         self.drawings.poll(ctx);
         self.album.tick_and_retry(&self.loader);
@@ -505,32 +536,7 @@ impl App {
                         "returned" => {
                             self.return_event(data, "texts", "images");
                         }
-                        "deleted" => {
-                            self.recovering = false;
-                            self.reject_pending();
-                            self.leave_draft();
-                            self.loading = true;
-                            self.chat = Conversation::default();
-                            self.navigation = Default::default();
-                            self.queue_open = false;
-                            self.branch = None;
-                            self.album = Album::default();
-                            self.preview = None;
-                            self.editor = None;
-                            self.models = Default::default();
-                            self.archive = Archive::default();
-                            self.title.clear();
-                            self.rename = None;
-                            self.group.clear();
-                            self.linked = None;
-                            self.cwd = None;
-                            if !self.workbench.prevent_leave() {
-                                self.workbench = Workbench::default();
-                            }
-                            let _ = self.cards.leave();
-                            self.error = "该会话已在其他窗口中被删除".into();
-                            self.dispatch(Action::Home(None));
-                        }
+                        "deleted" => self.observed_removal(),
                         _ => {}
                     }
                 }
@@ -538,11 +544,7 @@ impl App {
                 #[cfg(feature = "window-test")]
                 Update::Settings(data) => self.probe.settings = data,
                 Update::Archived(reply) => self.archive.receive(reply),
-                Update::Trash(op, reply) => {
-                    if self.archive.trash.receive(op, reply) {
-                        self.next_poll = Instant::now();
-                    }
-                }
+                Update::Trash(op, reply) => self.handle_trash(op, reply),
                 Update::Models(reply) => self.models.receive(reply),
                 Update::Inspection(generation, result) => self.workbench.receive(generation, result),
                 Update::PreviewImage(ticket, picture) => self.workbench.picture(ticket, picture),
@@ -773,6 +775,7 @@ impl App {
 
     fn composer(&mut self, ui: &mut Ui) {
         self.export.receipt(ui);
+        self.removal_notice(ui);
         if !self.error.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 let auth_hint = self.error == LOGIN_HINT || self.error.starts_with("Not signed in");

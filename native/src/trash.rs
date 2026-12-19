@@ -77,6 +77,7 @@ impl View {
         }
         self.pending = None;
         match op {
+            Trash::Preview(..) | Trash::Move(..) | Trash::Undo(..) => return false,
             Trash::List => {
                 self.list = List::receive(reply, "items");
                 self.filter = Filter::default();

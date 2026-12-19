@@ -83,6 +83,8 @@ pub(super) fn error_label(ui: &mut Ui, error: &str) {
         .on_hover_text(error);
 }
 
+#[path = "removal.rs"]
+mod removal;
 #[path = "trash.rs"]
 mod trash;
 
@@ -90,6 +92,7 @@ mod trash;
 pub(super) struct Archive {
     pub open: bool,
     pub trash: trash::View,
+    removals: removal::State,
     pub list: List,
     filter: Filter,
 }
@@ -179,7 +182,7 @@ fn list_height(ui: &Ui) -> f32 {
 
 impl App {
     pub(super) fn archive_panel(&mut self, ctx: &Context) {
-        if !self.archive.open {
+        if !self.archive.open || self.removal_dialog(ctx) {
             return;
         }
         let mut action = None;
