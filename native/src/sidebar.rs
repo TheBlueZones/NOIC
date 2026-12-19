@@ -109,7 +109,7 @@ pub(super) struct ProjectDialog {
 
 enum Entry<'a> {
     Project(&'a str, usize),
-    Session(&'a Value, Status, Option<&'a str>, bool),
+    Session(&'a Value, Status, Option<&'a str>, bool, Option<usize>),
 }
 
 pub(super) const PAGE: usize = 5;
@@ -167,7 +167,7 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
     let id = ui.id();
     let project = matches!(entry, Entry::Project(..));
     let (_, mut rect) = ui.allocate_space(vec2(ui.available_width(), 32.));
-    if matches!(entry, Entry::Session(_, _, _, true)) {
+    if matches!(entry, Entry::Session(_, _, _, true, _)) {
         rect.min.x += 18.;
     }
     let mut body = rect;
@@ -222,15 +222,23 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
     }
     let (title, meta) = match entry {
         Entry::Project(name, count) => (name, Some(count.to_string())),
-        Entry::Session(session, status, workspace, _) => {
+        Entry::Session(session, status, workspace, _, shortcut) => {
             let title = text(&session["title"]);
             let center = rect.left_center() + vec2(12., 0.);
             status_dot(ui, center, status);
-            let info = match status {
-                Status::Failed | Status::Waiting => status.title().to_owned(),
-                _ if session["pinned"] == true && workspace.is_none() => "◆".to_owned(),
-                _ if session["updated"].is_number() => recent::age(session),
-                _ => String::new(),
+            let info = if let Some(n) = shortcut {
+                if cfg!(target_os = "macos") {
+                    format!("⌘{n}")
+                } else {
+                    format!("Ctrl+{n}")
+                }
+            } else if session["pinned"] == true
+                && workspace.is_none()
+                && !matches!(status, Status::Waiting | Status::Failed)
+            {
+                "◆".to_owned()
+            } else {
+                status.label(session)
             };
             (if title.is_empty() { "新会话" } else { title }, Some(info))
         }
@@ -239,17 +247,24 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
     if show_menu {
         end = body.right() - 3.;
     } else if let Some(meta) = meta {
+        let tone = match entry {
+            Entry::Session(_, Status::Failed, ..) => ui.visuals().error_fg_color,
+            Entry::Session(_, Status::Waiting, ..) => ui.visuals().warn_fg_color,
+            Entry::Session(_, Status::Unread, ..) => p.accent,
+            Entry::Session(_, Status::Running, ..) => p.soft,
+            _ => p.muted,
+        };
         let number = ui.painter().text(
             rect.right_center() - vec2(8., 0.),
             Align2::RIGHT_CENTER,
             meta,
             FontId::proportional(11.5),
-            p.faint,
+            tone,
         );
         end = number.left() - 8.;
     }
     if !show_menu
-        && let Entry::Session(_, _, Some(name), _) = &entry
+        && let Entry::Session(_, _, Some(name), _, None) = &entry
         && !name.is_empty()
     {
         let g = egui::WidgetText::from(RichText::new(*name).size(11.)).into_galley(
@@ -265,7 +280,7 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
     }
     let inset = match entry {
         Entry::Project(..) => 29.,
-        Entry::Session(_, _, _, true) => 24.,
+        Entry::Session(_, _, _, true, _) => 24.,
         _ => 23.,
     };
     let left = rect.left_center() + vec2(inset, 0.);
@@ -304,10 +319,23 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
         egui::Popup::menu(&more).show(menu);
     }
     let clicked = row.clicked();
-    if let Entry::Session(_, status, _, _) = entry
+    if let Entry::Session(task, status, ..) = entry
         && status != Status::Idle
     {
-        row.on_hover_text(format!("{title} · {}", status.title()));
+        let mut detail = format!("{title} · {}", status.title());
+        if status == Status::Running {
+            if let Some(duration) = recent::elapsed(task) {
+                detail.push_str(&format!(" · {duration}"));
+            }
+            let label = text(&task["doing"]["label"]);
+            if !label.is_empty() {
+                detail.push_str(&format!("\n{label}"));
+            }
+            if let (Some(steps), Some(commands)) = (task["steps"].as_u64(), task["commands"].as_u64()) {
+                detail.push_str(&format!("\n会话累计 {steps} 次模型调用 · {commands} 条命令"));
+            }
+        }
+        row.on_hover_text(detail);
     } else if clipped {
         row.on_hover_text(title);
     } else if project {
@@ -325,7 +353,7 @@ fn session_link(ui: &mut Ui, row: &Value, state: &Value) -> bool {
         };
         tree_row(
             ui,
-            Entry::Session(row, status, None, false),
+            Entry::Session(row, status, None, false, None),
             row["id"] == state["id"],
             None::<fn(&mut Ui)>,
         )
@@ -410,12 +438,54 @@ fn project_menu(ui: &mut Ui, edit: &mut Option<ProjectDialog>, name: &str) {
     }
 }
 
+fn number_shortcuts(ui: &Ui) -> (bool, Option<usize>) {
+    const KEYS: [Key; 9] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    if egui::Popup::is_any_open(ui.ctx()) || ui.memory(|m| m.top_modal_layer().is_some()) {
+        return (false, None);
+    }
+    ui.input_mut(|input| {
+        let mut jump = None;
+        input.events.retain(|e| {
+            if let egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                repeat: false,
+                ..
+            } = e
+                && modifiers.matches_exact(egui::Modifiers::COMMAND)
+                && let Some(index) = KEYS.iter().position(|k| k == key)
+            {
+                jump = Some(index + 1);
+                return false;
+            }
+            true
+        });
+        (
+            jump.is_some() || input.modifiers.matches_exact(egui::Modifiers::COMMAND),
+            jump,
+        )
+    })
+}
+
 impl App {
     pub(super) fn poll_sessions(&mut self, ctx: &Context) {
         let now = Instant::now();
         if self.next_poll <= now && !self.disconnected && !self.loading {
             self.dispatch(Action::Tasks);
-            self.next_poll = now + Duration::from_secs(12);
+            let active = rows(&self.tasks["items"]).iter().any(|task| task["busy"] == true);
+            let seconds = if active && ctx.input(|i| i.focused) { 3 } else { 12 };
+            self.next_poll = now + Duration::from_secs(seconds);
         }
         if !self.disconnected {
             ctx.request_repaint_after(
@@ -577,8 +647,26 @@ impl App {
                         }
                         // A pinned item can also occur in recent sessions and the project tree.
                         let mut highlighted = false;
+                        let (reveal, jump) = if self.loading
+                            || self.sending
+                            || self.cards.editing()
+                            || self.workbench.is_open()
+                            || self.search_open
+                            || self.disconnected
+                        {
+                            (false, None)
+                        } else {
+                            number_shortcuts(ui)
+                        };
+                        let mut slots = Vec::new();
                         let mut session = |ui: &mut Ui, row: &Value, state: Status, workspace, nested, idea| {
                             let id = text(&row["id"]);
+                            let number = if reveal && slots.len() < 9 && !slots.iter().any(|s| s == id) {
+                                slots.push(id.to_owned());
+                                Some(slots.len())
+                            } else {
+                                None
+                            };
                             ui.push_id(id, |ui| {
                                 let menu = |ui: &mut Ui| {
                                     let pinned = row["pinned"] == true;
@@ -600,13 +688,15 @@ impl App {
                                         }
                                     }
                                 };
-                                let entry = Entry::Session(row, state, workspace, nested);
+                                let entry = Entry::Session(row, state, workspace, nested, number);
                                 let y = ui.next_widget_position().y + 16.;
                                 let selected = !highlighted
                                     && self.chat.state["id"] == id
                                     && ui.clip_rect().y_range().contains(y);
                                 highlighted |= selected;
-                                if tree_row(ui, entry, selected, Some(menu)).0 {
+                                if tree_row(ui, entry, selected, Some(menu)).0
+                                    || (number.is_some() && number == jump && self.chat.state["id"] != id)
+                                {
                                     open = Some((id.to_owned(), idea));
                                 }
                             });
@@ -644,12 +734,21 @@ impl App {
                                         changed |=
                                             ui.checkbox(&mut self.history.show_workspace, "显示项目名").changed();
                                         ui.weak("待处理、运行中和未读全部显示");
+                                        ui.weak(if cfg!(target_os = "macos") {
+                                            "按住 ⌘ 查看切换键，⌘1–9 打开会话"
+                                        } else {
+                                            "按住 Ctrl 查看切换键，Ctrl+1–9 打开会话"
+                                        });
                                     });
                                 });
                             });
                             if !self.history.collapsed {
                                 ui.push_id("recent", |ui| {
+                                    let filter = recent::filters(ui, &recent_rows);
                                     for (row, state) in &recent_rows {
+                                        if !filter.includes(*state) {
+                                            continue;
+                                        }
                                         let group = self.projects.group(text(&row["id"]));
                                         let name = if !group.is_empty() {
                                             group

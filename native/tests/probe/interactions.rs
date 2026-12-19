@@ -510,3 +510,81 @@ fn test_snapshot_invalid_or_interrupted_records_never_offer_a_comparison() {
         assert!(!view.has("核对当前文件"));
     }
 }
+
+#[test]
+fn recent_filters_leave_the_project_tree_intact_and_cleared_failures_are_still_identifiable() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    let now = std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs_f64();
+    let mut tasks = json!({"items":[
+        {"id":"run","title":"Project A","busy":true,"updated":100,"since":now-129.,
+            "doing":{"kind":"command","text":"not for display","label":"检查运费"}},
+        {"id":"todo","title":"Check this","status":"waiting","updated":101},
+        {"id":"fail","title":"Test failure","status":"error","seen":1,"updated":180},
+        {"id":"done","title":"Test done","seen":1,"updated":160},
+        {"id":"old","title":"Previous","updated":8}
+    ]});
+    tx.send((0, Update::Tasks(Ok(tasks.clone())))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let all = frame(&ctx, &mut app, vec![]);
+    assert!(all.has("执行 2m") && all.has("需处理 2") && all.has("未读 1"));
+    assert!(!all.has("not for display"));
+    let filtered = click(&ctx, &mut app, all.get("运行中 1").center());
+    assert!(filtered.get("Project A").top() < filtered.get("项目").top());
+    assert!(filtered.get("Test failure").top() > filtered.get("项目").top());
+    let attention = click(&ctx, &mut app, filtered.get("需处理 2").center());
+    assert!(attention.get("Test failure").top() < attention.get("项目").top());
+    assert!(attention.get("Project A").top() > attention.get("项目").top());
+    tasks["items"][1]["status"] = json!("replied");
+    tasks["items"][2]["seen"] = json!(180);
+    tx.send((0, Update::Tasks(Ok(tasks)))).unwrap();
+    let cleared = frame(&ctx, &mut app, vec![]);
+    assert!(cleared.has("失败"));
+    assert!(cleared.get("Project A").top() < cleared.get("项目").top());
+}
+
+#[test]
+fn visible_chat_explains_folder_contention_and_actual_context_without_showing_unknown_usage() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([{"type":"user","n":0,"text":"test"}])));
+    app.tasks = json!({"items":[{"id":"s1","active_peers":2},{"id":"s2","active_peers":4}]});
+    app.chat.state["model"] = json!("test-model");
+    app.chat.state["context_window"] = json!(100_000);
+    app.chat.state["context_tokens"] = json!(72_300);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("同一目录还有 2 个会话在运行"));
+    assert!(view.has("上下文 72%"));
+    app.chat.state["context_window"] = json!(0);
+    app.tasks["items"][0]["active_peers"] = json!(0);
+    let empty = frame(&ctx, &mut app, vec![]);
+    assert!(!empty.has("同一目录") && !empty.has("上下文"));
+}
+
+#[test]
+fn number_shortcuts_follow_the_visible_order_once_per_session_and_park_the_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.chat.state = json!({"id":"old"});
+    app.tasks = json!({"items":[
+        {"id":"running","title":"Active","updated":999.,"busy":true},
+        {"id":"old","title":"Old","updated":11.},
+        {"id":"ignored","title":"Archived","archived":true,"pinned":true},
+        {"id":"pinned","title":"Starred","pinned":true,"updated":10.}
+    ]});
+    app.draft.text = "not sent".into();
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![key(Key::Num2, Modifiers::NONE)]);
+    assert!(rx.try_recv().is_err());
+    let mut release = key(Key::Num2, Modifiers::NONE);
+    if let Event::Key { pressed, .. } = &mut release {
+        *pressed = false;
+    }
+    frame(&ctx, &mut app, vec![release]);
+    frame(&ctx, &mut app, vec![key(Key::Num2, Modifiers::COMMAND)]);
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Open(id))) if id == "running"));
+    assert!(app.draft.is_empty());
+    assert_eq!(app.drafts.get("old").unwrap().text, "not sent");
+    assert!(rx.try_recv().is_err());
+}

@@ -37,7 +37,120 @@ pub(super) enum Status {
     Idle,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Filter {
+    #[default]
+    All,
+    Running,
+    Attention,
+    Unread,
+}
+
+impl Filter {
+    pub(super) fn includes(self, status: Status) -> bool {
+        match self {
+            Self::All => true,
+            Self::Running => status == Status::Running,
+            Self::Attention => matches!(status, Status::Waiting | Status::Failed),
+            Self::Unread => status == Status::Unread,
+        }
+    }
+}
+
+pub(super) fn filters(ui: &mut Ui, items: &[(&Value, Status)]) -> Filter {
+    let key = ui.id().with("activity-filter");
+    let mut chosen: Filter = ui.data(|d| d.get_temp(key)).unwrap_or_default();
+    let count = |kind: Filter| items.iter().filter(|(_, s)| kind.includes(*s)).count();
+    if count(chosen) == 0 {
+        chosen = Filter::All;
+    }
+    let options = [
+        (Filter::Running, "运行中"),
+        (Filter::Attention, "需处理"),
+        (Filter::Unread, "未读"),
+    ];
+    if chosen != Filter::All || items.iter().any(|(_, s)| *s != Status::Idle) && items.len() > 1 {
+        let p = ripple::palette(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.spacing_mut().button_padding = vec2(5., 3.);
+            for (kind, name) in [(Filter::All, "全部")].into_iter().chain(options) {
+                let n = count(kind);
+                if n == 0 {
+                    continue;
+                }
+                let label = if kind == Filter::All {
+                    name.into()
+                } else {
+                    format!("{name} {n}")
+                };
+                let tone = if chosen == kind { p.ink } else { p.muted };
+                let button = Button::new(RichText::new(label).size(11.5).color(tone))
+                    .corner_radius(6)
+                    .fill(if chosen == kind { p.tint } else { p.side });
+                let response = ui.add(button);
+                if response.clicked() {
+                    chosen = if chosen == kind { Filter::All } else { kind };
+                }
+                if kind == Filter::Attention {
+                    response.on_hover_text("待处理和未读的失败会话");
+                }
+            }
+        });
+    }
+    ui.data_mut(|d| d.insert_temp(key, chosen));
+    chosen
+}
+
+pub(in crate::app) fn elapsed(row: &Value) -> Option<String> {
+    let since = row["since"].as_f64()?;
+    let now = SystemTime::UNIX_EPOCH.elapsed().ok()?.as_secs_f64();
+    if since <= 0. || since > now {
+        return None;
+    }
+    let seconds = (now - since) as u64;
+    Some(match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        _ => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
+    })
+}
+
+pub(super) fn issue(row: &Value) -> Option<&'static str> {
+    Some(match text(&row["status"]) {
+        "error" | "failed" => "失败",
+        "interrupted" => "已停止",
+        "stopped_refusal" => "已拒绝",
+        "context_full" => "上下文已满",
+        "stopped_max_turns" | "stopped_max_cost" | "stopped_usage_limit" => "达到上限",
+        _ => return None,
+    })
+}
+
 impl Status {
+    pub(super) fn label(self, row: &Value) -> String {
+        if self == Self::Running {
+            let phase = match text(&row["doing"]["kind"]) {
+                "command" | "tool" => "执行",
+                "thinking" => "思考",
+                "writing" => "回复",
+                "retrying" => "重试",
+                "compacting" => "整理",
+                _ => "运行",
+            };
+            return match elapsed(row) {
+                Some(time) => format!("{phase} {time}"),
+                None => format!("{phase}中"),
+            };
+        }
+        match self {
+            Self::Waiting | Self::Unread => self.title().to_owned(),
+            _ if issue(row).is_some() => issue(row).unwrap_or_default().to_owned(),
+            _ if row["updated"].is_number() => age(row),
+            _ => String::new(),
+        }
+    }
+
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::Waiting => "待处理",
@@ -129,13 +242,12 @@ impl History {
     }
 
     pub(super) fn status(&self, row: &Value) -> Status {
-        let state = text(&row["status"]);
-        if state == "waiting" || row["pendingInteraction"] == true {
+        if row["status"] == "waiting" || row["pendingInteraction"] == true {
             Status::Waiting
         } else if row["busy"] == true {
             Status::Running
         } else if self.seen.get(text(&row["id"])).is_some_and(|t| updated(row) > *t) {
-            if matches!(state, "error" | "failed" | "interrupted" | "stopped_refusal") {
+            if issue(row).is_some() {
                 Status::Failed
             } else {
                 Status::Unread

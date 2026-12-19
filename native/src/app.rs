@@ -724,6 +724,7 @@ impl App {
 
     fn footer(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("input")
+            .default_height(168.)
             .show_separator_line(false)
             .frame(
                 Frame::new()
@@ -758,6 +759,16 @@ impl App {
                     self.error.clear();
                 }
             });
+        }
+        if self.chat.state["id"].is_string()
+            && let Some(row) = rows(&self.tasks["items"])
+                .iter()
+                .find(|t| t["id"] == self.chat.state["id"])
+            && let Some(count) = row["active_peers"].as_u64().filter(|n| *n > 0)
+        {
+            let note = format!("同一目录还有 {count} 个会话在运行");
+            ui.label(RichText::new(note).color(ui.visuals().warn_fg_color).size(12.5))
+                .on_hover_text("并行编辑可能发生冲突。需要隔离改动时，请使用独立的 Git 工作树。");
         }
         if self.cwd.is_some() && self.chat.state.is_null() {
             self.directory(ui);
@@ -925,8 +936,29 @@ impl App {
             Some(status) => format!("{status}　·　{keys}"),
             None => keys.to_owned(),
         };
-        ui.add(egui::Label::new(RichText::new(&hint).size(11.5).color(self.palette.faint)).truncate())
-            .on_hover_text(hint);
+        let state = &self.chat.state;
+        let used = state["context_tokens"].as_u64().unwrap_or_default();
+        let window = state["context_window"].as_u64().unwrap_or_default();
+        ui.horizontal(|ui| {
+            let info = used > 0 && window > 0;
+            let width = (ui.available_width() - if info { 98. } else { 0. }).max(1.);
+            ui.allocate_ui(vec2(width, 15.), |ui| {
+                ui.add(egui::Label::new(RichText::new(&hint).size(11.5).color(self.palette.muted)).truncate())
+                    .on_hover_text(hint);
+            });
+            if info {
+                let percent = (u128::from(used) * 100 / u128::from(window)).min(100);
+                let tone = if percent >= 90 {
+                    ui.visuals().warn_fg_color
+                } else {
+                    self.palette.muted
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("上下文 {percent}%")).size(11.5).color(tone))
+                        .on_hover_text(format!("上次请求使用 {used} / {window} 个 token"));
+                });
+            }
+        });
         if !self.drawings.note.is_empty() && ui.small_button(format!("{}  ×", self.drawings.note)).clicked() {
             self.drawings.note.clear();
         }

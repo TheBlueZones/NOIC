@@ -539,3 +539,29 @@ def test_compaction_settings_defaults_validation_and_current_session(client):
     finally:
         controller.busy = False
     assert controller.agent.meta["model_calls"] == 0
+
+
+def test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder(client, tmp_path):
+    from test_no_project import record
+    first, second = create(client), create(client)
+    # Identical display names in unrelated parent directories must not trigger a warning.
+    separate = tmp_path / "other" / "project"
+    separate.mkdir(parents=True)
+    session.set_trust(separate, True)
+    third = client.request("/api/sessions", {"cwd": str(separate)})[1]["id"]
+    alias = tmp_path / "alias"
+    alias.symlink_to(client.hub.cwd)
+    fourth = client.request("/api/sessions", {"cwd": str(alias)})[1]["id"]
+    for sid in [first, second, third, fourth]:
+        record(client.hub.controller(sid).dir, sid)
+    active = [client.hub.controller(sid) for sid in [second, third, fourth]]
+    try:
+        for controller in active:
+            controller.busy = True
+        tasks = get(client, "tasks")[1]["items"]
+        assert {t["id"]: t["active_peers"] for t in tasks} == {first: 2, second: 1, third: 0, fourth: 1}
+        assert not any("workdir" in t or "cwd" in t for t in tasks)
+    finally:
+        for controller in active:
+            controller.busy = False
+    assert all(t["active_peers"] == 0 for t in get(client, "tasks")[1]["items"])

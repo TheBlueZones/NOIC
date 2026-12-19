@@ -961,7 +961,10 @@
         const project = s.project === "No project" ? tr("Conversation", "对话") : s.project;
         const progress = s.busy ? [s.steps ? tr(`${s.steps} steps`, `${s.steps} 步`) : "",
           s.commands ? tr(`${s.commands} commands`, `${s.commands} 条命令`) : ""] : [];
-        sub.textContent = [project, s.branch, modelLabel(s.model), ...progress].filter(Boolean).join(" · ");
+        const peers = s.active_peers > 0 ? tr(
+          `${s.active_peers} other session${s.active_peers === 1 ? "" : "s"} running here`,
+          `同一目录还有 ${s.active_peers} 个会话在运行`) : "";
+        sub.textContent = [peers, project, s.branch, modelLabel(s.model), ...progress].filter(Boolean).join(" · ");
         if (s.busy) {
           // what the conversation's own live line says: its latest step's description, kept while the model
           // thinks between steps; a command only when its step has none, as the conversation shows it

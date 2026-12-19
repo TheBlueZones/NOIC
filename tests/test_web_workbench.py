@@ -292,6 +292,24 @@ def test_files_shows_its_folder_as_steps_and_keeps_it_when_a_file_is_opened_and_
     assert not chrome_page.exceptions
 
 
+def test_activity_reports_another_session_running_in_the_same_directory(client, chrome_page):
+    from test_no_project import record
+    first, second = create(client), create(client)
+    for sid in (first, second):
+        c = client.hub.controller(sid)
+        record(c.dir, sid)
+        c.busy = True
+    try:
+        start(chrome_page, client, first)
+        chrome_page.eval("freehandWorkbench.open('tasks')")
+        chrome_page.wait_for("document.querySelectorAll('.act-card').length === 2")
+        assert chrome_page.eval("[...document.querySelectorAll('.act-card .act-sub')].every("
+                                "s => s.textContent.includes('1 other session running here'))")
+    finally:
+        for sid in (first, second):
+            client.hub.controller(sid).busy = False
+
+
 def test_activity_shows_what_runs_and_reviewing_folds_cards_away_with_undo(client, chrome_page):
     import time
     from test_no_project import record

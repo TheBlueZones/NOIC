@@ -456,6 +456,8 @@ class Workbench:
         if action in ("usage", "tasks"):
             from freehand import ui                 # here, not at the top: ui is heavy and imports half the package
             rows = []
+            folders: dict[str, list[dict]] = {}
+            resolved: dict[str, str] = {}
             seen = json.loads(workbench_state.read().get("noic.seen", "{}"))
             for s in self.hub.listed_sessions():
                 row = self.hub.row(s)
@@ -467,6 +469,15 @@ class Workbench:
                 if not row["busy"] and meta.get("status") == "running":
                     state = "interrupted"
                 config = read_json(s["path"] / "config.json")
+                folder = config.get("workdir") or s.get("cwd")
+                if action == "tasks" and isinstance(folder, str) and folder:
+                    if folder not in resolved:
+                        try:
+                            resolved[folder] = str(Path(folder).resolve())
+                        except (OSError, RuntimeError, ValueError):
+                            resolved[folder] = ""
+                    if resolved[folder]:
+                        folders.setdefault(resolved[folder], []).append(row)
                 service = ui.service_text(config, str(meta.get("auth") or ""))
                 row.update({"updated": s["updated"], "cost": meta.get("cost_usd", 0),
                             "cost_known": meta.get("cost_known", True), "model": config.get("model", ""),
@@ -482,6 +493,11 @@ class Workbench:
                                 "doing": c.doing if c and c.busy else None,
                                 "steps": live.get("model_calls", 0), "commands": live.get("bash_calls", 0)})
                 rows.append(row)
+            # The project label can be identical for unrelated clones. Share counts, not absolute paths.
+            for siblings in folders.values():
+                busy = sum(bool(row["busy"]) for row in siblings)
+                for row in siblings:
+                    row["active_peers"] = busy - int(bool(row["busy"]))
             return {"items": rows,
               "note": "Local session estimates, not a provider bill or remaining subscription quota."}
         if action == "limits":
