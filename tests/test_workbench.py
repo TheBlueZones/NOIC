@@ -182,6 +182,32 @@ def test_edit_text_keeps_encoding_mode_and_refuses_previous_revision(client):
     assert path.read_bytes() == b"\xef\xbb\xbf"
 
 
+@pytest.mark.parametrize("eol,bom", [("\r", False), ("\r\n", True), ("\n", True)])
+def test_save_as_uses_the_source_line_breaks_without_overwriting_an_existing_destination(client, eol, bom):
+    sid = create(client)
+    source = client.hub.cwd / "原文.txt"
+    dest = client.hub.cwd / "校样.txt"
+    original = ("一" + eol + "二" + eol).encode("utf-8-sig" if bom else "utf-8")
+    source.write_bytes(original)
+    _, base = get(client, "document", sid, path=source.name)
+    body = dict(path=dest.name, create=True, text=base["text"], eol=base["eol"], bom=base["bom"])
+    assert post(client, "document", sid, **body)[0] == 200
+    assert dest.read_bytes() == source.read_bytes() == original
+    body["text"] = "another edit"
+    assert post(client, "document", sid, **body)[0] == 409
+    assert dest.read_bytes() == original
+
+
+def test_new_document_validates_encoding_options_and_checks_converted_byte_size(client):
+    sid = create(client)
+    path = client.hub.cwd / "new.txt"
+    for options in ({"eol": "\n!"}, {"eol": None}, {"eol": []}, {"bom": "true"}, {"bom": 1}):
+        assert post(client, "document", sid, path=path.name, create=True, text="a\n", **options)[0] == 400
+    assert post(client, "document", sid, path=path.name, create=True, text="\n" * 999_999,
+                eol="\r\n", bom=True)[0] == 413
+    assert not path.exists()
+
+
 def test_editor_refuses_replaced_external_binary_and_busy_files(client, tmp_path):
     sid = create(client)
     folder = client.hub.cwd

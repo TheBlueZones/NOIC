@@ -164,7 +164,10 @@ def save_document(cwd: Path, data: dict) -> dict:
     conflict = "The file changed on disk. Copy your draft and reload before saving."
     if create:
         require(not path.exists(), "This file already exists. Choose a different name.", 409)
-        raw = text.encode()
+        eol = data.get("eol", "\n")
+        bom = data.get("bom", False)
+        require(eol in ("\n", "\r", "\r\n") and isinstance(bom, bool), "Invalid text encoding options.")
+        raw = text.replace("\n", eol).encode("utf-8-sig" if bom else "utf-8")
     else:
         original = read_document(path)
         require(original["revision"] == data.get("revision"), conflict, 409)
