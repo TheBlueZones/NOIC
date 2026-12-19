@@ -101,15 +101,36 @@ fn job(ui: &Ui, text: &str, lang: &str) -> LayoutJob {
 }
 
 pub fn read(ui: &mut Ui, text: &str, lang: &str, wrap: bool) {
+    read_marked(ui, text, lang, wrap, None);
+}
+
+pub fn read_marked(ui: &mut Ui, text: &str, lang: &str, wrap: bool, spot: Option<crate::highlight::Spot<'_>>) {
     let scroll = if wrap {
         egui::ScrollArea::vertical()
     } else {
         egui::ScrollArea::both()
     };
-    scroll.max_height(390.).auto_shrink([false, true]).show(ui, |ui| {
-        let code = egui::Label::new(job(ui, text.strip_suffix('\n').unwrap_or(text), lang)).selectable(true);
-        ui.add(if wrap { code.wrap() } else { code.extend() });
-    });
+    scroll
+        .animated(false)
+        .max_height(390.)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let code = job(ui, text.strip_suffix('\n').unwrap_or(text), lang);
+            let mode = if wrap {
+                egui::TextWrapMode::Wrap
+            } else {
+                egui::TextWrapMode::Extend
+            };
+            if let Some(spot) = spot {
+                if let Some(rect) = spot.label(ui, code, mode)
+                    && spot.reveal
+                {
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                }
+            } else {
+                ui.add(egui::Label::new(code).selectable(true).wrap_mode(mode));
+            }
+        });
 }
 
 pub fn edit(ui: &mut Ui, text: &mut String, lang: &str, id: egui::Id) {

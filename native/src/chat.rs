@@ -7,6 +7,7 @@ pub struct Conversation {
     pub state: Value,
     pub messages: Vec<Message>,
     pub generation: u64,
+    pub revision: u64,
     pub turns: Vec<Turn>,
     pub activity: String,
     streaming: bool,
@@ -146,6 +147,7 @@ impl Conversation {
 
     pub fn apply(&mut self, event: &Value) {
         let kind = text(&event["type"]);
+        self.revision = self.revision.wrapping_add(1);
         if self.streaming
             && matches!(
                 kind,

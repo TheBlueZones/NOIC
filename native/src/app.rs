@@ -24,12 +24,15 @@ mod navigation;
 mod queue;
 #[path = "quote.rs"]
 mod quote;
+#[path = "search.rs"]
+mod search;
 #[path = "sidebar.rs"]
 mod sidebar;
 #[path = "transcript.rs"]
 mod transcript;
 #[path = "turn_result.rs"]
 mod turn_result;
+use search::Field;
 use sidebar::{History, Projects};
 
 const COLUMN: f32 = 760.;
@@ -1108,10 +1111,8 @@ impl App {
                 }
                 let resume = self.navigation.layout.sync(ctx, &self.chat);
                 let latest = std::mem::take(&mut self.navigation.latest);
-                let target = self
-                    .navigation
-                    .jump
-                    .take()
+                let jump = self.navigation.jump.take();
+                let target = jump
                     .filter(|i| *i < self.chat.messages.len())
                     .map(|i| (i, self.navigation.layout.jump(i)))
                     .or(if latest { None } else { resume });
@@ -1134,17 +1135,19 @@ impl App {
                             .partition_point(|t| t.start <= window.first)
                             .saturating_sub(1);
                         let mut last_answer = branch::last_answer(&self.chat, turn);
+                        let mut reveal = None;
                         for (i, item) in self.chat.messages.iter().enumerate().skip(window.first) {
                             if !window.includes(ui, i) {
                                 break;
                             }
+                            let mut mark = search::Mark::new(&self.navigation.search, i, jump == Some(i));
                             let row = ui.push_id(i, |ui| match item {
                                 Message::User(body) => {
                                     let gap = if ui.available_width() >= 480. { 14. } else { 6. };
                                     if i > 0 {
                                         ui.add_space(gap);
                                     }
-                                    user_bubble(ui, body, &mut self.preview, |ui, preview| {
+                                    user_bubble(ui, body, &mut self.preview, &mut mark, |ui, preview| {
                                         self.album.pictures(ui, body, i, &mut self.bridge, preview);
                                     });
                                     ui.add_space(gap);
@@ -1154,28 +1157,33 @@ impl App {
                                     let body = ui
                                         .scope(|ui| {
                                             if parts.is_empty() {
-                                                regions.push(ui.label(raw).rect);
+                                                let line = ui.scope(|ui| mark.label(ui, Field::Body, raw));
+                                                regions.push(line.response.rect);
                                             }
                                             for (n, part) in parts.iter().enumerate() {
-                                                ui.push_id(n, |ui| match part {
+                                                let hit = mark.spot(Field::Part(n));
+                                                let area = ui.push_id(n, |ui| match part {
                                                     Part::Markdown(body) => {
-                                                        let rect = ui
-                                                            .scope(|ui| {
-                                                                crate::cards::markdown(
-                                                                    ui,
-                                                                    &mut self.markdown,
-                                                                    body,
-                                                                );
-                                                            })
-                                                            .response
-                                                            .rect;
-                                                        regions.push(rect);
+                                                        let block = ui.scope(|ui| {
+                                                            crate::cards::markdown(
+                                                                ui,
+                                                                &mut self.markdown,
+                                                                body,
+                                                                hit,
+                                                            )
+                                                        });
+                                                        regions.push(block.response.rect);
+                                                        block.inner
                                                     }
                                                     _ => {
                                                         let key = self.cards.block(i, n);
-                                                        self.cards.inline(ui, &mut self.drawings, key);
+                                                        self.cards.inline(ui, &mut self.drawings, key, hit);
+                                                        None
                                                     }
                                                 });
+                                                if hit.is_some() {
+                                                    mark.location = Some(area.inner.unwrap_or(area.response.rect));
+                                                }
                                             }
                                         })
                                         .response
@@ -1199,9 +1207,12 @@ impl App {
                                     self.selection.observe(ui, i, paragraph, &[paragraph], header_end);
                                 }
                                 Message::Note(message) => {
-                                    ui.weak(message);
+                                    mark.label(ui, Field::Body, RichText::new(message).weak());
                                 }
                             });
+                            if mark.reveal {
+                                reveal = mark.location;
+                            }
                             self.navigation.mark(ui, i, row.response.rect);
                             if turn < self.chat.turns.len() && i + 1 == self.chat.end(turn) {
                                 ui.push_id(("result", self.chat.turns[turn].number, turn), |ui| {
@@ -1220,11 +1231,14 @@ impl App {
                             ui.add_space(6.);
                             window.measure(ui, &mut self.navigation.layout, i);
                         }
-                        window.finish(ui, &mut self.navigation.layout);
+                        window.finish(ui, &mut self.navigation.layout, reveal.is_some());
                         if self.chat.busy() && !self.disconnected {
                             turn_status(ui, &self.chat, &mut self.queue_open);
                         }
-                        if latest {
+                        if let Some(rect) = reveal {
+                            ui.scroll_to_rect(rect.expand2(vec2(0., 34.)), Some(egui::Align::Min));
+                            ui.ctx().request_discard("bring find result into view");
+                        } else if latest {
                             ui.scroll_to_cursor(Some(egui::Align::Max));
                         }
                     });
@@ -1467,6 +1481,7 @@ fn user_bubble(
     ui: &mut Ui,
     message: &UserMessage,
     preview: &mut Option<Preview>,
+    mark: &mut search::Mark<'_>,
     pictures: impl FnOnce(&mut Ui, &mut Option<Preview>),
 ) -> egui::Response {
     let palette = ripple::palette(ui);
@@ -1520,14 +1535,17 @@ fn user_bubble(
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.label(RichText::new(format!("引用 {}", i + 1)).color(palette.accent).small());
-                            ui.add(egui::Label::new(RichText::new(&part.text).color(palette.muted)).wrap());
+                            mark.label(ui, Field::Quote(i), RichText::new(&part.text).color(palette.muted));
                         });
                     if let Some(comment) = &part.annotation {
-                        ui.add(egui::Label::new(comment).wrap());
+                        mark.label(ui, Field::Comment(i), comment);
                     }
                 }
                 if let Some(paragraph) = paragraph {
-                    ui.label(paragraph);
+                    let response = ui.label(paragraph.clone());
+                    if let Some(spot) = mark.spot(Field::Body) {
+                        mark.location = spot.paint(ui, &paragraph, response.rect.min);
+                    }
                 }
             })
             .response
@@ -1724,7 +1742,9 @@ mod tests {
                                 annotated,
                                 file.into(),
                             ] {
-                                let row = user_bubble(ui, &body.as_str().into(), &mut None, |_, _| {}).rect;
+                                let message = body.as_str().into();
+                                let mut mark = Default::default();
+                                let row = user_bubble(ui, &message, &mut None, &mut mark, |_, _| {}).rect;
                                 assert!((row.right() - right).abs() < 1., "misaligned bubble: {row:?}");
                                 assert!(row.left() - left >= width * 0.06);
                                 if body == "OK" {
@@ -1761,7 +1781,7 @@ mod tests {
                             image_count: count,
                             ..Default::default()
                         };
-                        let row = user_bubble(ui, &message, &mut None, |ui, preview| {
+                        let row = user_bubble(ui, &message, &mut None, &mut Default::default(), |ui, preview| {
                             album.pictures(ui, &message, count, &mut bridge, preview);
                         })
                         .rect;

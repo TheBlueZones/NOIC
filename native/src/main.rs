@@ -10,6 +10,7 @@ mod diagram;
 mod documents;
 mod drawings;
 mod flow;
+mod highlight;
 mod kroki;
 mod paste;
 mod ripple;

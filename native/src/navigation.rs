@@ -6,12 +6,13 @@ pub(super) struct Navigation {
     pub(super) layout: transcript::Layout,
     open: bool,
     query: String,
-    found: Option<usize>,
+    pub(super) search: search::Search,
     pub(super) jump: Option<usize>,
     pub(super) away: bool,
     pub(super) latest: bool,
     pub(super) current: usize,
     focus: bool,
+    previous_focus: Option<egui::Id>,
 }
 
 pub(super) fn question(user: &UserMessage) -> &str {
@@ -32,22 +33,15 @@ pub(super) fn question(user: &UserMessage) -> &str {
     }
 }
 
-fn matches(item: &Message, query: &str) -> bool {
-    let contains = |s: &str| s.to_lowercase().contains(query);
-    match item {
-        Message::User(user) => {
-            contains(clean_prompt(&user.text))
-                || user
-                    .annotations
-                    .iter()
-                    .any(|part| contains(&part.text) || part.annotation.as_deref().is_some_and(contains))
-        }
-        Message::Assistant(s, _) | Message::Note(s) => contains(s),
-        Message::Tools(_) => false,
-    }
-}
-
 impl Navigation {
+    fn close_find(&mut self, ctx: &Context) {
+        self.open = false;
+        self.search.clear();
+        if let Some(id) = self.previous_focus.take() {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+    }
+
     pub(super) fn controls(&mut self, ui: &mut Ui, chat: &Conversation) {
         if chat.messages.is_empty() {
             return;
@@ -62,6 +56,9 @@ impl Navigation {
             || (ui.memory(|m| m.top_modal_layer().is_none())
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)))
         {
+            if !self.open {
+                self.previous_focus = ui.memory(|memory| memory.focused());
+            }
             self.open = true;
             self.focus = true;
         }
@@ -92,7 +89,7 @@ impl Navigation {
                             .truncate();
                         if ui.add(action).on_hover_text(&preview).clicked() {
                             self.jump = Some(turn.start);
-                            self.found = None;
+                            self.search.clear();
                             self.open = false;
                             ui.close();
                         }
@@ -108,8 +105,7 @@ impl Navigation {
         if ctx.memory(|m| m.top_modal_layer().is_none())
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
         {
-            self.open = false;
-            self.found = None;
+            self.close_find(ctx);
             return;
         }
         egui::TopBottomPanel::top("find-in-chat")
@@ -125,6 +121,7 @@ impl Navigation {
                         let id = egui::Id::new("find-message");
                         let control = TextEdit::singleline(&mut self.query)
                             .id(id)
+                            .char_limit(1024)
                             .hint_text("查找当前对话")
                             .margin(egui::Margin::symmetric(9, 6))
                             .desired_width((ui.available_width() - 195.).max(72.));
@@ -132,54 +129,40 @@ impl Navigation {
                         // A toolbar click is outside this field. Let TextEdit handle it before claiming focus.
                         if std::mem::take(&mut self.focus) {
                             response.request_focus();
+                            if let Some(mut state) = TextEdit::load_state(ctx, id) {
+                                let end = egui::text::CCursor::new(self.query.chars().count());
+                                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    end,
+                                )));
+                                TextEdit::store_state(ctx, id, state);
+                            }
                         }
-                        let term = self.query.trim().to_lowercase();
-                        let hits: Vec<_> = if term.is_empty() {
-                            vec![]
-                        } else {
-                            chat.messages
-                                .iter()
-                                .enumerate()
-                                .filter_map(|(i, m)| matches(m, &term).then_some(i))
-                                .collect()
-                        };
+                        let first = self.search.sync(chat, &self.query);
                         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                        let count = hits.len();
-                        let mut choice = if response.changed() {
-                            0
-                        } else {
-                            self.found
-                                .and_then(|target| hits.iter().position(|n| *n == target))
-                                .unwrap_or(0)
-                        };
-                        ui.small(format!("{} / {count}", if count == 0 { 0 } else { choice + 1 }));
+                        let count = self.search.count();
+                        ui.small(format!("{} / {count}", self.search.current()));
                         let previous = tool(ui, "up", "上一个  Shift+Enter");
                         let next = tool(ui, "down", "下一个  Enter");
                         if enter || previous || next {
+                            let reverse = previous || (enter && ui.input(|i| i.modifiers.shift));
+                            self.search.step(chat, reverse);
                             response.request_focus();
                         }
-                        if count == 0 {
-                            self.found = None;
-                        } else if response.changed() || self.found.is_none() || enter || previous || next {
-                            if previous || (enter && ui.input(|i| i.modifiers.shift)) {
-                                choice = (choice + count - 1) % count;
-                            } else if next || enter {
-                                choice = (choice + 1) % count;
-                            }
-                            self.found = Some(hits[choice]);
-                            self.jump = self.found;
+                        if first || enter || previous || next {
+                            self.jump = self.search.row();
                         }
                         if tool(ui, "close", "关闭查找  Esc") {
-                            self.open = false;
-                            self.found = None;
+                            self.close_find(ctx);
                         }
                     });
+                    self.search.preview(ui, chat);
                 })
             });
     }
 
     pub(super) fn mark(&self, ui: &Ui, index: usize, rect: egui::Rect) {
-        if self.open && self.found == Some(index) {
+        if self.open && self.search.row() == Some(index) {
             let x = rect.left() - 7.;
             ui.painter()
                 .vline(x, rect.y_range(), Stroke::new(2_f32, ripple::palette(ui).accent));
@@ -196,7 +179,7 @@ impl Navigation {
                 if ui.add(button).clicked() {
                     self.latest = true;
                     self.open = false;
-                    self.found = None;
+                    self.search.clear();
                     self.jump = None;
                     ui.ctx().request_repaint();
                 }

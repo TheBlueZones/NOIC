@@ -140,7 +140,7 @@ impl Window {
         layout.ends[index] = end;
     }
 
-    pub(super) fn finish(&self, ui: &mut Ui, layout: &mut Layout) {
+    pub(super) fn finish(&self, ui: &mut Ui, layout: &mut Layout, revealing: bool) {
         // Shift the untouched suffix once, even if many newly visible rows were measured.
         if self.delta != 0. {
             for next in &mut layout.ends[self.suffix..] {
@@ -151,7 +151,7 @@ impl Window {
         if gap > 0. {
             ui.add_space(gap);
         }
-        if self.shift.abs() > 0.1 && !self.tail {
+        if self.shift.abs() > 0.1 && !self.tail && !revealing {
             ui.scroll_with_delta(vec2(0., -self.shift));
             ui.ctx().request_discard("measured messages before reading position");
         }

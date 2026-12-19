@@ -3,6 +3,7 @@ use crate::chat::{Conversation, Message, text};
 use crate::diagram::{Drawing, Engine, Part};
 use crate::drawings::{Drawings, SAMPLES};
 use crate::flow::{Graph, Layout};
+use crate::highlight::{Block, Spot};
 use crate::ripple::{self, bar, caption, palette, tool};
 use crate::snippet;
 use eframe::egui::{self, Frame, RichText, Stroke, Ui, vec2};
@@ -16,7 +17,13 @@ use std::time::{Duration, Instant};
 
 // Keep each paragraph in a single selectable label. Splitting inline styles into separate widgets
 // would lose the line height on wraps and break a selection across bold and code runs.
-pub fn markdown(ui: &mut Ui, cache: &mut CommonMarkCache, source: &str) {
+pub fn markdown(
+    ui: &mut Ui,
+    cache: &mut CommonMarkCache,
+    source: &str,
+    spot: Option<Spot<'_>>,
+) -> Option<egui::Rect> {
+    let mut location = None;
     let common = |ui: &mut Ui, cache: &mut CommonMarkCache, text: &str| {
         CommonMarkViewer::new()
             .explicit_image_uri_scheme(true)
@@ -32,7 +39,7 @@ pub fn markdown(ui: &mut Ui, cache: &mut CommonMarkCache, source: &str) {
     // Reference links and footnotes can be defined outside the block being drawn.
     if parser.reference_definitions().iter().next().is_some() || source.contains("[^") {
         common(ui, cache, source);
-        return;
+        return None;
     }
     ui.spacing_mut().item_spacing.y = 10.;
     let mut block = Vec::new();
@@ -50,16 +57,24 @@ pub fn markdown(ui: &mut Ui, cache: &mut CommonMarkCache, source: &str) {
         }
         block.push(event);
         if depth == 0 {
-            ui.push_id(span.start, |ui| {
+            let mut selection = Block::new(spot, source, &span);
+            let area = ui.push_id(span.start, |ui| {
                 let mut draw = |ui: &mut Ui| {
-                    if prose(ui, &block).is_none() {
+                    if prose(ui, &block, &mut selection).is_none() {
                         // Preserve native link/image handling, lists, alerts and nested Markdown.
                         common(ui, cache, &source[span.clone()]);
                     }
+                    selection.rect
                 };
                 if matches!(block[0], Event::Start(Tag::Table(_))) {
                     // The table scrolls independently even when it contains interactive elements.
-                    egui::ScrollArea::horizontal().show(ui, draw);
+                    egui::ScrollArea::horizontal().animated(false).show(ui, |ui| {
+                        if let Some(rect) = draw(ui)
+                            && spot.is_some_and(|s| s.reveal)
+                        {
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        }
+                    });
                 } else {
                     if span.start > 0 && matches!(block[0], Event::Start(Tag::Heading { .. })) {
                         ui.add_space(10.);
@@ -67,12 +82,16 @@ pub fn markdown(ui: &mut Ui, cache: &mut CommonMarkCache, source: &str) {
                     draw(ui);
                 }
             });
+            if let Some(rect) = selection.target(area.response.rect) {
+                location = Some(rect);
+            }
             block.clear();
         }
     }
+    location
 }
 
-fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
+fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option<()> {
     let p = palette(ui);
     let [Event::Start(tag), content @ .., Event::End(_)] = events else {
         return None;
@@ -82,7 +101,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
             let size = [19., 17., 15.5, 14.5, 14.5, 14.5][*level as usize - 1];
             (size, size * 1.35, p.ink)
         }
-        Tag::Paragraph => (14.5, 24., p.ink),
+        Tag::Paragraph | Tag::List(_) => (14.5, 24., p.ink),
         Tag::BlockQuote(None) => (14.5, 24., p.muted),
         Tag::Table(columns) if !columns.is_empty() => (13.5, 21., p.ink),
         _ => return None,
@@ -97,6 +116,10 @@ fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
             Event::HardBreak => "\n",
             _ => {
                 match event {
+                    // Loose and nested lists still use CommonMark's full block renderer.
+                    Event::Start(Tag::Paragraph) if matches!(tag, Tag::List(_)) => return None,
+                    Event::Start(Tag::Item) if matches!(tag, Tag::List(_)) => {}
+                    Event::End(TagEnd::Item) if matches!(tag, Tag::List(_)) => cells.push(std::mem::take(&mut job)),
                     Event::Start(Tag::Paragraph | Tag::TableRow | Tag::TableCell)
                     | Event::End(TagEnd::TableRow) => {}
                     Event::End(TagEnd::Paragraph | TagEnd::TableCell) => cells.push(std::mem::take(&mut job)),
@@ -135,6 +158,30 @@ fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
         run.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
     }
     match tag {
+        Tag::List(first) => {
+            let gutter = first.map_or(12., |n| {
+                let last = n.saturating_add(cells.len().saturating_sub(1) as u64);
+                (last.to_string().len() as f32 + 1.) * 9.
+            });
+            ui.spacing_mut().item_spacing.y = 4.;
+            for (i, item) in cells.into_iter().enumerate() {
+                ui.horizontal_top(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(gutter, 24.), egui::Sense::hover());
+                    if let Some(n) = first {
+                        ui.painter().text(
+                            r.right_center(),
+                            egui::Align2::RIGHT_CENTER,
+                            format!("{}.", n.saturating_add(i as u64)),
+                            egui::FontId::proportional(14.5),
+                            p.ink,
+                        );
+                    } else {
+                        ui.painter().circle_filled(r.center(), 2., p.soft);
+                    }
+                    selection.label(ui, item, egui::TextWrapMode::Wrap);
+                });
+            }
+        }
         Tag::BlockQuote(_) => {
             let frame = Frame::new().inner_margin(egui::Margin {
                 left: 16,
@@ -143,7 +190,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
             let rect = frame
                 .show(ui, |ui| {
                     for paragraph in cells {
-                        ui.label(paragraph);
+                        selection.label(ui, paragraph, egui::TextWrapMode::Wrap);
                     }
                 })
                 .response
@@ -160,7 +207,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
             let rect = grid
                 .show(ui, |ui| {
                     for (i, cell) in cells.into_iter().enumerate() {
-                        ui.add(egui::Label::new(cell).extend());
+                        selection.label(ui, cell, egui::TextWrapMode::Extend);
                         if (i + 1) % columns.len() == 0 {
                             ui.end_row();
                             lines.push(ui.cursor().top() - 6.);
@@ -175,7 +222,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>]) -> Option<()> {
             ui.add_space(7.);
         }
         _ => {
-            ui.add(egui::Label::new(job).wrap());
+            selection.label(ui, job, egui::TextWrapMode::Wrap);
         }
     }
     Some(())
@@ -532,7 +579,7 @@ impl Cards {
         }
     }
 
-    pub fn inline(&mut self, ui: &mut Ui, drawings: &mut Drawings, key: Key) {
+    pub fn inline(&mut self, ui: &mut Ui, drawings: &mut Drawings, key: Key, spot: Option<Spot<'_>>) {
         self.load(key);
         let card = self.items.get_mut(&key).unwrap();
         let p = palette(ui);
@@ -622,7 +669,8 @@ impl Cards {
                     ui.set_min_width(ui.available_width());
                     // The centered reply has no intrinsic height. Give the inner scroller room to shrink to fit.
                     ui.set_max_height(390.);
-                    snippet::read(ui, &card.copy.source, &card.lang, card.wrap);
+                    let mark = spot.filter(|_| card.original == card.copy.source);
+                    snippet::read_marked(ui, &card.copy.source, &card.lang, card.wrap, mark);
                 });
             }
             if !card.error.is_empty() {
@@ -1008,7 +1056,7 @@ mod tests {
         let mut cache = CommonMarkCache::default();
         let source = "Before\n\n---\n\n- First\n- [Second](https://example.com)\n\n---\n\nAfter";
         let output = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source));
+            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None));
         });
         let rows = output
             .shapes
@@ -1037,7 +1085,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ripple::centered(ui, 300., |ui| {
                         assert_eq!(ui.available_width(), 300.);
-                        let reply = ui.scope(|ui| markdown(ui, &mut cache, &source));
+                        let reply = ui.scope(|ui| markdown(ui, &mut cache, &source, None));
                         assert!(reply.response.rect.width() <= 301.);
                     });
                 });
@@ -1161,7 +1209,7 @@ mod tests {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ripple::centered(ui, 820., |ui| {
                         let start = ui.cursor().top();
-                        cards.inline(ui, &mut drawings, key);
+                        cards.inline(ui, &mut drawings, key, None);
                         let h = ui.cursor().top() - start;
                         assert!((210.0..300.).contains(&h), "eight lines plus toolbar, got {h}");
                     });
