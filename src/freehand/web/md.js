@@ -1038,54 +1038,70 @@ function diffFiles(patch, path = "") {
   return files;
 }
 
-function diffHtml(patch, split = false, path = "") {
-  const files = diffFiles(patch, path);
-  // each line with its number (the new file's, or the old one's for a removed line): a click on the number
-  // comments on that line
-  const cell = (row, lang) => {
-    if (row === undefined) return '<div class="d-empty"></div>';
-    const { line, num } = row;
-    const cls = line.startsWith("@@") ? "d-hunk" : line.startsWith("+") ? "d-add"
-      : line.startsWith("-") ? "d-del" : "d-ctx";
-    if (line.startsWith("Binary files")) return '<div class="d-note">Binary file</div>';
-    if (!num && cls !== "d-hunk") return '<div class="d-note">' + esc(line) + "</div>";
-    const text = cls === "d-hunk" ? line : line.slice(1);
-    const body = cls === "d-hunk" ? esc(text) : lang ? highlight(text, lang) : esc(text);
-    const number = cls === "d-hunk" ? "" : `<span class="d-num" data-line="${num}" title="Comment on line ${num}"`
-      + ` role="button" tabindex="-1">${num}</span>`;
-    return `<div class="${cls}">${number}<span class="d-sign">${cls === "d-add" ? "+" : cls === "d-del" ? "−" : ""}`
-      + `</span><span class="d-text">${body || " "}</span></div>`;
-  };
-  return files.map((f) => {
-    const lang = langOf(f.path);
+// Line numbering and side-by-side alignment must happen before taking a page of the patch.
+function diffModel(patch, split = false, path = "") {
+  return diffFiles(patch, path).map((f) => {
     let oldNo = 0, newNo = f.first || 0;
-    const numbered = f.rows.map((line) => {
+    const numbered = f.rows.map((line, index) => {
       const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
-      if (hunk) { oldNo = +hunk[1]; newNo = +hunk[2]; return { line, num: 0 }; }
-      if (line.startsWith("+")) return { line, num: newNo++ };
-      if (line.startsWith("-")) return { line, num: oldNo++ };
-      if (line.startsWith(" ")) { oldNo++; return { line, num: newNo++ }; }
-      return { line, num: 0 };
+      if (hunk) { oldNo = +hunk[1]; newNo = +hunk[2]; return { index, line, num: 0 }; }
+      if (line.startsWith("+")) return { index, line, num: newNo++ };
+      if (line.startsWith("-")) return { index, line, num: oldNo++ };
+      if (line.startsWith(" ")) { oldNo++; return { index, line, num: newNo++ }; }
+      return { index, line, num: 0 };
     });
     const rows = [];
     for (let i = 0; i < numbered.length; i++) {
       const row = numbered[i], line = row.line;
-      if (!split) { rows.push(cell(row, lang)); continue; }
+      if (!split) { rows.push([row]); continue; }
       if (/^[+-]/.test(line)) {
         const removed = [], added = [];
         while (i < numbered.length && numbered[i].line.startsWith("-")) removed.push(numbered[i++]);
         while (i < numbered.length && numbered[i].line.startsWith("+")) added.push(numbered[i++]);
         i--;
         for (let n = 0; n < Math.max(removed.length, added.length); n++) {
-          rows.push(`<div class="d-pair">${cell(removed[n], lang)}${cell(added[n], lang)}</div>`);
+          rows.push([removed[n], added[n]]);
         }
-      } else if (line.startsWith(" ")) rows.push(`<div class="d-pair">${cell(row, lang)}${cell(row, lang)}</div>`);
-      else rows.push(cell(row, lang));
+      } else if (line.startsWith(" ")) rows.push([row, row]);
+      else rows.push([row]);
     }
-    const width = f.rows.reduce((longest, line) => Math.max(longest, [...line.slice(1)]
-      .reduce((n, ch) => n + (ch.charCodeAt(0) > 255 ? 2 : 1), 0)), 12) + 10;
+    const width = split ? f.rows.reduce((longest, line) => Math.max(longest, [...line.slice(1)]
+      .reduce((n, ch) => n + (ch.charCodeAt(0) > 255 ? 2 : 1), 0)), 12) + 10 : 0;
+    return { path: f.path, rows, width, lang: langOf(f.path), split };
+  });
+}
+
+function diffRows({ rows, lang }, start, end, match = -1) {
+  // each line with its number (the new file's, or the old one's for a removed line): a click on the number
+  // comments on that line
+  const cell = (row) => {
+    if (row === undefined) return '<div class="d-empty"></div>';
+    const { line, num } = row;
+    const cls = line.startsWith("@@") ? "d-hunk" : line.startsWith("+") ? "d-add"
+      : line.startsWith("-") ? "d-del" : "d-ctx";
+    const style = cls + (row.index === match ? " d-match" : "");
+    if (line.startsWith("Binary files")) return '<div class="d-note">Binary file</div>';
+    if (!num && cls !== "d-hunk") return `<div class="d-note ${style}">${esc(line)}</div>`;
+    const text = cls === "d-hunk" ? line : line.slice(1);
+    const body = cls === "d-hunk" ? esc(text) : lang ? highlight(text, lang) : esc(text);
+    const number = cls === "d-hunk" ? "" : `<span class="d-num" data-line="${num}" title="Comment on line ${num}"`
+      + ` role="button" tabindex="-1">${num}</span>`;
+    return `<div class="${style}">${number}<span class="d-sign">${cls === "d-add" ? "+" : cls === "d-del" ? "−" : ""}`
+      + `</span><span class="d-text">${body || " "}</span></div>`;
+  };
+  return rows.slice(start, end).map((pair) => pair.length === 1 ? cell(pair[0])
+    : `<div class="d-pair">${cell(pair[0])}${cell(pair[1])}</div>`).join("");
+}
+
+function diffMarkup(files, limit = Infinity) {
+  return files.map((f) => {
+    const { split, width } = f;
     return `<details class="d-file" data-path="${esc(f.path)}" open><summary>${fileIcon(f.path)}${esc(f.path)}`
       + `</summary><div class="d-body${split ? " split" : ""}" style="--split-width:${width}ch">`
-      + `${rows.join("")}</div></details>`;
+      + `${diffRows(f, 0, limit)}</div></details>`;
   }).join("");
+}
+
+function diffHtml(patch, split = false, path = "") {
+  return diffMarkup(diffModel(patch, split, path));
 }

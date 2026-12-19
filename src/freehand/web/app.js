@@ -5250,7 +5250,13 @@ function drawChanges(preserve = true) {
     [n.dataset.path, n.querySelector(".d-body").scrollLeft]));
   const top = pane.getBoundingClientRect().top;
   const old = preserve && [...pane.querySelectorAll(".d-file")].find((n) => n.getBoundingClientRect().bottom > top);
-  const anchor = old ? { path: old.dataset.path, y: old.getBoundingClientRect().top } : null;
+  const match = old && old.querySelector(".d-match");
+  const pin = match && match.getBoundingClientRect().top >= top
+    && match.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom;
+  const anchor = old ? { path: old.dataset.path, pin, y: (pin ? match : old).getBoundingClientRect().top } : null;
+  const field = preserve && pane.contains(document.activeElement) && document.activeElement.closest(".d-pager input");
+  const search = field && { path: field.closest(".d-file").dataset.path,
+    from: field.selectionStart, to: field.selectionEnd };
   const body = [];
   if (testId) {
     const status = data.status === "during" ? "Files changed during the test. Run it again."
@@ -5271,7 +5277,8 @@ function drawChanges(preserve = true) {
                 testId ? "" : commit ? " in that turn" : ` ${since(data.label)}`);
     const list = el("div", "d-list");
     const diff = el("div", "diff" + (diffPreferences.wrap ? " wrap" : ""));
-    diff.innerHTML = diffHtml(data.patch, diffPreferences.split);
+    const saved = preserve ? diffPages.remember(pane) : null;
+    diffPages.mount(diff, data.patch, { split: diffPreferences.split, saved });
     diff.querySelectorAll(".d-file").forEach((n) => {
       n.open = !folded.has(n.dataset.path);
       n.querySelector(".d-body").scrollLeft = horizontal.get(n.dataset.path) || 0;
@@ -5359,7 +5366,14 @@ function drawChanges(preserve = true) {
   });
   if (anchor) {
     const target = [...pane.querySelectorAll(".d-file")].find((n) => n.dataset.path === anchor.path);
-    if (target) pane.scrollTop += target.getBoundingClientRect().top - anchor.y;
+    const visible = anchor.pin && target?.querySelector(".d-match") || target;
+    if (visible) pane.scrollTop += visible.getBoundingClientRect().top - anchor.y;
+  }
+  if (search) {
+    const file = [...pane.querySelectorAll(".d-file")].find((n) => n.dataset.path === search.path);
+    const field = file?.querySelector(".d-pager input");
+    field?.focus({ preventScroll: true });
+    field?.setSelectionRange(search.from, search.to);
   }
   const mark = () => {
     if (view.drawer !== "changes") return;
