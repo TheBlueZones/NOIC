@@ -459,6 +459,7 @@ impl App {
 
     pub(super) fn accepts_drop(&self, ctx: &Context) -> bool {
         !self.loading
+            && self.opening.is_none()
             && self.pending.is_none()
             && !self.workbench.is_open()
             && self.preview.is_none()

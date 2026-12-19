@@ -26,6 +26,8 @@ mod library;
 mod local_state;
 #[path = "navigation.rs"]
 mod navigation;
+#[path = "opening.rs"]
+mod opening;
 #[path = "outbox.rs"]
 mod outbox;
 use outbox::Pending;
@@ -186,6 +188,7 @@ pub struct App {
     library: library::Library,
     title: String,
     loading: bool,
+    opening: Option<opening::Opening>,
     pending: Option<Pending>,
     reply_history: outbox::ReplyHistory,
     queue_open: bool,
@@ -265,6 +268,7 @@ impl App {
             library: Default::default(),
             title: String::new(),
             loading: true,
+            opening: None,
             pending: None,
             reply_history: Default::default(),
             queue_open: false,
@@ -307,6 +311,7 @@ impl App {
         self.signin = Default::default();
         self.preferences.refreshed(false);
         self.library.close();
+        self.fail_opening(&err);
         self.error = err;
         self.loading = false;
         self.workbench.abort_write("连接已中断，请刷新确认操作是否生效");
@@ -327,10 +332,7 @@ impl App {
         self.error.clear();
         self.loading = true;
         self.workbench.abort_write("已重新连接，请刷新确认此前操作是否生效");
-        let next = self.chat.state["id"]
-            .as_str()
-            .map(|id| Action::Open(id.into()))
-            .unwrap_or_else(|| Action::Home(self.cwd.clone()));
+        let next = self.resume_destination();
         // Reattach the same session without disposing an open editor and its draft.
         self.dispatch(next);
     }
@@ -340,9 +342,7 @@ impl App {
             return false;
         }
         self.leave_draft();
-        if let Action::Home(folder) = &action {
-            self.cwd = folder.clone();
-        }
+        self.begin_opening(&action);
         self.selection = Default::default();
         self.chat = Conversation::default();
         self.navigation = Default::default();
@@ -380,6 +380,7 @@ impl App {
                     self.next_poll = Instant::now();
                     if self.loading {
                         self.loading = false;
+                        self.opening = None;
                         self.restore_draft();
                     }
                 }
@@ -388,6 +389,7 @@ impl App {
                     self.refresh_draft();
                     if self.tasks.is_null()
                         && self.chat.state.is_null()
+                        && self.opening.is_none()
                         && self.group.is_empty()
                         && self.cwd.is_none()
                         && self.draft.is_empty()
@@ -537,8 +539,10 @@ impl App {
                     };
                 }
                 Update::LoadFailed(err) => {
-                    self.loading = false;
-                    self.error = err;
+                    if !self.fail_opening(&err) {
+                        // Startup or reconnect failed. Keep the current draft, but require a working service to send.
+                        self.mark_offline(err);
+                    }
                 }
                 Update::Error(err) => self.error = err,
             }
@@ -622,11 +626,13 @@ impl App {
                             self.sidebar = true;
                         }
                     }
-                    let title = if self.title.is_empty() {
-                        "新对话"
-                    } else {
-                        &self.title
-                    };
+                    let title = self.opening_title().unwrap_or_else(|| {
+                        if self.title.is_empty() {
+                            "新对话"
+                        } else {
+                            &self.title
+                        }
+                    });
                     ui.set_height(42.);
                     let actions = if self.chat.turns.len() > 1 { 270. } else { 196. };
                     let width = (ui.available_width() - actions).max(24.);
@@ -645,6 +651,9 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(title).size(14.)).truncate())
                             .on_hover_text(title);
                     });
+                    if self.opening.is_some() {
+                        return;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.style_mut().visuals.button_frame = false;
                         ui.menu_button(RichText::new("•••").color(self.palette.muted), |ui| {
@@ -1158,6 +1167,10 @@ impl App {
                     )),
             )
             .show(ctx, |ui| {
+                if self.opening.is_some() && self.chat.state.is_null() {
+                    self.opening_view(ui);
+                    return;
+                }
                 if self.chat.messages.is_empty() && !self.chat.busy() {
                     self.welcome(ui);
                     return;
@@ -2081,6 +2094,7 @@ mod tests {
             library: Default::default(),
             title: String::new(),
             loading: false,
+            opening: None,
             pending: None,
             reply_history: Default::default(),
             queue_open: false,

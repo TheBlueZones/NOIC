@@ -353,6 +353,9 @@ impl Worker {
         self.live = None;
         let (mut events, abort) = self.api.events(&id)?;
         let snapshot = self.api.get(&format!("sessions/{id}"))?;
+        if snapshot["state"]["id"].as_str() != Some(id.as_str()) {
+            return Err("会话信息已变化，请刷新后重新打开".into());
+        }
         let snapshot_seq = snapshot["seq"].as_u64().unwrap_or(0);
         self.project = snapshot["state"]["project"].as_str().map(str::to_owned);
         self.id = Some(id);
@@ -402,6 +405,7 @@ impl Worker {
             }
             Action::Open(id) => {
                 self.id = None;
+                self.project = None;
                 self.watch(id)?;
                 self.sink.send(Update::Overview(self.overview()?));
             }

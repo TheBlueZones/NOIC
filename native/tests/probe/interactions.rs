@@ -1739,3 +1739,117 @@ fn a_late_send_receipt_after_disconnect_does_not_erase_new_typing() {
     app.updates(&ctx);
     assert_eq!(app.draft.text, "original plus new text");
 }
+
+#[test]
+fn failed_navigation_cannot_submit_in_the_old_directory_and_can_return_to_the_same_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"real","project":"/previous"});
+    app.cwd = Some("/previous".into());
+    app.restore_draft();
+    app.draft.text = "old draft".into();
+    app.draft.replies.push(("quote".into(), "answer".into()));
+    assert!(app.navigate(Action::Open("missing".into())));
+    let _ = rx.try_recv().unwrap();
+    tx.send((1, Update::LoadFailed("session missing".into()))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("无法打开会话") && view.has("重试打开"));
+    assert!(!view.has("@send") && !view.has("/previous"));
+    assert!(!app.accepts_drop(&ctx));
+    app.send(Submit::Steer);
+    assert!(rx.try_recv().is_err());
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("返回上一页").center());
+    assert!(matches!(rx.try_recv(),Ok((2,Action::Open(id))) if id=="real"));
+    tx.send((
+        2,
+        Update::Snapshot(json!({"state":{"id":"real","project":"/previous"}})),
+    ))
+    .unwrap();
+    tx.send((2, Update::Overview(json!({"ready":true})))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("无法打开会话"));
+    assert_eq!(app.draft.text, "old draft");
+    assert_eq!(app.draft.replies[0].1, "answer");
+    assert_eq!(app.cwd.as_deref(), Some("/previous"));
+}
+
+#[test]
+fn a_retry_opens_the_failed_target_and_never_uses_a_late_snapshot_or_a_blank_chat() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.tasks = json!({"items":[{"id":"target","title":"Last meeting"}]});
+    assert!(app.navigate(Action::Open("older".into())));
+    assert!(app.navigate(Action::Open("target".into())));
+    rx.try_iter().for_each(drop);
+    tx.send((2, Update::LoadFailed("Unavailable".into()))).unwrap();
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"older"}})))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("无法打开会话"));
+    click(&ctx, &mut app, view.get("重试打开").center());
+    assert!(matches!(rx.try_recv(),Ok((3,Action::Open(id))) if id=="target"));
+    tx.send((
+        3,
+        Update::Snapshot(json!({"state":{"id":"target","title":"Last meeting"}})),
+    ))
+    .unwrap();
+    tx.send((3, Update::Overview(json!({"ready":true})))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("无法打开会话"));
+    assert_eq!(app.chat.state["id"], "target");
+    assert!(view.has("@send"));
+}
+
+#[test]
+fn failed_directory_selection_can_return_to_a_new_chat_with_its_project_and_idea_link() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.group = "Group".into();
+    app.linked = Some("Task".into());
+    app.cwd = Some("/workspace/one".into());
+    app.restore_draft();
+    app.draft.text = "not sent".into();
+    assert!(app.navigate(Action::Home(Some("/missing".into()))));
+    rx.try_iter().for_each(drop);
+    tx.send((1, Update::LoadFailed("/missing does not exist.".into())))
+        .unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("原工作目录已不存在") && !view.has("/missing"));
+    click(&ctx, &mut app, view.get("返回上一页").center());
+    assert!(matches!(rx.try_recv(),Ok((2,Action::Home(Some(path)))) if path=="/workspace/one"));
+    tx.send((2, Update::Overview(json!({"ready":true})))).unwrap();
+    app.updates(&ctx);
+    assert_eq!(app.draft.text, "not sent");
+    assert_eq!(app.linked.as_deref(), Some("Task"));
+    assert_eq!(app.group, "Group");
+}
+
+#[test]
+fn a_missing_overview_after_snapshot_keeps_the_open_chat_but_failed_reconnect_blocks_submission() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"real"});
+    app.restore_draft();
+    app.draft.text = "still here".into();
+    assert!(app.navigate(Action::Open("real".into())));
+    assert!(rx.try_recv().is_ok());
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"real"}})))).unwrap();
+    tx.send((1, Update::LoadFailed("defaults unavailable".into()))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("会话已打开") && view.has("@send"));
+    assert!(!app.loading && !app.disconnected);
+    assert_eq!(app.draft.text, "still here");
+    app.loading = true;
+    tx.send((1, Update::LoadFailed("offline".into()))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("重新连接") && app.disconnected);
+    app.send(Submit::Steer);
+    assert_eq!(app.draft.text, "still here");
+    assert!(rx.try_recv().is_err());
+}

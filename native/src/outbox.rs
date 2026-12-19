@@ -89,7 +89,7 @@ pub(super) struct Returned {
 
 impl App {
     pub(super) fn send(&mut self, mode: Submit) {
-        if self.pending.is_some() || self.loading || self.disconnected {
+        if self.pending.is_some() || self.loading || self.opening.is_some() || self.disconnected {
             return;
         }
         match self

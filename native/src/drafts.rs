@@ -296,7 +296,7 @@ impl Drafts {
 
 impl App {
     pub(super) fn refresh_draft(&mut self) {
-        if self.pending.is_some() || self.loading {
+        if self.pending.is_some() || self.loading || self.opening.is_some() {
             return;
         }
         if !self.local.enabled && self.local.folder.is_absolute() && enabled(&self.local.folder).is_ok() {

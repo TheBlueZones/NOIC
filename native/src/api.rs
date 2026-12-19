@@ -172,7 +172,7 @@ impl Api {
     }
 
     pub fn events(&self, id: &str) -> Result<(Events, EventAbort), String> {
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
+        if matches!(id, "" | "." | "..") || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) {
             return Err("无效的会话标识".into());
         }
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
@@ -192,10 +192,12 @@ impl Api {
         let abort = EventAbort(stream.try_clone().map_err(|_| "无法连接实时会话")?);
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or_default() == 0
-            || (!line.starts_with("HTTP/1.1 200") && !line.starts_with("HTTP/1.0 200"))
-        {
-            return Err("无法连接实时会话".into());
+        reader.read_line(&mut line).map_err(|_| "无法连接实时会话")?;
+        let mut status = line.split_ascii_whitespace();
+        match (status.next(), status.next()) {
+            (Some("HTTP/1.1" | "HTTP/1.0"), Some("200")) => {}
+            (Some("HTTP/1.1" | "HTTP/1.0"), Some("404")) => return Err("会话不存在或已被删除。".into()),
+            _ => return Err("无法连接实时会话".into()),
         }
         loop {
             line.clear();
@@ -317,6 +319,8 @@ mod tests {
             .current_dir(home.path());
         let api = Api::start(cmd).unwrap();
         assert!(api.get("state?no_project=1").unwrap()["projects"].is_array());
+        let missing = api.events("missing-session").err().unwrap();
+        assert_eq!(missing, "会话不存在或已被删除。");
         let created = api.post("sessions", &json!({"no_project":true})).unwrap();
         let id = created["id"].as_str().unwrap();
         let path = format!("sessions/{id}");
