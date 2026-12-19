@@ -75,3 +75,28 @@ def test_interface_never_requests_the_entire_log_for_a_preview(tmp_path, monkeyp
 
     monkeypatch.setattr(Path, "open", bounded_open)
     assert control.history(tmp_path)[0]["output"] == control.clip(body.decode())
+
+
+def test_html_keeps_only_the_edges_of_an_exceptional_line_and_escapes_them(tmp_path):
+    raw = b"<first>" + b"x" * (4 << 20) + b"&last"
+    saved_tool(tmp_path, "test", b"$ test\n" + raw + b"\n")
+    page = export.export_html(tmp_path)
+    assert len(page) < 400_000
+    assert "&lt;first&gt;" in page and "&amp;last" in page and " characters …" in page
+    assert (tmp_path / "out.txt").read_bytes() == b"$ test\n" + raw + b"\n"
+
+
+def test_html_line_limit_remains_accurate_and_keeps_both_ends(tmp_path):
+    raw = "\n".join(f"Data {i}." for i in range(603))
+    saved_tool(tmp_path, "test", f"$ test\n{raw}\n".encode())
+    page = export.export_html(tmp_path)
+    assert "Data 199.\n… 203 lines …\nData 403." in page
+    assert "Data 300." not in page and "Data 0." in page and "Data 602." in page
+
+
+def test_html_does_not_open_an_image_above_the_existing_embedding_limit(tmp_path, monkeypatch):
+    path = tmp_path / "too-big.png"
+    with path.open("wb") as stream:
+        stream.truncate(9_000_000)
+    monkeypatch.setattr(Path, "open", lambda *_a, **_kw: pytest.fail("oversize file opened"))
+    assert not export._img(path)

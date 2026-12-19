@@ -18,6 +18,8 @@ from freehand import __version__, session
 from freehand.runtime.agent import image_mime
 
 MAX_OUTPUT_LINES = 400
+MAX_OUTPUT_CHARS = 256_000  # A single minified line can be larger than the rest of the export.
+MAX_EMBEDDED_IMAGE = 8_000_000
 LOG_CHUNK = 64 * 1024
 PICTURE = re.compile(r"(?!0000\.)(?:[0-9]{4}|[1-9][0-9]{4,11})\.(?:png|jpg|gif|webp)")
 
@@ -251,11 +253,12 @@ def bash_output(entry: dict[str, Any]) -> str:
     return "".join(_bash_chunks(entry))
 
 
-def bash_preview(entry: dict[str, Any], limit: int) -> str:
+def bash_preview(entry: dict[str, Any], limit: int, *, lines: int | None = None) -> str:
     """The start and end of a command without retaining the whole log, even for a single giant line."""
     head = tail = ""
     size = pending = 0
     half = limit // 2
+    end = limit - half
     for chunk in _bash_chunks(entry):
         # Do not commit line breaks until there is more text. A run of them can span several reads.
         text = chunk.rstrip("\n")
@@ -267,10 +270,20 @@ def bash_preview(entry: dict[str, Any], limit: int) -> str:
         pending = len(chunk) - len(text)
         if len(head) < limit:
             head += piece[:limit - len(head)]
-        tail = (tail + piece[half - limit:])[half - limit:]
+        tail = (tail + piece[-end:])[-end:]
     if size <= limit:
+        if lines:
+            rows = head.splitlines()
+            if len(rows) > lines:
+                mark = f"… {len(rows) - lines} lines …"
+                rows = rows[:lines // 2] + [mark] + rows[-lines // 2:]
+            return "\n".join(rows)
         return head
-    return head[:half] + f"\n… {size - limit:,} characters …\n" + tail
+    head = head[:half]
+    if lines:
+        head = "".join(head.splitlines(keepends=True)[:lines // 2]).rstrip("\n")
+        tail = "".join(tail.splitlines(keepends=True)[-lines // 2:]).lstrip("\n")
+    return head + f"\n… {size - len(head) - len(tail):,} characters …\n" + tail
 
 
 def stored_image(d: Path, name: str) -> Path | None:
@@ -362,11 +375,15 @@ def _md(text: str) -> str:
 
 def _img(path: Path) -> str:
     try:
-        data = path.read_bytes()
-    except OSError:
+        size = path.stat().st_size
+        if size > MAX_EMBEDDED_IMAGE or not path.is_file():
+            return ""
+        with path.open("rb") as stream:
+            data = stream.read(size + 1)
+    except (OSError, ValueError):
         return ""
     mime = image_mime(data)
-    if not mime or len(data) > 8_000_000:
+    if not mime or len(data) != size:
         return ""
     return f'<img class="att" alt="{html.escape(path.name)}" src="data:{mime};base64,{base64.b64encode(data).decode()}">'
 
@@ -421,12 +438,9 @@ def export_html(d: Path) -> str:
             ok = r.get("exit_code") == 0 and not r.get("killed")
             side = ("killed (timeout)" if r.get("killed") else f"exit {r.get('exit_code')}") + (
                 f" · {r.get('duration_s')}s" if r.get("duration_s") is not None else "") if r else "interrupted"
-            lines = bash_output(e).rstrip("\n").splitlines()
-            if len(lines) > MAX_OUTPUT_LINES:
-                half = MAX_OUTPUT_LINES // 2
-                lines = lines[:half] + [f"… {len(lines) - MAX_OUTPUT_LINES} lines …"] + lines[-half:]
+            output = bash_preview(e, MAX_OUTPUT_CHARS, lines=MAX_OUTPUT_LINES)
             body = (f'<pre class="out"><code>$ {html.escape(command)}</code></pre>'
-                    + (f'<pre class="out">{html.escape(chr(10).join(lines))}</pre>' if lines else ""))
+                    + (f'<pre class="out">{html.escape(output)}</pre>' if output else ""))
             out.append('<div class="entry">' + _tool("" if ok else "bad", "Bash", command.splitlines()[0] if command else "",
                                                      side, body) + "</div>")
         elif k == "apply_patch":
