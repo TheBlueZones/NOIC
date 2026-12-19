@@ -1511,3 +1511,51 @@ fn inline_and_expanded_body_editors_share_history_within_one_draft() {
     frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]);
     assert_eq!(app.draft.text, "first\nsecond line");
 }
+
+#[test]
+fn comparing_draft_versions_is_explicit_and_rechecks_both_sides_before_replacing_text() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.local.flush("initial");
+    let path = std::fs::read_dir(dir.path().join("native-drafts"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "txt"))
+        .unwrap();
+    app.draft.text = "my edit".into();
+    app.draft.replies.push(("note".into(), "keep my answer".into()));
+    std::fs::write(&path, "from the other window").unwrap();
+    app.local.flush(&app.draft.text);
+    let act = |a: &mut App, label: &str| {
+        frame(&ctx, a, vec![]);
+        let view = frame(&ctx, a, vec![]);
+        assert!(view.has(label), "missing {label}");
+        click(&ctx, a, view.get(label).center());
+        frame(&ctx, a, vec![])
+    };
+    let view = act(&mut app, "查看两个版本");
+    assert!(view.has("草稿冲突") && view.has("my edit"));
+    let view = act(&mut app, "本机已存");
+    assert!(view.has("from the other window"));
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "from the other window");
+    assert_eq!(app.draft.text, "my edit");
+    act(&mut app, "查看两个版本");
+    act(&mut app, "本机已存");
+    std::fs::write(&path, "newer text").unwrap();
+    let view = act(&mut app, "载入已存正文");
+    assert!(view.has("内容又有变化") && view.has("newer text"));
+    assert_eq!(app.draft.text, "my edit");
+    let view = act(&mut app, "合并预览");
+    assert!(view.has("my edit") && view.has("newer text"));
+    act(&mut app, "合并并保存");
+    assert_eq!(app.draft.text, "newer text\n\nmy edit");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), app.draft.text);
+    assert_eq!(app.draft.replies[0].1, "keep my answer");
+    assert_eq!(app.local.hint(&app.draft.text), Some("正文已暂存"));
+    assert!(!rx.try_iter().any(|(_, m)| matches!(m, Action::Send(_))));
+}

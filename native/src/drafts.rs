@@ -2,19 +2,25 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
 const INTERVAL: Duration = Duration::from_millis(450);
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const UNAVAILABLE: &str = "本机草稿不可用，请在退出前复制正文";
-const CONFLICT: &str = "其他窗口改过草稿，未覆盖。请先复制正文";
+const CONFLICT: &str = "草稿有冲突";
+const DISABLED: &str = "本机草稿已在其他窗口关闭";
+const TOO_LARGE: &str = "正文超过 2 MB，未保存本机草稿";
+
+#[path = "draft_review.rs"]
+mod review;
 
 struct Binding {
     key: String,
     path: PathBuf,
-    saved: String,
+    // None blocks all implicit writes until the two versions have been compared.
+    saved: Option<String>,
 }
 
 pub(super) struct Drafts {
@@ -24,14 +30,37 @@ pub(super) struct Drafts {
     restored: bool,
     enabled: bool,
     warning: Option<&'static str>,
+    review: Option<review::Review>,
 }
 
 fn read(path: &Path) -> Result<String, &'static str> {
     match path.symlink_metadata() {
-        Ok(m) if m.is_file() && m.len() <= MAX_BYTES => fs::read_to_string(path).map_err(|_| UNAVAILABLE),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        _ => Err(UNAVAILABLE),
+        Ok(m) if m.is_file() && m.len() <= MAX_BYTES => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        _ => return Err(UNAVAILABLE),
     }
+    // Recheck the open file too. A different window or sync client can replace it between stat and open.
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|_| UNAVAILABLE)?;
+    let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err(UNAVAILABLE);
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+        return Err(UNAVAILABLE);
+    }
+    let mut text = String::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| UNAVAILABLE)?;
+    (text.len() as u64 <= MAX_BYTES).then_some(text).ok_or(UNAVAILABLE)
 }
 
 // Two app windows can be editing the same conversation. Lock only for the compare and replace.
@@ -56,16 +85,51 @@ fn lock(folder: &Path) -> Result<fs::File, &'static str> {
     })
 }
 
+fn enabled(folder: &Path) -> Result<(), &'static str> {
+    if folder.is_symlink() {
+        return Err(UNAVAILABLE);
+    }
+    match folder.join("off").symlink_metadata() {
+        Ok(_) => Err(DISABLED),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+// Recheck both the privacy preference and the exact version the user saw under the same lock as the write.
+fn replace(folder: &Path, path: &Path, previous: &str, text: &str) -> Result<(), &'static str> {
+    if text.len() as u64 > MAX_BYTES {
+        return Err(TOO_LARGE);
+    }
+    let _guard = lock(folder)?;
+    enabled(folder)?;
+    if read(path)? != previous {
+        return Err(CONFLICT);
+    }
+    if previous == text {
+        return Ok(());
+    }
+    if text.is_empty() {
+        fs::remove_file(path).map_err(|_| UNAVAILABLE)?;
+    } else {
+        let mut tmp = tempfile::NamedTempFile::new_in(folder).map_err(|_| UNAVAILABLE)?;
+        tmp.write_all(text.as_bytes()).map_err(|_| UNAVAILABLE)?;
+        tmp.persist(path).map_err(|_| UNAVAILABLE)?;
+    }
+    Ok(())
+}
+
 impl Drafts {
     pub(super) fn new(home: &Path) -> Self {
         let folder = home.join("native-drafts");
         Self {
-            enabled: home.is_absolute() && !folder.join("off").try_exists().unwrap_or(true),
+            enabled: home.is_absolute() && enabled(&folder) != Err(DISABLED),
             folder,
             current: None,
             pending: None,
             restored: false,
             warning: None,
+            review: None,
         }
     }
 
@@ -73,15 +137,16 @@ impl Drafts {
         self.pending = None;
         self.restored = false;
         self.current = None;
+        self.review = None;
         self.warning = None;
-        if !self.enabled || self.folder.join("off").try_exists().unwrap_or(true) {
+        if !self.enabled {
+            return;
+        }
+        if let Err(reason) = enabled(&self.folder) {
+            self.warning = Some(reason);
             return;
         }
         let path = self.folder.join(format!("{:x}.txt", Sha256::digest(&key)));
-        if self.folder.is_symlink() {
-            self.warning = Some(UNAVAILABLE);
-            return;
-        }
         let saved = match read(&path) {
             Ok(body) => body,
             Err(e) => {
@@ -92,11 +157,53 @@ impl Drafts {
         if draft.is_empty() && !saved.is_empty() {
             draft.text.clone_from(&saved);
             self.restored = true;
-        } else if !draft.is_empty() && draft.text != saved && !saved.is_empty() {
+        }
+        let conflict = draft.text != saved && !saved.is_empty();
+        if conflict {
             self.warning = Some(CONFLICT);
+        }
+        self.current = Some(Binding {
+            key,
+            path,
+            saved: (!conflict).then_some(saved),
+        });
+    }
+
+    fn refresh(&mut self, text: &str) {
+        if !self.enabled {
             return;
         }
-        self.current = Some(Binding { key, path, saved });
+        match enabled(&self.folder) {
+            Err(DISABLED) => {
+                self.enabled = false;
+                self.current = None;
+                self.review = None;
+                self.warning = None;
+                self.pending = None;
+                return;
+            }
+            Err(reason) => {
+                self.warning = Some(reason);
+                return;
+            }
+            Ok(()) => {}
+        }
+        let Some(entry) = self.current.as_mut() else { return };
+        if self.review.is_some() {
+            return;
+        }
+        match read(&entry.path) {
+            Ok(disk) if disk == text => {
+                entry.saved = Some(disk);
+                self.warning = None;
+            }
+            Ok(disk) if entry.saved.as_ref() != Some(&disk) => {
+                entry.saved = None;
+                self.warning = Some(CONFLICT);
+            }
+            Ok(_) => {}
+            Err(reason) => self.warning = Some(reason),
+        }
     }
 
     pub(super) fn edited(&mut self) {
@@ -121,27 +228,19 @@ impl Drafts {
         let Some(entry) = self.current.as_mut() else {
             return Ok(());
         };
-        if entry.saved == text {
+        let saved = entry.saved.as_deref().ok_or(CONFLICT)?;
+        if saved == text {
             return Ok(());
         }
-        if text.len() as u64 > MAX_BYTES {
-            return Err("正文超过 2 MB，未保存本机草稿");
+        match replace(&self.folder, &entry.path, saved, text) {
+            Ok(()) => entry.saved = Some(text.into()),
+            Err(error) => {
+                if error == CONFLICT {
+                    entry.saved = None;
+                }
+                return Err(error);
+            }
         }
-        let _guard = lock(&self.folder)?;
-        if self.folder.join("off").try_exists().map_err(|_| UNAVAILABLE)? {
-            return Err("本机草稿已在其他窗口关闭");
-        }
-        if read(&entry.path)? != entry.saved {
-            return Err(CONFLICT);
-        }
-        if text.is_empty() {
-            fs::remove_file(&entry.path).map_err(|_| UNAVAILABLE)?;
-        } else {
-            let mut tmp = tempfile::NamedTempFile::new_in(&self.folder).map_err(|_| UNAVAILABLE)?;
-            tmp.write_all(text.as_bytes()).map_err(|_| UNAVAILABLE)?;
-            tmp.persist(&entry.path).map_err(|_| UNAVAILABLE)?;
-        }
-        entry.saved = text.into();
         Ok(())
     }
 
@@ -157,7 +256,7 @@ impl Drafts {
             return Some(warning);
         }
         let entry = self.current.as_ref()?;
-        if text.is_empty() || text != entry.saved {
+        if text.is_empty() || Some(text) != entry.saved.as_deref() {
             return None;
         }
         Some(if self.restored {
@@ -171,9 +270,15 @@ impl Drafts {
         let _guard = lock(&self.folder)?;
         let file = self.folder.join("off");
         if on {
-            fs::remove_file(file).map_err(|_| UNAVAILABLE)?;
-        } else {
-            fs::File::create_new(file).map_err(|_| UNAVAILABLE)?;
+            if let Err(e) = fs::remove_file(file)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(UNAVAILABLE);
+            }
+        } else if let Err(e) = fs::File::create_new(&file)
+            && (e.kind() != io::ErrorKind::AlreadyExists || !file.is_file())
+        {
+            return Err(UNAVAILABLE);
         }
         self.enabled = on;
         Ok(())
@@ -181,6 +286,18 @@ impl Drafts {
 }
 
 impl App {
+    pub(super) fn refresh_draft(&mut self) {
+        if self.sending || self.loading {
+            return;
+        }
+        if !self.local.enabled && self.local.folder.is_absolute() && enabled(&self.local.folder).is_ok() {
+            self.local.enabled = true;
+            self.restore_draft();
+            self.local.edited();
+        }
+        self.local.refresh(&self.draft.text);
+    }
+
     pub(super) fn restore_draft(&mut self) {
         let key = self.draft_key();
         if self.local.current.as_ref().is_some_and(|b| b.key == key) {
@@ -207,6 +324,7 @@ impl App {
             self.drafts.insert(self.draft_key(), draft);
         }
         self.local.current = None;
+        self.local.review = None;
     }
 
     // A first message can fail after the server has created its session. Keep the text at its new address.
@@ -279,6 +397,32 @@ mod tests {
         assert_eq!(open().1, "second");
         second.flush("");
         assert_eq!(open().1, "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsafe_draft_entries_block_reads_and_writes_even_during_a_conflict() {
+        let home = tempfile::tempdir().unwrap();
+        let mut local = Drafts::new(home.path());
+        local.bind("project".into(), &mut Draft::default());
+        local.flush("mine");
+        let path = local.current.as_ref().unwrap().path.clone();
+        let outside = home.path().join("unrelated.txt");
+        fs::write(&outside, "unchanged").unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        local.refresh("mine");
+        assert_eq!(local.warning, Some(UNAVAILABLE));
+        local.flush("new");
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "unchanged");
+        fs::remove_file(&path).unwrap();
+        fs::hard_link(&outside, &path).unwrap();
+        assert_eq!(read(&path), Err(UNAVAILABLE));
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(home.path().join("missing"), local.folder.join("off")).unwrap();
+        assert!(!Drafts::new(home.path()).enabled);
+        local.flush("cannot store");
+        assert!(!path.exists());
     }
 
     #[test]

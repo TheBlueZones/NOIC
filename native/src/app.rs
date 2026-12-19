@@ -440,6 +440,7 @@ impl App {
                 }
                 Update::Tasks(Ok(data)) => {
                     self.sync_projects();
+                    self.refresh_draft();
                     if self.tasks.is_null()
                         && self.chat.state.is_null()
                         && self.group.is_empty()
@@ -1049,6 +1050,12 @@ impl App {
             let info = used > 0 && window > 0;
             let width = (ui.available_width() - if info { 98. } else { 0. }).max(1.);
             ui.allocate_ui(vec2(width, 15.), |ui| {
+                if self
+                    .local
+                    .conflict_link(ui, &self.draft.text, !self.sending && !self.loading)
+                {
+                    return;
+                }
                 ui.add(egui::Label::new(RichText::new(&hint).size(11.5).color(self.palette.muted)).truncate())
                     .on_hover_text(hint);
             });
@@ -1371,6 +1378,7 @@ impl App {
     fn panels(&mut self, ctx: &Context) {
         self.queue_panel(ctx);
         self.draft_panel(ctx);
+        self.draft_review_panel(ctx);
         self.preferences_panel(ctx);
         self.signin_panel(ctx);
         self.project_dialog(ctx);
