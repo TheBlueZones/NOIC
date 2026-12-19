@@ -417,3 +417,22 @@ def test_a_file_the_person_already_put_back_is_left_alone(tmp_path):
     (work / "a.txt").write_text("a0\n")
     assert snaps.preview_restore_to(c1) == []
     assert snaps.restore_to(c1, require_end=True) == []
+
+
+def test_cut_diff_keeps_complete_file_counts_and_utf8_text(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (tmp_path / "session").mkdir()
+    snaps = Snapshots(tmp_path / "session", work)
+    assert snaps.checkpoint("before")
+    before = snaps.entries()[-1]["commit"]
+    (work / "a.txt").write_bytes(("内容🗂\n" * 64_000).encode())
+    (work / "b.txt").write_bytes(b"last\n")
+    full = snaps.diff(before)
+    assert full["files"][0]["added"] == 64_000 and full["files"][1]["path"] == "b.txt"
+    limit = full["patch"].index("🗂") + 1
+    small = snaps.diff(before, to=full["to"], max_chars=limit)
+    assert small["cut"] and small["files"] == full["files"]
+    assert small["patch"] == full["patch"][:limit]
+    exact = snaps.diff(before, to=full["to"], max_chars=len(full["patch"]))
+    assert exact == full and not exact["cut"]

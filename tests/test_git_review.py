@@ -291,3 +291,33 @@ def test_background_review_does_not_refresh_the_index_under_an_ide(client):
     status, view = get(client, "git", sid, guard=1)
     assert status == 200 and not view["files"]
     assert index.read_bytes() == before
+
+
+@pytest.mark.parametrize("contents,first,cut", [
+    ("开头\r\n\r\n结尾\r\n", "+开头\n+\n+结尾", False),
+    ("a" * 399_999 + "\n", "+" + "a" * 399_999, False),
+    ("a" * 399_999 + "\n\n", "+" + "a" * 399_999, True),
+    ("🗂" * 500_000, "+" + "🗂" * 399_999, True),
+    ("line\n" * 400_000, ("+line\n" * 70_000)[:400_000], True),
+], ids=["crlf", "limit", "past-limit", "four-bytes", "many-lines"])
+def test_untracked_preview_cuts_by_characters_without_dropping_blank_lines(client, contents, first, cut):
+    sid, root = initial(client)
+    (root / "new.txt").write_bytes(contents.encode())
+    status, data = get(client, "git-diff", sid, path="new.txt", untracked=1)
+    assert status == 200
+    assert data == {"patch": first, "path": "new.txt", "cut": cut}
+
+
+def test_large_tracked_working_staged_and_committed_previews_report_the_same_limit(client):
+    sid, root = initial(client)
+    (root / "old.txt").write_bytes(("标题\n" + "行🗂\r\n" * 240_000 + "结尾\n").encode())
+    status, working = get(client, "git-diff", sid, path="old.txt")
+    assert status == 200 and working["cut"] and len(working["patch"]) == 400_000
+    assert "+标题\n+行🗂\n" in working["patch"] and "结尾" not in working["patch"]
+    git(root, "add", "old.txt")
+    status, staged = get(client, "git-diff", sid, path="old.txt", staged=1)
+    assert status == 200 and staged == working
+    git(root, "commit", "-m", "large edit")
+    status, commit = get(client, "git-commit", sid, commit=git(root, "rev-parse", "HEAD").strip())
+    assert status == 200 and commit["cut"] and len(commit["patch"]) == 400_000
+    assert "+标题\n+行🗂\n" in commit["patch"] and "结尾" not in commit["patch"]

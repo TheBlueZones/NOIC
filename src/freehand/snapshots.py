@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from freehand import git_output
+
 TIMEOUT_S = 30
 # Left out of snapshots: a file larger than this (data, media, archives: rarely what a turn edits, and copying them
 # into every session cost seconds before the first model call and hundreds of megabytes per session), and what
@@ -145,7 +147,7 @@ class Snapshots:
                     self._held = 0
                     self._flocked = False
 
-    def _git(self, *args: str, check: bool = True, index: Path | None = None) -> str:
+    def _git(self, *args: str, check: bool = True, index: Path | None = None, limit: int | None = None) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         if index is not None:
             env["GIT_INDEX_FILE"] = str(index.resolve())
@@ -158,10 +160,9 @@ class Snapshots:
         case = ["-c", "core.ignorecase=true"] if self._ignore_case else []
         with self._locked():
             try:
-                out = subprocess.run(
+                out = git_output.capture(
                     [*GIT, *case, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
-                    cwd=self.workdir, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
-                    env=env)
+                    cwd=self.workdir, env=env, timeout=TIMEOUT_S, limit=limit)
             except FileNotFoundError:
                 self._permanent_disabled = True
                 raise SnapshotError("git is not installed") from None
@@ -417,8 +418,8 @@ class Snapshots:
         parts = [p for p in out.split("\0") if p]
         return [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
-    def diff(self, commit: str, to: str | None = None, max_chars: int = 400_000, path: str = "",
-             paths: list[str] | None = None) -> dict[str, Any]:
+    def diff(self, commit: str, to: str | None = None, max_chars: int = git_output.PATCH_CHARS,
+             path: str = "", paths: list[str] | None = None) -> dict[str, Any]:
         """What changed between *commit* and *to* (the files now when None): each file with its status and line
         counts, and the unified diff (cut at *max_chars*). *path* narrows it to a file or a folder."""
         spec = ["--", path] if path else ["--", *(f":(literal){p}" for p in paths)] if paths else []
@@ -434,8 +435,8 @@ class Snapshots:
                     files.append({"path": path, "status": status.get(path, "M"), "binary": added == "-",
                                   "added": int(added) if added.isdigit() else 0,
                                   "deleted": int(deleted) if deleted.isdigit() else 0})
-            patch = (self._git("diff", "--no-renames", "--no-color", "--no-ext-diff", "--unified=3", commit, to, *spec)
-                     if max_chars else "")
+            patch = (self._git("diff", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+                               "--unified=3", commit, to, *spec, limit=max_chars + 1) if max_chars else "")
         cut = len(patch) > max_chars
         return {"commit": commit, "to": to, "files": files, "patch": patch[:max_chars], "cut": cut}
 

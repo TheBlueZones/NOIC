@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from freehand import __version__, attachments, limits, session, workbench_state
+from freehand import __version__, attachments, git_output, limits, session, workbench_state
+from freehand.git_output import PATCH_CHARS
 from freehand.runtime import auth
 from freehand.terminals import Terminal
 
@@ -244,12 +245,11 @@ def trash_entry(name: Any) -> Path:
     return folder
 
 
-def run(cwd: Path, args: list[str], timeout: int = 20) -> str:
+def run(cwd: Path, args: list[str], timeout: int = 20, *, limit: int | None = None) -> str:
     try:
-        result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
-                                encoding="utf-8", errors="replace", timeout=timeout,
-                                env={**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-                                     "GIT_TERMINAL_PROMPT": "0"})
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        result = git_output.capture(args, cwd=cwd, env=env, timeout=timeout, limit=limit)
     except subprocess.TimeoutExpired:
         raise WorkbenchError("The operation timed out. Check the terminal before trying it again.", 409) from None
     except OSError:
@@ -261,12 +261,12 @@ def run(cwd: Path, args: list[str], timeout: int = 20) -> str:
 GIT = [*session.GIT, "-c", "credential.interactive=false"]
 
 
-def git(cwd: Path, *args: str, timeout: int = 20) -> str:
+def git(cwd: Path, *args: str, timeout: int = 20, preview: bool = False) -> str:
     # stash -u passes its own :/ pathspec to clean. Literal matching would leave untracked files behind.
     literal = [] if args[0] == "stash" else ["--literal-pathspecs"]
     # Background reviews should not take index.lock just to refresh file timestamps in the index.
     readonly = ["--no-optional-locks"] if args[0] in {"status", "diff"} else []
-    return run(cwd, [*GIT, *literal, *readonly, *args], timeout)
+    return run(cwd, [*GIT, *literal, *readonly, *args], timeout, limit=PATCH_CHARS + 1 if preview else None)
 
 
 def registered_trees(cwd: Path, timeout: int = 20) -> list[dict[str, str]]:
@@ -325,16 +325,16 @@ def untracked_patch(file: Path) -> str:
     if file.is_symlink():
         return "+" + os.readlink(file)
     require(file.is_file(), "That file is no longer available.", 404)
-    with file.open("rb") as stream:
-        raw = stream.read(1_000_001)
-    require(len(raw) <= 1_000_000, "This file is too large to show as a diff.")
-    if not raw:
-        return "Empty file."
-    if b"\0" not in raw:
-        try:
-            return "\n".join("+" + line for line in raw.decode("utf-8").splitlines())
-        except UnicodeError:
-            pass
+    try:
+        # Universal newlines preserve empty lines. One extra character distinguishes an exact fit from a cut.
+        with file.open("r", encoding="utf-8") as stream:
+            text = stream.read(PATCH_CHARS + 1)
+        if not text:
+            return "Empty file."
+        if "\0" not in text:
+            return "+" + text.removesuffix("\n").replace("\n", "\n+")
+    except UnicodeError:
+        pass
     return "Binary file. Open the file preview instead."
 
 
@@ -707,8 +707,9 @@ class Workbench:
         if action == "git-commit":
             revision = data.get("commit", "")
             require(isinstance(revision, str) and re.fullmatch(r"[a-fA-F0-9]{4,64}", revision), "Invalid commit ID.")
-            patch = git(git_root(cwd), "show", "--no-ext-diff", "--no-textconv", "--no-color", revision, "--")
-            return {"patch": patch[:400_000], "cut": len(patch) > 400_000}
+            patch = git(git_root(cwd), "show", "--no-ext-diff", "--no-textconv", "--no-color", revision, "--",
+                        preview=True)
+            return {"patch": patch[:PATCH_CHARS], "cut": len(patch) > PATCH_CHARS}
         if action == "git-diff":
             root = git_root(cwd)
             path = git_path(root, data.get("path"))
@@ -718,8 +719,9 @@ class Workbench:
             else:
                 paths = staged_paths(root, [path]) if staged else [path]
                 flags = ["--cached", "--find-renames"] if staged else []
-                patch = git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", *flags, "--", *paths)
-            return {"patch": patch[:400_000], "cut": len(patch) > 400_000, "path": path}
+                patch = git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+                            *flags, "--", *paths, preview=True)
+            return {"patch": patch[:PATCH_CHARS], "cut": len(patch) > PATCH_CHARS, "path": path}
         if action == "terminals":
             return {"items": [t.read(int(data.get("after") or 0)) for t in self.terminals.values()
                               if t.owner == c.dir.name and (not data.get("id") or data["id"] == t.id)]}
