@@ -69,7 +69,7 @@
 .file-tree > .empty { padding: 14px; margin: 0; }
 .wb-filter { width: 100%; padding: 6px 10px; border: 1px solid var(--hair); border-radius: 8px; background: var(--bg);
   color: var(--ink); font-size: 13px; }
-.wb-filter:focus { outline: none; border-color: var(--muted); box-shadow: var(--ring); }
+.wb-filter:focus { outline: none; border-color: var(--focus); box-shadow: var(--ring); }
 .wb-breadcrumb .icon { width: 26px; height: 26px; }
 .file-row .file-name, .git-files .file-name { border: 0; background: transparent; text-align: left; min-width: 0;
   flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }

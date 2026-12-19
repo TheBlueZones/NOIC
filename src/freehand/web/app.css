@@ -1,7 +1,7 @@
 /* Neutral surfaces and a consistent reading column keep attention on the conversation. */
 :root {
   --bg: #ffffff; --side: #f7f7f8; --raised: #ffffff; --ink: #18181b; --soft: #3f3f46; --muted: #585862;
-  --faint: #63636d; --subtle: #a1a1aa; --hair: #e4e4e7;
+  --focus: #71717a; --faint: #63636d; --subtle: #a1a1aa; --hair: #e4e4e7;
   --hover: rgba(24, 24, 27, .05); --press: rgba(24, 24, 27, .09);
   --violet: #673bee; --pink: #b82050; --red: #b42323; --ok: #15703c; --amber: #8a4c14; --codebg: #f6f6f7;
   --syntax-keyword: #a33b75; --syntax-string: #26734d; --syntax-number: #865510;
@@ -20,7 +20,7 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg: #0f0f11; --side: #141417; --raised: #18181c; --ink: #ededef; --soft: #c9c9cf; --muted: #a6a6b0;
-    --faint: #9898a3; --subtle: #6b6b75; --hair: #27272d;
+    --focus: #9b9ba4; --faint: #9898a3; --subtle: #6b6b75; --hair: #27272d;
     --hover: rgba(255, 255, 255, .06); --press: rgba(255, 255, 255, .1);
     --violet: #a48bff; --pink: #ff6f9f; --red: #f87171; --ok: #4ade80; --amber: #eab308; --codebg: #151518;
     --syntax-keyword: #e5a0cb; --syntax-string: #8bc7a3; --syntax-number: #d7b87a;
@@ -33,7 +33,7 @@
 }
 :root[data-theme="dark"] {
   --bg: #0f0f11; --side: #141417; --raised: #18181c; --ink: #ededef; --soft: #c9c9cf; --muted: #a6a6b0;
-  --faint: #9898a3; --subtle: #6b6b75; --hair: #27272d;
+  --focus: #9b9ba4; --faint: #9898a3; --subtle: #6b6b75; --hair: #27272d;
   --hover: rgba(255, 255, 255, .06); --press: rgba(255, 255, 255, .1);
   --violet: #a48bff; --pink: #ff6f9f; --red: #f87171; --ok: #4ade80; --amber: #eab308; --codebg: #151518;
   --syntax-keyword: #e5a0cb; --syntax-string: #8bc7a3; --syntax-number: #d7b87a;
@@ -64,14 +64,14 @@ stroke='%239b9ba4' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='ro
 }
 select { -webkit-appearance: none; appearance: none; cursor: pointer; background-repeat: no-repeat;
          background-position: right 9px center; background-size: 12px 12px; background-image: var(--chevron); }
-select:focus-visible { outline: none; border-color: var(--muted); box-shadow: var(--ring); }
+select:focus-visible { outline: none; border-color: var(--focus); box-shadow: var(--ring); }
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
 button, select, textarea, input { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
 button:disabled { opacity: .45; cursor: default; }
-:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 ::selection { background: var(--select); }
 a { color: var(--violet); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -149,7 +149,7 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
 #search.on { color: var(--ink); background: var(--press); }
 .find input { width: 100%; background: var(--raised); border: 1px solid var(--hair); padding: 5px 10px;
               font-size: 13px; border-radius: 8px; }
-.find input:focus { outline: none; border-color: var(--muted); box-shadow: var(--ring); }
+.find input:focus { outline: none; border-color: var(--focus); box-shadow: var(--ring); }
 .primary-nav { display: flex; flex-direction: column; gap: 3px; margin-bottom: 16px; }
 .new, .nav-action { display: flex; align-items: center; gap: 10px; padding: 9px 10px; text-align: left;
   border-radius: 8px; font-size: 13px; color: var(--soft); min-height: 36px; }
@@ -699,7 +699,7 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop.branches-menu > :not(.branch-list) { flex: none; }
 .pop.branches-menu input { width: 100%; padding: 7px 10px; border: 1px solid transparent; border-radius: 8px;
                           background: var(--fill); color: var(--ink); font: inherit; font-size: 13px; }
-.pop.branches-menu input:focus { outline: none; border-color: var(--muted); box-shadow: var(--ring);
+.pop.branches-menu input:focus { outline: none; border-color: var(--focus); box-shadow: var(--ring);
                                 background: var(--bg); }
 .pop.branches-menu .branch-list { min-height: 0; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
 .pop.branches-menu .empty { color: var(--muted); font-size: 13px; padding: 10px; margin: 0; }
@@ -707,7 +707,7 @@ code.math.display.m-src { display: block; text-align: left; padding: 8px 12px; b
 .pop.models { width: min(412px, calc(100vw - 16px)); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
 .pop.models input { width: 100%; padding: 7px 10px; border: 1px solid var(--hair); border-radius: 7px;
                     background: var(--bg); color: var(--ink); font: inherit; font-size: 13px; outline: none; }
-.pop.models input:focus { border-color: var(--muted); box-shadow: var(--ring); }
+.pop.models input:focus { border-color: var(--focus); box-shadow: var(--ring); }
 .pop.models .model-list { overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
 .pop.models .model-list button { justify-content: space-between; padding: 6px 10px; }
 .pop.models .model-list button .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -807,7 +807,7 @@ dialog input[type="text"], dialog input[type="password"], dialog input[type="sea
   width: 100%; background: var(--bg); border: 1px solid var(--hair); border-radius: 8px; padding: 7px 10px;
   margin-top: 8px; font-size: 13.5px; }
 dialog .inline-key input { margin-top: 0; min-width: 0; }
-dialog input:focus, dialog textarea:focus { outline: none; border-color: var(--muted); box-shadow: var(--ring); }
+dialog input:focus, dialog textarea:focus { outline: none; border-color: var(--focus); box-shadow: var(--ring); }
 dialog .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; align-items: center; }
 dialog .files-list { font: 12px/1.7 var(--mono); max-height: 220px; overflow: auto; margin-top: 10px;
                      background: var(--codebg); border: 1px solid var(--hair); border-radius: 8px;
@@ -820,7 +820,7 @@ dialog.rewind-dialog { width: min(580px, calc(100vw - 32px)); padding: 22px 24px
 .rewind-option { display: flex; align-items: center; gap: 10px; font-size: 15px; cursor: pointer; }
 .rewind-option input { width: 17px; height: 17px; margin: 0; accent-color: #3478ed; flex: none; }
 .rewind-option:has(input:disabled) { color: var(--muted); cursor: default; }
-.rewind-option input:focus-visible { outline: 2px solid var(--muted); outline-offset: 3px; }
+.rewind-option input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .rewind-files { margin: 12px 0 0; max-height: min(280px, 35dvh); overflow-y: auto; overscroll-behavior: contain; }
 .rewind-files.not-restoring { opacity: .45; }
 .rewind-file { display: flex; align-items: baseline; gap: 8px; padding: 5px 0; font-size: 14px; }
@@ -1406,7 +1406,7 @@ dialog.settings input[type="number"] { width: 128px; text-align: right; font-var
 dialog.settings textarea { width: 100%; min-height: 104px; margin: 0; padding: 11px 14px;
   border: 1px solid var(--hair); border-radius: 14px; background: var(--bg); color: var(--ink);
   font: 12.5px/1.6 var(--mono); resize: vertical; }
-dialog.settings :is(input, textarea, select):focus-visible { outline: none; border-color: var(--muted);
+dialog.settings :is(input, textarea, select):focus-visible { outline: none; border-color: var(--focus);
   box-shadow: var(--ring); }
 dialog.settings :is(input, textarea):focus { outline: none; border-color: var(--hair); background: var(--bg);
   box-shadow: var(--ring); }
@@ -1468,7 +1468,7 @@ dialog.settings .keys-button.recording { box-shadow: var(--ring); background: va
   transition: transform .2s cubic-bezier(.3, .7, .4, 1); }
 .switch[aria-checked="true"] { background: var(--action-fill); }
 .switch[aria-checked="true"]::after { transform: translateX(16px); }
-.switch:focus-visible { outline: 2px solid var(--muted); outline-offset: 2px; }
+.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { dialog.settings .pane { animation: none; } }
 
 /* about: who and which */
@@ -1622,7 +1622,7 @@ dialog.settings .usage-model .amount { text-align: right; font-size: 13.5px; fon
 /* a filled field: the border comes in with focus, the 3:1 edge a field in use needs, and the halo with it */
 .pop.models input[type="search"] { border: 1px solid transparent; background: var(--fill); border-radius: 8px;
   height: 32px; padding: 0 10px; font-size: 13px; }
-.pop.models input[type="search"]:focus { border-color: var(--muted); box-shadow: var(--ring); background: var(--bg); }
+.pop.models input[type="search"]:focus { border-color: var(--focus); box-shadow: var(--ring); background: var(--bg); }
 .pop.models :is(.model-list, .model-groups) button { justify-content: flex-start; gap: 8px; border-radius: 7px; }
 .pop.models :is(.model-list, .model-groups) button .name { min-width: 0; }
 .pop.models .model-groups button .name { flex: 1; }
@@ -1674,7 +1674,7 @@ dialog.settings .usage-model .amount { text-align: right; font-size: 13.5px; fon
 .palette h2 { font-size: 12px; font-weight: 500; color: var(--muted); margin: 2px 4px 10px; }
 dialog.palette input.palette-search { margin: 0; height: 42px; padding: 0 14px; border: 1px solid transparent;
   border-radius: 10px; background: var(--fill); font-size: 15px; }
-dialog.palette input.palette-search:focus { border-color: var(--muted); box-shadow: var(--ring);
+dialog.palette input.palette-search:focus { border-color: var(--focus); box-shadow: var(--ring);
   background: var(--bg); }
 .palette-results { margin: 10px -6px 6px; }
 .palette-option { border-radius: 8px; min-height: 38px; padding: 8px 10px; }
