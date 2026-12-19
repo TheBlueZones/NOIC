@@ -97,7 +97,12 @@ type Prepared = Result<Content, &'static str>;
 pub struct Attachment {
     pub name: String,
     pub result: Option<Prepared>,
-    pending: Option<mpsc::Receiver<Prepared>>,
+    pending: Option<Preparation>,
+}
+
+enum Preparation {
+    Waiting(Loader, Input, usize),
+    Decoding(mpsc::Receiver<Prepared>),
 }
 
 impl Attachment {
@@ -110,13 +115,14 @@ impl Attachment {
     }
 
     pub fn poll(&mut self) {
-        if let Some(rx) = &self.pending {
-            self.result = Some(match rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => return,
-                Err(_) => Err("处理附件时出现错误"),
-                Ok(result) => result,
-            });
-            self.pending = None;
+        match self.pending.take() {
+            Some(Preparation::Waiting(loader, input, budget)) => *self = loader.submit(input, budget),
+            Some(Preparation::Decoding(rx)) => match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => self.pending = Some(Preparation::Decoding(rx)),
+                Err(_) => self.result = Some(Err("处理附件时出现错误")),
+                Ok(result) => self.result = Some(result),
+            },
+            None => {}
         }
     }
 }
@@ -127,6 +133,7 @@ struct Job {
     reply: mpsc::Sender<Prepared>,
 }
 
+#[derive(Clone)]
 pub struct Loader(mpsc::SyncSender<Job>);
 
 impl Loader {
@@ -140,9 +147,9 @@ impl Loader {
                 let result = objc2::rc::autoreleasepool(|_| job.input.prepare(&ctx, job.budget));
                 #[cfg(not(target_os = "macos"))]
                 let result = job.input.prepare(&ctx, job.budget);
-                if job.reply.send(result).is_ok() {
-                    ctx.request_repaint();
-                }
+                let _ = job.reply.send(result);
+                // Even a removed attachment releases a slot for another draft waiting to be decoded.
+                ctx.request_repaint();
             }
         });
         Self(tx)
@@ -164,7 +171,7 @@ impl Loader {
             input => {
                 let (reply, rx) = mpsc::channel();
                 match self.0.try_send(Job { input, budget, reply }) {
-                    Ok(()) => attachment.pending = Some(rx),
+                    Ok(()) => attachment.pending = Some(Preparation::Decoding(rx)),
                     Err(mpsc::TrySendError::Full(job)) => return Err(job.input),
                     Err(mpsc::TrySendError::Disconnected(_)) => {
                         attachment.result = Some(Err("处理附件时出现错误"));
@@ -176,11 +183,10 @@ impl Loader {
     }
 
     pub fn submit(&self, input: Input, budget: usize) -> Attachment {
-        let name = input.name();
-        self.try_submit(input, budget).unwrap_or(Attachment {
-            name,
-            result: Some(Err("等待处理的附件过多，请稍后重试")),
-            pending: None,
+        self.try_submit(input, budget).unwrap_or_else(|input| Attachment {
+            name: input.name(),
+            result: None,
+            pending: Some(Preparation::Waiting(self.clone(), input, budget)),
         })
     }
 }
@@ -282,30 +288,67 @@ pub fn append_text(prompt: &mut String, name: &str, text: &str) {
 
 pub fn split_text(prompt: &str) -> (&str, Vec<(&str, &str)>) {
     const START: &str = "【附件 · ";
-    let Some(index) = prompt.find(START) else {
-        return (prompt, vec![]);
-    };
-    let original = &prompt[..index];
-    if !original.is_empty() && !original.ends_with("\n\n") {
-        return (prompt, vec![]);
+    for (i, _) in prompt.match_indices(START) {
+        let prefix = &prompt[..i];
+        if (i == 0 || prefix.ends_with("\n\n"))
+            && let Some(parts) = documents_at(&prompt[i..], START)
+        {
+            return (prefix.strip_suffix("\n\n").unwrap_or(prefix), parts);
+        }
     }
-    let mut rest = &prompt[index..];
-    let mut parts = vec![];
+    (prompt, vec![])
+}
+
+fn documents_at<'a>(mut rest: &'a str, marker: &str) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut parts = Vec::new();
     while !rest.is_empty() && parts.len() < MAX_ITEMS {
-        let Some((header, content)) = rest.strip_prefix(START).and_then(|s| s.split_once('\n')) else {
-            return (prompt, vec![]);
-        };
-        let Some((name, size)) = header.strip_suffix(" 字节】").and_then(|h| h.rsplit_once(" · ")) else {
-            return (prompt, vec![]);
-        };
-        let Some((body, tail)) = size.parse::<usize>().ok().and_then(|n| content.split_at_checked(n)) else {
-            return (prompt, vec![]);
-        };
+        let (header, content) = rest.strip_prefix(marker)?.split_once('\n')?;
+        let (name, size) = header.strip_suffix(" 字节】")?.rsplit_once(" · ")?;
+        let (body, tail) = content.split_at_checked(size.parse().ok()?)?;
         parts.push((name, body));
         rest = tail.strip_prefix("\n\n").unwrap_or(tail);
     }
-    if !rest.is_empty() {
-        return (prompt, vec![]);
+    rest.is_empty().then_some(parts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_busy_decoder_defers_the_attachment_without_losing_the_source_or_blocking_the_frame() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let loader = Loader(tx);
+        let mut first = loader.submit(Input::Bytes("one.png".into(), vec![1]), 42);
+        let mut second = loader.submit(Input::Bytes("two.png".into(), vec![2]), 43);
+        second.poll();
+        assert!(second.result.is_none());
+        rx.try_recv().unwrap().reply.send(Err("one")).unwrap();
+        first.poll();
+        assert!(matches!(first.result, Some(Err("one"))));
+        second.poll();
+        let item = rx.try_recv().unwrap();
+        assert!(matches!(item.input,Input::Bytes(_, bytes) if bytes==[2]));
+        assert_eq!(item.budget, 43);
+        item.reply.send(Err("two")).unwrap();
+        second.poll();
+        assert!(matches!(second.result, Some(Err("two"))));
     }
-    (original.strip_suffix("\n\n").unwrap_or(original), parts)
+
+    #[test]
+    fn an_example_attachment_header_in_the_message_does_not_hide_real_documents_after_it() {
+        let body = "说明【附件 · 名称】的写法。\n\n【附件 · 示例】\n这不是实际文件。";
+        let mut prompt = String::from(body);
+        append_text(&mut prompt, "first.txt", "正文\n\n【附件 · example · 2 字节】\n42");
+        append_text(&mut prompt, "last.rs", "fn main() {}\n");
+        let (text, docs) = split_text(&prompt);
+        assert_eq!(text, body);
+        assert_eq!(
+            docs,
+            [
+                ("first.txt", "正文\n\n【附件 · example · 2 字节】\n42"),
+                ("last.rs", "fn main() {}\n")
+            ]
+        );
+    }
 }

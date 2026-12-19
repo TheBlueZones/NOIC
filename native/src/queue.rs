@@ -137,22 +137,13 @@ impl App {
         if let Some(entries) = self.chat.state["queued_messages"].as_array_mut() {
             entries.retain(|m| m["id"] != entry["id"]);
         }
-        let (prompt, documents) = attachments::split_text(clean_prompt(text(&entry["text"])));
-        if photos.is_empty() || prompt != "(see the image)" {
-            self.restore_returned(&[json!(prompt)], &[]);
-        }
-        let mut files = Vec::new();
-        for (name, body) in documents {
-            let mut file = self.loader.submit(Input::Text(body.into()), attachments::MAX_OUTPUT);
-            file.name = name.into();
-            files.push(file);
-        }
+        let mut files = Vec::with_capacity(photos.len());
         for (name, photo) in photos {
             let mut file = Attachment::from_photo(photo);
             file.name = name;
             files.push(file);
         }
-        self.draft.attachments.splice(0..0, files);
+        self.return_to_composer(std::slice::from_ref(&entry["text"]), files);
         self.pending = None;
         self.queue_open = false;
         self.refocus_chat = true;

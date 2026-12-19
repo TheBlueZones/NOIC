@@ -20,6 +20,9 @@ impl Draft {
     }
 
     pub(super) fn check(&self) -> Result<(), &'static str> {
+        if self.attachments.len() > MAX_ITEMS {
+            return Err("退回后附件超过 16 个，请分开发送");
+        }
         let mut size = 0;
         for file in &self.attachments {
             match &file.result {
@@ -438,15 +441,18 @@ impl Album {
 }
 
 impl App {
+    pub(super) fn image_budget(&self) -> usize {
+        self.chat.state["image_max_bytes"]
+            .as_u64()
+            .or_else(|| self.home["image_max_bytes"].as_u64())
+            .unwrap_or(attachments::MAX_OUTPUT as u64) as usize
+    }
+
     pub(super) fn attach(&mut self, inputs: Vec<Input>) {
         if inputs.is_empty() {
             return;
         }
-        let limit = self.chat.state["image_max_bytes"]
-            .as_u64()
-            .or_else(|| self.home["image_max_bytes"].as_u64())
-            .unwrap_or(attachments::MAX_OUTPUT as u64);
-        if let Err(e) = self.draft.add(&self.loader, inputs, limit as usize) {
+        if let Err(e) = self.draft.add(&self.loader, inputs, self.image_budget()) {
             self.error = e.into();
         }
     }
