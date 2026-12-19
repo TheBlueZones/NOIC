@@ -48,7 +48,7 @@ pub enum Action {
     Settings,
     Models,
     Inspect(u64, Page),
-    Write(Write),
+    Write(u64, Write),
     SignIn(Login),
     RefreshDefaults,
     Refresh,
@@ -64,7 +64,7 @@ pub enum Update {
     Settings(Value),
     Models(Reply),
     Inspection(u64, Reply),
-    Written(Reply),
+    Written(u64, Reply),
     Search(u64, Reply),
     Archived(Reply),
     Tasks(Reply),
@@ -129,7 +129,7 @@ impl Drop for WatchGuard {
 
 enum SlowJob {
     Inspect(u64, Page),
-    Write(Write),
+    Write(u64, Write),
     Models,
 }
 
@@ -143,7 +143,7 @@ enum BackgroundJob {
 fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Sink, Option<String>, SlowJob)>) {
     std::thread::spawn(move || {
         for (sink, id, job) in jobs {
-            if !matches!(job, SlowJob::Write(_)) && sink.view != current.load(Ordering::Acquire) {
+            if !matches!(job, SlowJob::Write(..)) && sink.view != current.load(Ordering::Acquire) {
                 continue;
             }
             match job {
@@ -154,12 +154,12 @@ fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Si
                         .and_then(|id| page.load(&api, id));
                     sink.send(Update::Inspection(generation, reply));
                 }
-                SlowJob::Write(op) => {
+                SlowJob::Write(ticket, op) => {
                     let reply = id
                         .as_deref()
                         .ok_or_else(|| "未打开会话".into())
                         .and_then(|id| op.apply(&api, id));
-                    sink.send(Update::Written(reply));
+                    sink.send(Update::Written(ticket, reply));
                 }
                 SlowJob::Models => {
                     let reply = id
@@ -504,13 +504,14 @@ impl Worker {
                     ));
                 }
             }
-            Action::Write(op) => {
+            Action::Write(ticket, op) => {
                 if self
                     .slow
-                    .send((self.sink.clone(), self.id.clone(), SlowJob::Write(op)))
+                    .send((self.sink.clone(), self.id.clone(), SlowJob::Write(ticket, op)))
                     .is_err()
                 {
-                    self.sink.send(Update::Written(Err("操作未提交，请重新连接".into())));
+                    self.sink
+                        .send(Update::Written(ticket, Err("操作未提交，请重新连接".into())));
                 }
             }
             Action::Models => {

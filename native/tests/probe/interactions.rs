@@ -2374,7 +2374,7 @@ fn find_in_a_project_file_reveals_the_exact_unicode_match_without_searching_the_
     assert!(edit.has("未保存") && edit.has("已更新") && !edit.has("磁盘更新"));
     assert!(rx.try_recv().is_err());
     frame(&ctx, &mut app, vec![key(Key::S, Modifiers::COMMAND)]);
-    assert!(matches!(rx.try_recv(), Ok((0, Action::Write(_)))));
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Write(..)))));
 }
 
 #[test]

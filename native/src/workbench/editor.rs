@@ -83,9 +83,20 @@ impl Editor {
         }
     }
 
-    pub fn saved(&mut self, reply: &Value) -> Result<(), String> {
-        self.revision = Some(reply["revision"].as_str().ok_or("保存结果不明，请重新检查文件")?.into());
-        self.base.clone_from(&self.body);
+    pub fn saved(&mut self, request: &Write, reply: &Value) -> Result<(), String> {
+        let uncertain = "保存结果不明，请重新检查文件";
+        let path = request.body["path"].as_str().ok_or(uncertain)?;
+        let sent = request.body["text"].as_str().ok_or(uncertain)?;
+        let revision = reply["revision"].as_str().filter(|v| !v.is_empty()).ok_or(uncertain)?;
+        if reply["path"] != path || self.path != path {
+            return Err(uncertain.into());
+        }
+        self.revision = Some(revision.to_owned());
+        if self.normalized() == sent {
+            self.base.clone_from(&self.body);
+        } else {
+            self.base = sent.into();
+        }
         Ok(())
     }
 
@@ -307,7 +318,9 @@ mod tests {
         let mut editor = Editor::load(&json!({"text":"text","revision":"1","path":"/repo/note"})).unwrap();
         frame(&ctx, &mut editor, vec![]);
         frame(&ctx, &mut editor, vec![egui::Event::Text(" edit".into())]);
-        editor.saved(&json!({"revision":"2"})).unwrap();
+        editor
+            .saved(&editor.save(), &json!({"path":"/repo/note","revision":"2"}))
+            .unwrap();
         assert!(!editor.dirty());
         frame(&ctx, &mut editor, vec![undo()]);
         assert_eq!(editor.body, "text");
@@ -322,7 +335,9 @@ mod tests {
         frame(&ctx, &mut editor, vec![]);
         edit_after(&ctx, &mut editor, vec![egui::Event::Text("first".into())], 0.05);
         edit_after(&ctx, &mut editor, vec![shortcut(Key::S)], 0.05);
-        editor.saved(&json!({"revision":"1"})).unwrap();
+        editor
+            .saved(&editor.save(), &json!({"path":"notes.md","revision":"1"}))
+            .unwrap();
         edit_after(&ctx, &mut editor, vec![egui::Event::Text(" second".into())], 0.05);
         edit_after(&ctx, &mut editor, vec![undo()], 0.05);
         assert_eq!(editor.body, "first");

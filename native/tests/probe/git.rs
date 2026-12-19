@@ -58,7 +58,7 @@ fn native_save_commit_and_publish() {
     let mut editor = Editor::new_file(format!("{folder}/{name}"));
     editor.body = "staged\n".into();
     let result = apply(editor.save());
-    editor.saved(&result).unwrap();
+    editor.saved(&editor.save(), &result).unwrap();
     assert!(!editor.dirty());
     assert_eq!(
         Page::Preview(editor.path.clone()).load(&api, id).unwrap()["text"],
@@ -143,7 +143,7 @@ fn native_save_commit_and_publish() {
     assert!(record.begin_review());
     record.received(Page::Revision(log.clone()).load(&api, id));
     record.apply_review(&ctx);
-    record.saved(&apply(record.save())).unwrap();
+    record.saved(&record.save(), &apply(record.save())).unwrap();
     assert!(!record.dirty());
     assert_eq!(fs::read_to_string(log).unwrap(), newer.replace("三", "THREE"));
     api.post("shutdown", &json!({})).unwrap();

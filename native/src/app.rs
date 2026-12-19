@@ -525,7 +525,7 @@ impl App {
                 Update::Archived(reply) => self.archive.receive(reply),
                 Update::Models(reply) => self.models = List::receive(reply, "models"),
                 Update::Inspection(generation, result) => self.workbench.receive(generation, result),
-                Update::Written(reply) => self.workbench.written(reply, &mut self.bridge),
+                Update::Written(ticket, reply) => self.workbench.written(ticket, reply, &mut self.bridge),
                 Update::Search(generation, reply) => {
                     self.library.receive(generation, reply, &self.tasks, &self.projects)
                 }

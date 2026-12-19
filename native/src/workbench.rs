@@ -78,6 +78,7 @@ impl Page {
     }
 }
 
+#[derive(Clone)]
 pub struct Write {
     route: &'static str,
     label: &'static str,
@@ -253,7 +254,7 @@ pub struct Workbench {
     git: GitPanel,
     confirm: Option<ActionUi>,
     new_chat: Option<String>,
-    writing: Option<(&'static str, &'static str, String)>,
+    writing: Option<(u64, Write)>,
     error: String,
     notice: String,
 }
@@ -294,7 +295,7 @@ impl Workbench {
 
     #[cfg(test)]
     pub(crate) fn set_writing_for_test(&mut self) {
-        self.writing = Some(("document", "保存文件", "save".into()));
+        self.writing = Some((0, Editor::new_file("test".into()).save()));
     }
 
     pub fn prevent_leave(&mut self) -> bool {
@@ -395,12 +396,13 @@ impl Workbench {
         self.result = Some((page, reply));
     }
 
-    pub fn written(&mut self, reply: Reply, bridge: &mut Bridge) {
-        let Some((route, label, operation)) = self.writing.take() else {
+    pub fn written(&mut self, ticket: u64, reply: Reply, bridge: &mut Bridge) {
+        let Some((_, request)) = self.writing.take_if(|(current, _)| *current == ticket) else {
             return;
         };
+        let (route, label) = (request.route, request.label);
         if route == "git" {
-            self.git.finished(&operation, reply.is_ok());
+            self.git.finished(text(&request.body["action"]), reply.is_ok());
             self.visit(Page::Git, bridge);
         }
         match reply {
@@ -411,7 +413,7 @@ impl Workbench {
             Ok(data) => {
                 if route == "document"
                     && let Some(editor) = &mut self.editor
-                    && let Err(e) = editor.saved(&data)
+                    && let Err(e) = editor.saved(&request, &data)
                 {
                     self.error = e;
                     return;
@@ -477,10 +479,14 @@ impl Workbench {
                     self.confirm = Some(ActionUi::Write(op));
                     return;
                 }
-                self.writing = Some((op.route, op.label, text(&op.body["action"]).into()));
+                // Keep the exact submission until acknowledgement. A delayed or duplicate reply
+                // must not clear a newer operation, even if both targeted the same path.
+                self.generation = self.generation.wrapping_add(1);
+                self.inspection = None;
+                self.writing = Some((self.generation, op.clone()));
                 self.notice.clear();
                 self.error.clear();
-                if !bridge.go(Action::Write(op)) {
+                if !bridge.go(Action::Write(self.generation, op)) {
                     self.writing = None;
                     self.error = "未发送操作，请重新连接。".into();
                 }
@@ -568,7 +574,8 @@ impl Workbench {
                 if ripple::sheet_header(ui, "panel", "项目工作台") {
                     open = false;
                 }
-                if let Some((_, label, _)) = &self.writing {
+                if let Some((_, request)) = &self.writing {
+                    let label = request.label;
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(format!("正在{label}…"));
@@ -708,7 +715,10 @@ mod tests {
         assert!(panel.prevent_leave());
         assert!(panel.open);
         assert!(panel.editor.as_ref().unwrap().dirty());
-        panel.editor.as_mut().unwrap().saved(&json!({"revision":"v2"})).unwrap();
+        let editor = panel.editor.as_mut().unwrap();
+        editor
+            .saved(&editor.save(), &json!({"path":"a.txt","revision":"v2"}))
+            .unwrap();
         assert!(!panel.prevent_leave());
         assert_eq!(panel.editor.as_ref().unwrap().save().body["revision"], "v2");
         panel.editor = Some(Editor::new_file("new.txt".into()));
@@ -748,9 +758,62 @@ mod tests {
     }
 
     #[test]
+    fn a_save_acknowledgement_covers_only_the_text_in_the_request() {
+        let mut panel = Workbench::default();
+        let (mut bridge, rx, _) = Bridge::fake();
+        panel.loaded(
+            Page::Document("/doc".into()),
+            Ok(json!({"path":"/doc","revision":"v1","text":"a"})),
+        );
+        let editor = panel.editor.as_mut().unwrap();
+        editor.body = "ab".into();
+        let write = editor.save();
+        panel.act(ActionUi::Write(write), &mut bridge, false);
+        let (0, Action::Write(ticket, _)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        panel.editor.as_mut().unwrap().body.push('c');
+        panel.written(ticket, Ok(json!({"path":"/doc","revision":"v2"})), &mut bridge);
+        let editor = panel.editor.as_mut().unwrap();
+        assert!(editor.dirty() && editor.body == "abc");
+        assert_eq!(editor.save().body["revision"], "v2");
+        editor.body.pop();
+        assert!(!editor.dirty());
+    }
+
+    #[test]
+    fn an_old_or_mismatched_write_reply_never_releases_another_save_or_changes_its_revision() {
+        let mut panel = Workbench::default();
+        let (mut bridge, rx, _) = Bridge::fake();
+        panel.loaded(
+            Page::Document("/doc".into()),
+            Ok(json!({"path":"/doc","revision":"v1","text":"a"})),
+        );
+        panel.editor.as_mut().unwrap().body.push('b');
+        let submit = |panel: &mut Workbench, bridge: &mut Bridge| {
+            let write = panel.editor.as_ref().unwrap().save();
+            panel.act(ActionUi::Write(write), bridge, false);
+            let (0, Action::Write(ticket, _)) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            ticket
+        };
+        let old = submit(&mut panel, &mut bridge);
+        panel.abort_requests("offline");
+        let current = submit(&mut panel, &mut bridge);
+        panel.written(old, Ok(json!({"path":"/doc","revision":"v2"})), &mut bridge);
+        assert!(panel.writing.is_some());
+        panel.written(current, Ok(json!({"path":"/other","revision":"v3"})), &mut bridge);
+        assert!(panel.writing.is_none() && !panel.error.is_empty());
+        let editor = panel.editor.as_ref().unwrap();
+        assert!(editor.dirty() && editor.body == "ab");
+        assert_eq!(editor.save().body["revision"], "v1");
+    }
+
+    #[test]
     fn abort_write_unblocks_leave_and_records_error() {
         let mut panel = Workbench {
-            writing: Some(("git", "推送", "push".into())),
+            writing: Some((1, git::git(&json!({}), "push", "推送", json!({}), String::new()))),
             ..Default::default()
         };
         assert!(panel.prevent_leave());
