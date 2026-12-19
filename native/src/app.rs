@@ -6,6 +6,7 @@ use crate::diagram::{self, Part};
 use crate::drawings::Drawings;
 use crate::workbench::Workbench;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{self, Button, Context, Frame, Key, RichText, ScrollArea, Stroke, TextEdit, Ui, vec2};
 use egui_commonmark::CommonMarkCache;
 use serde_json::{Value, json};
@@ -26,6 +27,9 @@ mod drafts;
 mod focus;
 #[path = "library.rs"]
 mod library;
+#[path = "lists.rs"]
+mod lists;
+use lists::{Archive, List};
 #[path = "local_state.rs"]
 mod local_state;
 #[path = "navigation.rs"]
@@ -164,10 +168,9 @@ pub struct App {
     zoom: zoom::Zoom,
     chat: Conversation,
     navigation: navigation::Navigation,
-    archive: Value,
-    show_archive: bool,
+    archive: Archive,
     workbench: Workbench,
-    models: Value,
+    models: List,
     cwd: Option<String>,
     group: String,
     linked: Option<String>,
@@ -244,10 +247,9 @@ impl App {
             preferences: Default::default(),
             chat: Conversation::default(),
             navigation: Default::default(),
-            archive: Value::Null,
-            show_archive: false,
+            archive: Archive::default(),
             workbench: Workbench::default(),
-            models: Value::Null,
+            models: List::Idle,
             cwd: None,
             group: String::new(),
             linked: None,
@@ -314,6 +316,8 @@ impl App {
     fn mark_offline(&mut self, err: String) {
         self.reject_pending();
         self.disconnected = true;
+        self.archive = Archive::default();
+        self.models = List::Idle;
         self.signin = Default::default();
         self.preferences.refreshed(false);
         self.library.close();
@@ -358,14 +362,14 @@ impl App {
         self.preview = None;
         self.editor = None;
         self.next_focus = Default::default();
-        self.models = Value::Null;
+        self.models = List::Idle;
         self.drawings.clear();
         self.markdown = Default::default();
         self.title.clear();
         self.error.clear();
         self.library.close();
         self.workbench = Workbench::default();
-        self.show_archive = false;
+        self.archive = Archive::default();
         self.loading = true;
         self.dispatch(action)
     }
@@ -499,7 +503,8 @@ impl App {
                             self.album = Album::default();
                             self.preview = None;
                             self.editor = None;
-                            self.models = Value::Null;
+                            self.models = List::Idle;
+                            self.archive = Archive::default();
                             self.title.clear();
                             self.group.clear();
                             self.linked = None;
@@ -517,8 +522,8 @@ impl App {
                 Update::State(state) => self.chat.state = state,
                 #[cfg(feature = "window-test")]
                 Update::Settings(data) => self.probe.settings = data,
-                Update::Archived(data) => self.archive = data,
-                Update::Models(data) => self.models = data,
+                Update::Archived(reply) => self.archive.receive(reply),
+                Update::Models(reply) => self.models = List::receive(reply, "models"),
                 Update::Inspection(generation, result) => self.workbench.receive(generation, result),
                 Update::Written(reply) => self.workbench.written(reply, &mut self.bridge),
                 Update::Search(generation, reply) => {
@@ -671,7 +676,10 @@ impl App {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.style_mut().visuals.button_frame = false;
-                        ui.menu_button(RichText::new("•••").color(self.palette.muted), |ui| {
+                        let menu = MenuButton::new(RichText::new("•••").color(self.palette.muted)).config(
+                            MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                        );
+                        menu.ui(ui, |ui| {
                             ui.style_mut().visuals.button_frame = true;
                             ui.set_max_width(265.);
                             if ui.button("刷新").clicked() {
@@ -696,11 +704,7 @@ impl App {
                                 ui.close();
                             }
                             ui.small("普通消息会附加「先复述再执行」偏好").on_hover_text(RESTATE);
-                            ui.menu_button("模型与思考", |ui| {
-                                ui.set_min_width(180.);
-                                ui.set_max_width(260.);
-                                self.models_menu(ui);
-                            });
+                            ui.menu_button("模型与思考", |ui| self.models_menu(ui));
                             if self.chat.state["id"].is_string() {
                                 ui.separator();
                                 ui.label("会话名称");
@@ -1088,17 +1092,16 @@ impl App {
         let button = Button::new((label, ripple::icon(ui, "chevron", self.palette.faint, 14.)))
             .frame_when_inactive(false)
             .truncate();
-        egui::containers::menu::MenuButton::from_button(button)
-            .ui(ui, |ui| {
-                ui.set_min_width(180.);
-                ui.set_max_width(260.);
-                self.models_menu(ui);
-            })
+        MenuButton::from_button(button)
+            .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
+            .ui(ui, |ui| self.models_menu(ui))
             .0
             .on_hover_text("模型与思考");
     }
 
     fn models_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(180.);
+        ui.set_max_width(260.);
         let mut pending = None;
         let scope = if self.chat.state.is_null() {
             &self.home
@@ -1111,24 +1114,10 @@ impl App {
             ui.weak("正在连接本机服务");
         } else if scope["model"].is_string() {
             let label = text(&scope["model"]);
-            if self.chat.state.is_null() {
-                ui.add(egui::Label::new(RichText::new(label).small()).truncate())
-                    .on_hover_text(label);
-            } else {
-                ui.menu_button(
-                    RichText::new(label.chars().take(20).collect::<String>()).size(13.),
-                    |ui| {
-                        if ui.button("获取模型列表").clicked() {
-                            pending = Some(Action::Models);
-                        }
-                        for model in rows(&self.models["models"]) {
-                            if ui.selectable_label(model == label, text(model)).clicked() {
-                                pending = Some(Action::Session("config", json!({"key":"model","value":model})));
-                                ui.close();
-                            }
-                        }
-                    },
-                );
+            ui.add(egui::Label::new(RichText::new(label).strong()).truncate())
+                .on_hover_text(label);
+            if !self.chat.state.is_null() {
+                pending = self.models.models(ui, label);
             }
             let effort = text(&scope["reasoning_effort"]);
             if !self.chat.state.is_null() && !effort.is_empty() {
@@ -1149,6 +1138,9 @@ impl App {
             }
         }
         if let Some(action) = pending {
+            if matches!(action, Action::Models) {
+                self.models = List::Loading;
+            }
             self.dispatch(action);
         }
     }
@@ -1361,33 +1353,7 @@ impl App {
         self.signin_panel(ctx);
         self.project_dialog(ctx);
         self.branch_dialog(ctx);
-        if self.show_archive {
-            let mut open = None;
-            let close = ripple::dialog(ctx, "inbox", "已归档会话", 470., |ui| {
-                if self.archive.is_null() {
-                    ui.spinner();
-                } else if rows(&self.archive["hits"]).is_empty() {
-                    ui.weak("暂无归档会话");
-                } else {
-                    ui.weak("打开后可从右上角「•••」菜单移出归档。");
-                    ScrollArea::vertical()
-                        .max_height(ctx.content_rect().height() * 0.55)
-                        .show(ui, |ui| {
-                            for row in rows(&self.archive["hits"]) {
-                                if session_row(ui, row, &self.chat.state) {
-                                    open = Some(Action::Open(text(&row["id"]).into()));
-                                }
-                            }
-                        });
-                }
-            });
-            if close {
-                self.show_archive = false;
-            }
-            if let Some(action) = open {
-                self.navigate(action);
-            }
-        }
+        self.archive_panel(ctx);
         self.workbench.show(ctx, &mut self.bridge);
         if let Some(folder) = self.workbench.take_folder()
             && self.navigate(Action::Home(Some(folder)))
@@ -2068,10 +2034,9 @@ mod tests {
             preferences: Default::default(),
             chat: Conversation::default(),
             navigation: Default::default(),
-            archive: Value::Null,
-            show_archive: false,
+            archive: Archive::default(),
             workbench: Workbench::default(),
-            models: Value::Null,
+            models: List::Idle,
             cwd: None,
             group: String::new(),
             linked: None,

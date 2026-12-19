@@ -2056,3 +2056,119 @@ fn a_second_modal_cancels_the_composers_focus_request_instead_of_forcing_a_repai
     assert!(app.preferences.open);
     assert!(!ctx.memory(|m| m.has_focus(egui::Id::new("input-message"))));
 }
+
+#[test]
+fn a_lost_connection_dismisses_the_archive_spinner_and_exposes_reconnect() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    let first = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, first.get("已归档").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
+    assert!(app.archive.open);
+    tx.send((0, Update::Offline("服务已停止".into()))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert!(!app.archive.open);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("重新连接"));
+}
+
+#[test]
+fn closing_and_reopening_the_archive_while_loading_does_not_queue_another_full_scan() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    let first = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, first.get("已归档").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!app.archive.open);
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("已归档").center());
+    assert!(app.archive.open);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn archive_errors_are_local_retryable_and_large_lists_only_draw_visible_rows() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "keep this draft".into();
+    let first = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, first.get("已归档").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
+    tx.send((0, Update::Archived(Err("请稍后重试".into())))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let error = frame(&ctx, &mut app, vec![]);
+    assert!(app.error.is_empty() && error.has("请稍后重试"));
+    click(&ctx, &mut app, error.get("重新读取归档").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Archived))));
+    let items: Vec<_> = (0..1500)
+        .map(|i| json!({"title":format!("Project {i}"),"id":i.to_string()}))
+        .collect();
+    tx.send((0, Update::Archived(Ok(json!({"hits":items}))))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let archive = frame(&ctx, &mut app, vec![]);
+    assert!(archive.has("Project 0") && !archive.has("Project 90"));
+    assert!(archive.0.iter().filter(|(s, _)| s.starts_with("Project")).count() < 25);
+    let scroll = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0., -720.),
+        modifiers: Modifiers::NONE,
+    };
+    let center = archive.get("Project 4").center();
+    frame(&ctx, &mut app, vec![Event::PointerMoved(center), scroll]);
+    for _ in 0..28 {
+        frame(&ctx, &mut app, vec![]);
+    }
+    let scrolled = frame(&ctx, &mut app, vec![]);
+    assert!(!scrolled.has("Project 0") && scrolled.has("Project 30"));
+    click(&ctx, &mut app, scrolled.get("筛选归档标题").center());
+    frame(&ctx, &mut app, vec![Event::Text("project 1499".into())]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("Project 1499") && !view.has("Project 0"));
+    assert_eq!(app.draft.text, "keep this draft");
+    click(&ctx, &mut app, view.get("Project 1499").center());
+    assert!(matches!(rx.try_recv(), Ok((1, Action::Open(id))) if id == "1499"));
+    assert!(!app.archive.open);
+}
+
+#[test]
+fn the_model_menu_distinguishes_empty_failed_and_available_choices_before_selection() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.restore(&demo(json!([{"type":"user","text":"test","n":0}])));
+    app.chat.state["model"] = json!("offline-A");
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("offline-A").center());
+    let menu = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, menu.get("获取模型列表").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Models))));
+    assert!(matches!(app.models, List::Loading));
+    assert!(frame(&ctx, &mut app, vec![]).has("正在获取模型列表"));
+    tx.send((0, Update::Models(Err("没有连接".into())))).unwrap();
+    let menu = frame(&ctx, &mut app, vec![]);
+    assert!(menu.has("没有连接") && app.error.is_empty());
+    click(&ctx, &mut app, menu.get("重新获取模型").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Models))));
+    tx.send((0, Update::Models(Ok(json!({"models":[]}))))).unwrap();
+    let menu = frame(&ctx, &mut app, vec![]);
+    assert!(menu.has("当前服务没有返回可选模型"));
+    click(&ctx, &mut app, menu.get("刷新模型列表").center());
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Models))));
+    tx.send((0, Update::Models(Ok(json!({"models":["offline-A","offline-B"]})))))
+        .unwrap();
+    let menu = frame(&ctx, &mut app, vec![]);
+    assert!(menu.has("offline-B") && rx.try_recv().is_err());
+    assert_eq!(app.chat.state["model"], "offline-A");
+    let settled = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, settled.get("offline-B").center());
+    assert!(matches!(
+        rx.try_recv(),
+        Ok((0, Action::Session("config", data))) if data == json!({"key":"model","value":"offline-B"})
+    ));
+    assert!(rx.try_recv().is_err());
+}

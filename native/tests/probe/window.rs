@@ -104,15 +104,15 @@ impl App {
             return;
         }
         if matches!(self.probe.step, 4 | 5) {
-            if self.archive.is_null() {
+            if matches!(self.archive.list, List::Loading | List::Idle) {
                 return;
             }
             let id = text(&self.chat.state["id"]).to_owned();
             let archived = self.probe.step == 4;
             assert_eq!(self.chat.state["archived"], archived);
-            assert_eq!(rows(&self.archive["hits"]).iter().any(|row| row["id"] == id), archived);
+            assert_eq!(self.archive.items().iter().any(|row| row["id"] == id), archived);
             if archived {
-                self.archive = Value::Null;
+                self.archive.list = List::Loading;
                 self.bridge
                     .go(Action::Session("flag", json!({"name":"archived","on":false})));
                 self.bridge.go(Action::Archived);

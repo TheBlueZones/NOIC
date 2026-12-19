@@ -463,7 +463,7 @@ impl App {
             && self.pending.is_none()
             && !self.workbench.is_open()
             && self.preview.is_none()
-            && !self.show_archive
+            && !self.archive.open
             && !self.preferences.open
             && !self.drawer
             && self.editor.is_none()

@@ -76,7 +76,7 @@ impl Shelf {
     fn load(&mut self, ctx: &Context, app: &App) {
         let mut titles: Vec<_> = rows(&app.tasks["items"])
             .iter()
-            .chain(rows(&app.archive["hits"]))
+            .chain(app.archive.items())
             .filter_map(|r| Some((r["id"].as_str()?.to_owned(), session_title(r))))
             .collect();
         if app.chat.state.is_null() {

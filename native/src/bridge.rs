@@ -62,11 +62,11 @@ pub enum Update {
     State(Value),
     #[cfg(feature = "window-test")]
     Settings(Value),
-    Models(Value),
+    Models(Reply),
     Inspection(u64, Reply),
     Written(Reply),
     Search(u64, Reply),
-    Archived(Value),
+    Archived(Reply),
     Tasks(Reply),
     SignIn(Login, Reply),
     DefaultsFailed,
@@ -161,13 +161,13 @@ fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Si
                         .and_then(|id| op.apply(&api, id));
                     sink.send(Update::Written(reply));
                 }
-                SlowJob::Models => match id.as_deref().ok_or_else(|| "未打开会话".to_owned()) {
-                    Ok(id) => match api.get(&format!("sessions/{id}/models")) {
-                        Ok(models) => sink.send(Update::Models(models)),
-                        Err(e) => sink.send(Update::Error(e)),
-                    },
-                    Err(e) => sink.send(Update::Error(e)),
-                },
+                SlowJob::Models => {
+                    let reply = id
+                        .as_deref()
+                        .ok_or_else(|| "未打开会话".to_owned())
+                        .and_then(|id| api.get(&format!("sessions/{id}/models")));
+                    sink.send(Update::Models(reply));
+                }
             }
         }
     });
@@ -202,16 +202,20 @@ fn spawn_background_worker(
             match job {
                 BackgroundJob::SignIn(op) => sink.send_global(Update::SignIn(op, op.perform(&api))),
                 BackgroundJob::Tasks => sink.send(Update::Tasks(api.get("workbench/tasks").map(idea::include))),
-                BackgroundJob::Archived => match api.get("workbench/tasks") {
-                    Ok(tasks) => {
-                        let hits: Vec<_> = crate::chat::rows(&tasks["items"])
-                            .iter()
-                            .filter(|row| row["archived"] == true)
-                            .collect();
-                        sink.send(Update::Archived(json!({"hits":hits})));
-                    }
-                    Err(e) => sink.send(Update::Error(e)),
-                },
+                BackgroundJob::Archived => {
+                    let reply = api.get("workbench/tasks").and_then(|mut data| {
+                        let mut items = data
+                            .get_mut("items")
+                            .and_then(Value::as_array_mut)
+                            .map(std::mem::take)
+                            .ok_or("服务未返回完整的归档列表")?;
+                        items.retain(|row| row["archived"] == true);
+                        let mut result = Value::Object(Default::default());
+                        result["hits"] = Value::Array(items);
+                        Ok(result)
+                    });
+                    sink.send(Update::Archived(reply));
+                }
                 BackgroundJob::Picture(name) => {
                     if let Some(id) = id.as_deref() {
                         let data = api.picture(id, &name);
@@ -473,14 +477,16 @@ impl Worker {
                 }
             }
             Action::Tasks => {
-                let _ = self
-                    .background
-                    .send((self.sink.clone(), self.id.clone(), BackgroundJob::Tasks));
+                let job = (self.sink.clone(), self.id.clone(), BackgroundJob::Tasks);
+                if self.background.send(job).is_err() {
+                    self.sink.send(Update::Tasks(Err("无法读取会话列表".into())));
+                }
             }
             Action::Archived => {
-                let _ = self
-                    .background
-                    .send((self.sink.clone(), self.id.clone(), BackgroundJob::Archived));
+                let job = (self.sink.clone(), self.id.clone(), BackgroundJob::Archived);
+                if self.background.send(job).is_err() {
+                    self.sink.send(Update::Archived(Err("无法读取归档列表".into())));
+                }
             }
             Action::Search(generation, query) => {
                 if self.search.send((self.sink.clone(), generation, query)).is_err() {
@@ -508,7 +514,13 @@ impl Worker {
                 }
             }
             Action::Models => {
-                let _ = self.slow.send((self.sink.clone(), self.id.clone(), SlowJob::Models));
+                if self
+                    .slow
+                    .send((self.sink.clone(), self.id.clone(), SlowJob::Models))
+                    .is_err()
+                {
+                    self.sink.send(Update::Models(Err("模型列表服务不可用".into())));
+                }
             }
             Action::SignIn(op) => {
                 if self
@@ -576,6 +588,17 @@ mod tests {
             search: mpsc::channel().0,
         };
         (worker, rx)
+    }
+
+    #[test]
+    fn closed_background_workers_do_not_leave_folders_or_models_loading_forever() {
+        let (mut worker, rx) = without_workers();
+        worker.handle(Action::Archived).unwrap();
+        worker.handle(Action::Tasks).unwrap();
+        worker.handle(Action::Models).unwrap();
+        assert!(matches!(rx.try_recv(), Ok((1, Update::Archived(Err(_))))));
+        assert!(matches!(rx.try_recv(), Ok((1, Update::Tasks(Err(_))))));
+        assert!(matches!(rx.try_recv(), Ok((1, Update::Models(Err(_))))));
     }
 
     #[test]

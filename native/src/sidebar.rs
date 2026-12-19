@@ -876,9 +876,7 @@ impl App {
                 if ripple::nav(&mut cols[0], "gear", "设置", "", self.preferences.open) {
                     self.preferences.show(ctx, false);
                 }
-                if ripple::nav(&mut cols[1], "inbox", "已归档", "", self.show_archive) {
-                    self.show_archive = true;
-                    self.archive = Value::Null;
+                if ripple::nav(&mut cols[1], "inbox", "已归档", "", self.archive.open) && self.archive.begin() {
                     request = Some(Action::Archived);
                 }
             });
@@ -889,7 +887,7 @@ impl App {
             || create.is_some()
             || self.edit_group.is_some()
             || self.preferences.open
-            || self.show_archive
+            || self.archive.open
             || self.workbench.is_open()
             || self.library.open
             || self.cards.editing()
