@@ -149,3 +149,21 @@ def test_live_exits_cleanly_on_deleted_session_and_reports_4xx_rejections(tmp_pa
     finally:
         stop.set()
         c.close()
+
+
+@pytest.mark.parametrize('options', [[], ['--local'], ['--live'], ['--fork']])
+@pytest.mark.parametrize('wanted', ['missing-session', 'ambiguous'])
+def test_explicit_resume_never_sends_a_first_message_to_a_new_session(tmp_path, monkeypatch, capsys, options, wanted):
+    from freehand import cli
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.sys.stdin, 'isatty', lambda: True)
+    session.set_trust(tmp_path, True)
+    root = session.sessions_dir()
+    for name in ('ambiguous-first', 'ambiguous-second'):
+        (root / name).mkdir(parents=True)
+    monkeypatch.setattr(live.ui.Interactive, 'run', lambda self: pytest.fail('started a different local session'))
+    monkeypatch.setattr(live, 'run', lambda *args: pytest.fail('started a different shared session'))
+    assert cli.main([*options, '--resume', wanted, 'continue here']) == 2
+    error = capsys.readouterr().err
+    assert wanted in error and 'noic sessions --all' in error
+    assert sorted(path.name for path in root.iterdir()) == ['ambiguous-first', 'ambiguous-second']

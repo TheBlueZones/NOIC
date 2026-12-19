@@ -188,6 +188,8 @@ this client asks a server for; a server's own requests (sampling, roots, elicita
 This section describes the browser and Electron interface. See [the native client](../native/README.md)
 for the Rust app and [test review](test-review.md) for changes since a specific test run.
 In a shared `--live` terminal, `/exit` disconnects and `/stop` stops the task.
+`--resume ID` accepts a unique ID prefix. An unknown or ambiguous ID stops the command before it can start a
+new session or send your message. Run `noic sessions --all` to find the full ID.
 
 ```bash
 noic web              # opens http://127.0.0.1:<port>/ in your browser; Ctrl-C stops it

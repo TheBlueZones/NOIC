@@ -667,9 +667,10 @@ def pick_session(cwd: Path, wanted: str | None, latest: bool) -> Path | None:
     from freehand import session
     if wanted:
         root = session.sessions_dir()
-        matches = sorted(d for d in root.iterdir() if d.is_dir() and d.name.startswith(wanted)) if root.is_dir() else []
+        matches = [d for d in root.iterdir() if d.name.startswith(wanted) and d.is_dir()] if root.is_dir() else []
         if len(matches) != 1:
-            print(f"No single session matches {wanted!r}." if not matches else f"{wanted!r} is ambiguous.", file=sys.stderr)
+            reason = f"No session matches {wanted!r}" if not matches else f"{wanted!r} is ambiguous"
+            print(f"{reason} (see `noic sessions --all`).", file=sys.stderr)
             return None
         return matches[0]
     found = session.for_cwd(cwd)
@@ -692,7 +693,7 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
     from freehand import session, ui
     d = pick_session(cwd, args.resume or None, args.cont) if (args.cont or args.resume is not None) else None
     resumed = d is not None
-    if d is None and args.resume and getattr(args, "live", False):
+    if d is None and args.resume:
         return 2
     if d is not None and getattr(args, "fork", False):   # --fork: go on in a copy; the session picked stays as it was
         before = d.name
