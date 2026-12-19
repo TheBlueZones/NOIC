@@ -87,7 +87,26 @@ def test_desktop_build_node_requirement_matches_the_toolchain_and_docs():
     for name in ("README.md", "README.zh-CN.md", "desktop/README.md"):
         source = (ROOT / name).read_text()
         assert "Node 22.12" in source
-        assert "coming soon" in source and "Linux" in source
+        assert "Linux" in source and "Apple Silicon" in source and "Electron" in source
+        assert "coming soon" not in source
+
+
+def test_fork_quickstart_and_package_metadata_use_this_checkout():
+    project = (ROOT / "pyproject.toml").read_text()
+    assert 'Homepage = "https://github.com/TheBlueZones/NOIC"' in project
+    release = json.loads((ROOT / "desktop" / "package.json").read_text())["version"]
+    for readme in ROOT.glob("README*.md"):
+        source = readme.read_text()
+        assert f"git clone --branch noic-v{release} " in source, readme
+        assert "python scripts/try_noic.py" in source and "noic --live" in source
+        assert "docs/security.md" in source and "native/NOTICE.md" in source
+        assert "TheBlueZones/NOIC" in source and "microsoft/FreeHand" in source
+        assert "freehand-ai" not in source and "noic login" in source
+        assert "curl " not in source and "git clone" in source
+        for target in re.findall(r'\]\(([^)]+)\)|(?:srcset|src|href)="([^"]+)"', source):
+            path = (target[0] or target[1]).split("#")[0].split("?")[0]
+            if path and not path.startswith("https://"):
+                assert (ROOT / path).is_file(), path
 
 
 def test_workflows_declare_least_privilege_permissions_and_pin_third_party_actions():
@@ -198,8 +217,8 @@ def test_noic_desktop_never_checks_the_upstream_release_feed():
 def test_linux_desktop_release_builds_and_collects_rpm_alongside_existing_formats():
     package = json.loads((ROOT / "desktop" / "package.json").read_text())
     assert package["build"]["linux"]["target"] == ["AppImage", "deb", "rpm"]
-    assert package["homepage"] == "https://github.com/microsoft/FreeHand"
-    assert package["build"]["linux"]["maintainer"] == "Microsoft Corporation"
+    assert package["homepage"] == "https://github.com/TheBlueZones/NOIC"
+    assert package["build"]["linux"]["maintainer"] == "NOIC contributors"
     source = (WORKFLOWS / "desktop-release.yml").read_text()
     packaging = job(source, "package")
     # The native Ubuntu runner is x64; the bundled CLI and Electron must have the same architecture.

@@ -1,23 +1,17 @@
-# Contributing
+# Contributing to NOIC
 
-This project welcomes contributions and suggestions. Most contributions require you to agree to a Contributor License
-Agreement (CLA) declaring that you have the right to, and actually do, grant us the rights to use your contribution.
-For details, visit https://cla.opensource.microsoft.com.
+Start with the [two-client demo](README.md#try-it-without-an-account) or the
+[native UI walkthrough](native/README.md). Both use scripted model responses and disposable files.
 
-When you submit a pull request, a CLA bot will automatically determine whether you need to provide a CLA and decorate
-the PR appropriately (e.g., status check, comment). Simply follow the instructions provided by the bot. You will only
-need to do this once across all repos using our CLA.
-
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/).
-For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or contact
-[opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
+For a larger change, describe the user problem and how to verify the result in an issue if available
+or a draft pull request. Target **TheBlueZones/NOIC** and check the base repository before submitting.
+If the default branch still shows the upstream project, target `noic-freehand-style`.
+The [code of conduct](CODE_OF_CONDUCT.md) and [security reporting guidance](SECURITY.md) apply.
+Upstream contributions to Microsoft FreeHand follow its own contribution and CLA processes.
 
 ## Before you write code
 
-Open an issue first for anything larger than a small fix, and say what you intend to change. It saves you from
-writing something that will not be merged.
-
-Freehand has one design rule: **minimal for the model, complete for the human.**
+Keep the model-facing interface small and help the person using it inspect decisions.
 
 - Changes that serve the person at the keyboard (display, sessions, undo, export, providers, installation) are
   welcome.
@@ -29,14 +23,13 @@ Freehand has one design rule: **minimal for the model, complete for the human.**
 ## Pull requests
 
 ```bash
-uv sync --extra dev
-uv run pyflakes src tests
-uv run pytest -q
+uv sync --locked --extra dev
+uv run --no-sync pyflakes src tests .github/scripts
+uv run --no-sync python .github/scripts/ci.py parallel --shards 3 -- uv run --no-sync pytest -q --suite=core
+uv run --no-sync pytest -q --suite=browser --require-browser
 ```
 
-Both checks must pass. For faster local feedback, run `uv run pytest -q --suite=core`; real-browser tests run with
-`uv run pytest -q --suite=browser --require-browser`. The default command still runs everything. See
-[CI checks and troubleshooting](docs/ci.md) for partitions, failure artifacts and the required PR check.
+See [CI checks and troubleshooting](docs/ci.md) for partitions, failure artifacts and the required PR check.
 
 Both suites must pass before merging code changes. In addition:
 
@@ -59,8 +52,9 @@ src/freehand/runtime/    stdlib-only agent loop (agent.py, providers.py, auth.py
 src/freehand/cli.py      command line; ui.py the interactive session; tui.py the input area and pickers;
                          session.py sessions and first-message context; export.py the HTML export
 src/freehand/control.py  a session driven by a program; server.py and web/ the browser interface on top of it
-src/freehand/mcp.py      MCP client behind `freehand mcp`
-desktop/                 Electron shell around `freehand web`
+src/freehand/mcp.py      MCP client behind `noic mcp`
+desktop/                 Electron shell around `noic web`
+native/                  Rust desktop and local CLI bundle
 src/freehand/prompt.md   system prompt ({transcript_path} and {image_part} are filled in at startup)
 src/freehand/integrations/harbor.py   Harbor adapter for benchmark runs
 tests/                   offline tests against scripted fake model APIs
@@ -71,12 +65,21 @@ containers.
 
 ## Reporting bugs
 
-Use the bug template. Include the Freehand version (`freehand --version`), the operating system, the provider and
-model, and the steps to reproduce. `freehand sessions export <id>` produces a web page of a session; check it for
-secrets before you attach it.
+Use the bug template when available. Include the NOIC version (`noic --version`), operating system, provider,
+model and minimal steps to reproduce. Remove sensitive data, private code and access URLs. Keep full session
+exports private.
 
 Security problems are not reported in issues: see [SECURITY.md](SECURITY.md).
 
 ## Releases
 
 See [the release checklist](docs/releasing.md) for mandatory checks, desktop dependency overrides and platform targets.
+
+For native changes, run the following from the repository root. The [native guide](native/README.md)
+also covers bundled service tests and window tests on a real display.
+
+```sh
+cargo fmt --manifest-path native/Cargo.toml --check
+cargo test --locked --all-features --manifest-path native/Cargo.toml
+cargo clippy --locked --all-features --all-targets --manifest-path native/Cargo.toml -- -D warnings
+```

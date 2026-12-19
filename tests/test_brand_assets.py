@@ -88,19 +88,28 @@ def test_web_serves_the_same_brand_assets_that_ship_on_disk():
         assert data == (ROOT / "src/freehand/web" / name).read_bytes()
 
 
-def test_readme_references_both_updated_headers_with_a_shared_cache_version():
-    readme = (ROOT / "README.md").read_text()
-    urls = re.findall(r'(?:srcset|src)="(docs/assets/readme-header-(?:light|dark)\.svg\?v=[^"]+)"', readme)
-    assert len(urls) == 2
-    assert {url.split("?")[0] for url in urls} == {
-        "docs/assets/readme-header-light.svg", "docs/assets/readme-header-dark.svg",
-    }
-    assert len({url.split("?v=")[1] for url in urls}) == 1
-    assert all((ROOT / url.split("?")[0]).is_file() for url in urls)
+def test_readmes_reference_both_noic_logos_with_a_shared_cache_version():
+    versions = set()
+    for name in ("README.md", "README.zh-CN.md"):
+        readme = (ROOT / name).read_text()
+        urls = re.findall(r'(?:srcset|src)="(src/freehand/web/logo-on-(?:light|dark)\.svg\?v=[^"]+)"', readme)
+        assert len(urls) == 2
+        assert {url.split("?")[0] for url in urls} == {
+            "src/freehand/web/logo-on-light.svg", "src/freehand/web/logo-on-dark.svg",
+        }
+        assert 'alt="NOIC"' in readme
+        versions.update(url.split("?v=")[1] for url in urls)
+        assert all((ROOT / url.split("?")[0]).is_file() for url in urls)
+    assert len(versions) == 1
 
 
-def test_readme_shows_the_benchmark_chart_after_the_title():
-    readme = (ROOT / "README.md").read_text()
-    chart = "docs/assets/readme-header-benchmarks.png"
-    assert readme.index("\n# Freehand\n") < readme.index(chart) < readme.index("\n## The idea\n")
-    assert (ROOT / chart).is_file()
+def test_readmes_show_the_test_comparison_before_installation():
+    for suffix in ("", ".zh-CN"):
+        readme = (ROOT / f"README{suffix}.md").read_text()
+        chart = f"docs/assets/test-review{suffix}.svg"
+        assert readme.index('alt="NOIC"') < readme.index(chart) < readme.index("git clone")
+        root = svg(chart)
+        assert root.find(NS + "title").text and root.find(NS + "desc").text
+        labels = list(root.itertext())
+        for text in ("- if subtotal > 100:", "+ if subtotal >= 100:", "- return 8", "+ return 6"):
+            assert text in labels

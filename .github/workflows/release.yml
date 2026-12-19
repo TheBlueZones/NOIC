@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag vX.Y.Z matching freehand.__version__ to publish freehand-ai to PyPI through trusted publishing
+# Push a tag vX.Y.Z matching freehand.__version__ to publish noic-ai to PyPI through trusted publishing
 # (PyPI publisher: this repository, workflow release.yml, environment pypi).
 on:
   push:

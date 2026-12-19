@@ -8,6 +8,8 @@ noic login anthropic  # or save an API key instead (also: login openai); it is a
 noic status           # which credentials are there
 cd your/project
 noic                  # interactive session in this directory
+noic --live           # connect the terminal to the service used by the desktop and browser
+noic --live --resume ID          # join an existing session
 noic -c               # continue the last session here (--resume to pick one)
 noic -p "fix the failing test"   # headless: activity on stderr, the final summary on stdout
 noic -p "..." --json  # headless with one JSON event per line on stdout
@@ -177,6 +179,10 @@ A server is started (or connected to) for each call, with your permissions, like
 this client asks a server for; a server's own requests (sampling, roots, elicitation) are declined. A repository cannot add servers.
 
 ## In a browser, and the desktop app
+
+This section describes the browser and Electron interface. See [the native client](../native/README.md)
+for the Rust app and [test review](test-review.md) for changes since a specific test run.
+In a shared `--live` terminal, `/exit` disconnects and `/stop` stops the task.
 
 ```bash
 noic web              # opens http://127.0.0.1:<port>/ in your browser; Ctrl-C stops it

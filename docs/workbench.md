@@ -1,12 +1,15 @@
 # Workbench
 
-The browser and desktop interfaces pair the conversation with a side workbench for files, changes, Git, web preview
+The browser and Electron interfaces pair the conversation with a side workbench for files, changes, Git, web preview
 and an integrated terminal. Settings and workspace management are also available through **Cmd/Ctrl-K**. Every panel
-here serves the person using Freehand; none of them add model tools, alter the prompt, or introduce automatic planning
+here serves the person using NOIC; none of them add model tools, alter the prompt, or introduce automatic planning
 or approval prompts.
 
 See [web-ui.md](web-ui.md) for general interface behaviour and keyboard interactions, and
 [desktop/README.md](../desktop/README.md) for building and running the desktop app.
+
+The [native desktop](../native/README.md) has a separate UI. It shares the local session service.
+Both interfaces support [test comparisons](test-review.md).
 
 ## Layout and navigation
 
@@ -20,11 +23,11 @@ See [web-ui.md](web-ui.md) for general interface behaviour and keyboard interact
 - **Terminal drawer:** opens below the conversation (`Cmd/Ctrl-J`). Opening a terminal when no session is open creates
   an empty session without calling the model.
 - **Branches and worktrees:** the branch chip beneath the composer switches or creates branches. Choosing **New
-  worktree** on the start page creates an isolated branch and working tree under `~/.freehand/worktrees/` while
+  worktree** on the start page creates an isolated branch and working tree under `~/.noic/worktrees/` while
   keeping the conversation listed under its parent project. **Merge into…** in the Git menu merges the branch back;
   creating a pull request uses `gh` when installed, otherwise opens GitHub's compare page.
 - **Settings:** one window grouped into General, Appearance, Shortcuts, Models, Context, Tools (MCP servers, Skills),
-  Data (Usage, Workspaces, Trash) and Freehand (Advanced, About / Service health).
+  Data (Usage, Workspaces, Trash) and NOIC (Advanced, About / Service health).
 
 ## Capabilities and boundaries
 
@@ -55,7 +58,7 @@ See [web-ui.md](web-ui.md) for general interface behaviour and keyboard interact
 ## Files and context boundaries
 
 - **No-project workspaces are persistent:** each **No project** session has its own directory under
-  `~/.freehand/workspaces/`. Deleting a conversation does not delete files in its workspace.
+  `~/.noic/workspaces/`. Deleting a conversation does not delete files in its workspace.
 - **Copying vs. moving files:** **Copy to project** leaves the original files intact. **Move files** keeps the
   original conversation but empties its workspace, which can break older file links; moving is disabled while other
   sessions or Trash entries still reference the workspace. Neither action rewrites existing model context.
@@ -89,7 +92,7 @@ provide filesystem-level transactions.
 
 ## Storage, terminal and preview isolation
 
-- **UI state and drafts:** stored in `~/.freehand/workbench.sqlite3` (mode `0600`). Drafts merge per session key with
+- **UI state and drafts:** stored in `~/.noic/workbench.sqlite3` (mode `0600`). Drafts merge per session key with
   sequence numbers so stale unload requests cannot overwrite newer edits. Attachments persist once read, with a 96 MB
   total cap for drafts and state. Failed saves warn explicitly and allow exporting drafts from Service health. The
   desktop app also keeps a `0600` write-ahead copy and replays unacknowledged edits after a service restart.
@@ -99,8 +102,8 @@ provide filesystem-level transactions.
   line/character insert and delete, alternate screen, bracketed paste, application cursor keys, wide CJK characters
   and 3,000 lines of scrollback. Mouse reporting and terminal graphics protocols are not supported; use an external
   terminal for programs that require them. Terminal output never executes HTML or OSC clipboard sequences.
-- **Local web preview:** uses a loopback hostname distinct from Freehand's own origin, so Freehand's page storage and
-  cookies are never sent to your dev server. Freehand's own port is refused and top-level navigation from the iframe
+- **Local web preview:** uses a loopback hostname distinct from NOIC's own origin, so NOIC's page storage and
+  cookies are never sent to your dev server. NOIC's own port is refused and top-level navigation from the iframe
   is blocked.
   Servers that send restrictive `CSP` or `X-Frame-Options` headers cannot be embedded—use **Open in browser** instead.
   Similarly, if browser policy blocks inline PDF rendering, download the file or open it in the default application.

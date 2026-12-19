@@ -10,6 +10,8 @@ NOIC keeps its application data under `~/.noic/` (or `$NOIC_HOME`).
 | `skills/` | your skills (see [Skills](usage.md#skills)) |
 | `sessions/` | one directory per session |
 | `workspaces/` | persistent working directories for No project sessions; kept when conversations are deleted |
+| `native-drafts/` | native composer text only, local plain text by default |
+| `snapshots/` | private Git data used for undo and [test comparisons](test-review.md) |
 | `models.json` | cached model list and context windows |
 | `history` | what you typed, for the up arrow |
 
@@ -18,7 +20,7 @@ NOIC keeps its application data under `~/.noic/` (or `$NOIC_HOME`).
 One JSON object. Every key is optional. Slash commands write some of them (`/model`, `/effort`, `/theme`,
 `/thinking`), and so does the question about trusting a folder.
 
-A file that is not valid JSON stops Freehand at startup with the line and column of the mistake. It is never
+A file that is not valid JSON stops NOIC at startup with the line and column of the mistake. It is never
 replaced by defaults and never written over.
 
 ### Model and provider
@@ -145,7 +147,7 @@ resuming it:
 ```
 
 Unset or `null` omits `service_tier`; an explicit value is sent unchanged, including over WebSocket transport.
-Freehand does not change model, effort or authentication, silently downgrade the tier, or retry a rejected tier
+NOIC does not change model, effort or authentication, silently downgrade the tier, or retry a rejected tier
 without it. The service decides availability and actual processing; requesting a tier does not guarantee it is used.
 `request_extra` remains Chat Completions only; this setting does not add a tier to Chat or Anthropic requests.
 
@@ -156,16 +158,16 @@ Authentication differences (official documentation checked 2026-12-03; no live i
   [Responses reference](https://developers.openai.com/api/reference/resources/responses/methods/create) also lists
   `auto`, `default`, `flex`, `scale` and `ultrafast`; access and availability vary. With no tier supplied, OpenAI uses
   project defaults, which may themselves enable Fast mode. Its response can report a different actual tier, for
-  example `default` after a service-side downgrade. Freehand's local token-cost estimates are not a tier-aware bill.
+  example `default` after a service-side downgrade. NOIC's local token-cost estimates are not a tier-aware bill.
 - **ChatGPT sign-in:** uses the same public Responses endpoint but draws on ChatGPT plan usage, not API-key billing.
   The [plan API requirements](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
-  require `store: false` and `stream: true`, and reject fields such as `max_output_tokens`; Freehand preserves these
+  require `store: false` and `stream: true`, and reject fields such as `max_output_tokens`; NOIC preserves these
   restrictions. They do not list `service_tier` as unsupported, but do not explicitly confirm `priority` availability
   or its plan-usage treatment either. **Priority on ChatGPT plans is unconfirmed**, not implied by API-key support.
-  Freehand forwards an explicitly chosen tier with either authentication method and surfaces any service rejection;
+  NOIC forwards an explicitly chosen tier with either authentication method and surfaces any service rejection;
   it never falls back to an API key to obtain a tier. Leave it unspecified if unsure.
 - **Compatible Responses services:** support and pricing are defined by that service. Saved tier names not in the
-  dropdown are preserved; Freehand does not maintain a model-specific tier allowlist.
+  dropdown are preserved; NOIC does not maintain a model-specific tier allowlist.
 
 ### Retries and recovery
 
@@ -188,7 +190,7 @@ details. The **Try again** button resends the last user message after rewinding 
 
 ### Reasoning effort
 
-For providers with an effort field, Freehand sends the selected `reasoning_effort` unchanged. It does not
+For providers with an effort field, NOIC sends the selected `reasoning_effort` unchanged. It does not
 upgrade or downgrade levels to fit a model. An unsupported level can return a provider error; choose a supported
 level explicitly. Provider-specific field names still differ. Models with only a thinking on/off switch do not
 have a numeric or named effort control. For Chat Completions, `request_extra` remains an explicit wire override.
@@ -254,7 +256,7 @@ A model may return nothing when no natural follow-up is implied; suggestions are
 
 ### Optional context compaction
 
-Context remains model-managed by default: Freehand does not summarize or remove history on a schedule. The one
+Context remains model-managed by default: NOIC does not summarize or remove history on a schedule. The one
 exception is a last-resort fallback, described below, for a context that would no longer fit the model's window.
 To opt into rolling automatic summaries, use **Settings → Context** in the browser or desktop app, or add this
 object to `~/.noic/config.json` for new sessions:
@@ -282,7 +284,7 @@ When a context window is known, the effective threshold is the smaller of `thres
 `context_window - reserve_tokens`. Without a known window, set an explicit threshold. The check runs before
 ordinary model requests; it triggers when context **exceeds** the threshold, not at a fixed percentage. The last
 successful request's token usage plus estimates for subsequent messages is preferred; after edits or a model
-switch, Freehand falls back to approximate character-based counting. This is not a precise tokenizer or a
+switch, NOIC falls back to approximate character-based counting. This is not a precise tokenizer or a
 hard upper bound, especially for images and non-English text. Use enough headroom for your workload.
 
 The current model and provider generate a structured summary of older messages, updating any previous summary.
@@ -292,7 +294,7 @@ tools and cannot receive live steering; messages typed during it remain queued f
 Responses, Anthropic Messages and Chat Completions, including compatible gateways; it does not use a provider's
 native compact endpoint or automatically select a different model.
 
-**Fallback.** While `enabled` is `false`, Freehand still summarizes the same way as a last resort, but only when
+**Fallback.** While `enabled` is `false`, NOIC still summarizes the same way as a last resort, but only when
 the context exceeds the model's window less `reserve_tokens` (`threshold_tokens` is ignored; without a known window,
 only an overflow error triggers it), or when the service reports an overflow. A turn that reaches that point would
 otherwise end as *context full*; a model that keeps its own context short never reaches it. Small models with short
@@ -346,7 +348,7 @@ yours, say so: `"api_key_env": "OPENAI_API_KEY"`.
 
 ### Commands, trust and hooks
 
-Freehand has no sandbox: commands run with your account's permissions. See the
+NOIC has no sandbox: commands run with your account's permissions. See the
 [security model](security.md).
 
 | Key | Values | Default | Meaning |
@@ -356,7 +358,7 @@ Freehand has no sandbox: commands run with your account's permissions. See the
 | `model_catalog_url` | URL or `null` | `https://models.dev/api.json` | `noic models --sync`; `null` disables sync |
 | `projects` | `{"<path>": "trusted" \| "untrusted"}` | none | your answers to "Do you trust the files in this folder?": whether its `AGENTS.md` and project skills are loaded |
 
-Freehand waits for a hook's own command; processes the hook starts in the background keep running after it exits.
+NOIC waits for a hook's own command; processes the hook starts in the background keep running after it exits.
 Redirect such a process's output (`cmd > /dev/null 2>&1 &`, or to a log file): otherwise what it prints is kept in a
 hidden temporary file until it exits.
 
@@ -412,6 +414,6 @@ environment at each call.
 
 ## There is no project configuration
 
-A repository cannot change Freehand's settings: a file in it could point requests (and your key) at another
+A repository cannot change NOIC's settings: a file in it could point requests (and your key) at another
 server, add a hook, or add an MCP server. What a repository can give the model is instructions
 (`AGENTS.md`) and skills, and only in a folder you trust.

@@ -1,9 +1,9 @@
 {
   "name": "noic-desktop",
   "productName": "NOIC Desktop",
-  "version": "0.1.10",
+  "version": "0.2.0",
   "description": "A local-first AI workbench with a bundled NOIC CLI.",
-  "homepage": "https://github.com/microsoft/FreeHand",
+  "homepage": "https://github.com/TheBlueZones/NOIC",
   "license": "MIT",
   "private": true,
   "main": "main.js",
@@ -50,7 +50,7 @@
     "linux": {
       "icon": "build/icon.png",
       "category": "Development",
-      "maintainer": "Microsoft Corporation",
+      "maintainer": "NOIC contributors",
       "target": [
         "AppImage",
         "deb",
@@ -72,7 +72,7 @@
     "electron-updater": "^6.6.2",
     "semver": "^7.8.6"
   },
-  "author": "Microsoft Corporation",
+  "author": "NOIC contributors",
   "overrides": {
     "minimatch@>=7 <11.0.1": "^11.0.10",
     "semver@>=7 <7.8.6": "$semver",

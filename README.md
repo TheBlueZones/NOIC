@@ -1,247 +1,98 @@
-> **NOIC** is an independent project based on Freehand. [Install NOIC](#install) · [Native desktop](native/README.md).
-> Upstream project information is retained below.
-
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme-header-dark.svg?v=bold-2">
-    <img src="docs/assets/readme-header-light.svg?v=bold-2" alt="Freehand. Give the model a freehand!" width="640">
+    <source media="(prefers-color-scheme: dark)" srcset="src/freehand/web/logo-on-dark.svg?v=noic-1">
+    <img src="src/freehand/web/logo-on-light.svg?v=noic-1" alt="NOIC" width="172">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://microsoft.github.io/FreeHand/"><img alt="Project Page" src="https://img.shields.io/badge/project_page-FreeHand-FF8A2A?style=for-the-badge&labelColor=0B0B0C"></a>
-  <a href="https://arxiv.org/abs/2612.02442"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2612.02442-FF4A4A?style=for-the-badge&logo=arxiv&logoColor=white&labelColor=0B0B0C"></a>
-  <a href="https://pypi.org/project/freehand-ai/"><img alt="PyPI" src="https://img.shields.io/pypi/v/freehand-ai?style=for-the-badge&logo=pypi&logoColor=white&labelColor=0B0B0C&color=0E9FD8"></a>
-  <a href="pyproject.toml"><img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10+-D43DD0?style=for-the-badge&logo=python&logoColor=white&labelColor=0B0B0C"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3A78FF?style=for-the-badge&labelColor=0B0B0C"></a>
+  <strong>One coding session across your terminal and desktop. See what changed after the tests passed.</strong>
 </p>
-
-<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a></p>
-
-# Freehand
-
-<!-- agentopt-series-line:start -->
-> 🧭 **Freehand is part of the AgentOpt series**, which covers each part of an agent system: [SkillLens](https://microsoft.github.io/SkillLens/) · [SkillOpt](https://microsoft.github.io/SkillOpt/) · [Resource2Skill](https://microsoft.github.io/Resource2Skill/) · [EnvOpt](https://microsoft.github.io/EnvOpt/) · [EvalOpt](https://microsoft.github.io/EvalOpt/) · **Freehand**. See the [AgentOpt series page](https://microsoft.github.io/SkillOpt/agentopt/).
-<!-- agentopt-series-line:end -->
-
 <p align="center">
-  <a href="https://trendshift.io/repositories/392718?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-392718" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/392718/daily?language=Python" alt="microsoft%2FFreeHand | Trendshift" width="250" height="55"/></a>
-  <a href="https://trendshift.io/repositories/392718?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-392718" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/392718/weekly?language=Python" alt="microsoft%2FFreeHand | Trendshift" width="250" height="55"/></a>
+  English · <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="#try-it-without-an-account">Try the demo</a> · <a href="native/README.md">Mac app</a> ·
+  <a href="docs/security.md">Security</a> · <a href="LICENSE">MIT</a>
 </p>
 
-**An agent harness that leaves the decisions to the model.**
+NOIC is a coding agent for macOS and Linux. Start a task in the terminal, continue it in the native app
+and inspect the files behind a test result, even after another session has edited the same folder.
 
-Freehand gives a frontier model a runtime description of about 200 words, one `bash` tool, and control over its own
-context. Against Codex, Claude Code, Gemini CLI, OpenCode, Pi and DeepSeek Harness, on five benchmarks with three model
-families, it scored highest and cost least in every setting we ran, and it was fastest on average.
+## The tests passed. Which files did they run against?
 
-**Use it with a frontier model.** Freehand leaves the decisions to the model, so it pays off when the model can make
-them well: with weaker models, traditional harnesses still do better ([Results](#results)).
+A shop offers free shipping on orders of ¥100 or more. An order of exactly ¥100 still gets charged ¥8.
+The agent fixes one character. All three tests pass. Later, somebody changes the fee to ¥6.
 
-[Quick start](#quick-start) · [Paper](https://arxiv.org/abs/2612.02442) · [Usage](docs/usage.md) · [Gateways](docs/gateway.md) ·
-[Benchmarks](docs/benchmarks.md) · [Security](docs/security.md) · [Changelog](CHANGELOG.md)
+![Three stages of the shipping test, from the boundary fix to a later change](docs/assets/test-review.svg)
 
-> Alpha. **Freehand has no sandbox:** the model's commands run with your permissions and nothing asks first. Use a
-> container or VM for code you do not trust ([how](docs/container.md)), and read the
-> [security model](docs/security.md).
+Open **核对当前文件** beside the passing run to see `return 8` change to `return 6`.
+The original turn still shows only `> 100` becoming `>= 100`. You can copy the test command and run it again.
 
-<p align="center">
-  <img src="docs/assets/readme-header-benchmarks.png" alt="Freehand versus first-party harnesses, OpenCode, Pi and DeepSeek Harness, averaged over five benchmarks with GPT-6-astra and Claude Opus 5.5: best mean score (63.2%), lowest mean cost per task ($3.41) and fastest mean normalized time per task (31.7 minutes).">
-</p>
+## Try it without an account
 
-## News
+You need [uv](https://docs.astral.sh/uv/), Git and Bash on macOS or Linux.
+The first run downloads Python and dependencies. The demo itself uses only loopback connections.
 
-- **[2026.12]** ⭐ Thank you to everyone who starred Freehand! See them all on the [stargazers page](https://microsoft.github.io/FreeHand/stargazers/).
-- **[2026.12]** 📄 Released the [Freehand paper](https://arxiv.org/abs/2612.02442) and open-sourced `freehand-ai` on [PyPI](https://pypi.org/project/freehand-ai/).
-
-## Install
-
-Supported platforms: **macOS and Linux**. The CLI and web interface also run in Linux under WSL2.
-**Native Windows: coming soon.** Desktop builds target macOS (Apple Silicon and Intel) and Linux (x64);
-see [desktop/README.md](desktop/README.md) for build details.
-
-Run `sh install.sh` from this checkout. It installs `noic` into a private uv tool environment (Python 3.12).
-NOIC and upstream Freehand share a Python import name. Do not install both packages in the same environment.
-
-The default profile is `~/.noic/`: settings in `config.json`, sign-in in `auth.json`, history in `sessions/`.
-Use `NOIC_HOME` for a different profile. There is no import from `~/.freehand`; sign in separately.
-
-## Quick start
-
-### Terminal
-
-```bash
-noic login            # Continue with ChatGPT (Plus or Pro); or an API key: noic login openai | anthropic
-cd your/project
-noic                  # interactive session in this directory
-noic -c               # continue the last session here
-noic -p "fix the failing test"   # headless: activity on stderr, the final summary on stdout
-noic web              # the same sessions in a browser window
+```sh
+git clone --branch noic-v0.2.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
+cd NOIC
+uv run --locked --python 3.12 python scripts/try_noic.py
 ```
 
-Every command, key, slash command and setting is in [docs/usage.md](docs/usage.md) and
-[docs/config.md](docs/config.md).
+The [demo](scripts/try_noic.py) scripts the model replies. It starts the real interactive CLI and local
+desktop service, edits a temporary project and runs three rounds of Python tests. Expect a failure at ¥100,
+three passes, then a failure at ¥99 after the later edit. The last line starts with `PASS`.
+No sign-in or model credits are needed. The temporary session and files are removed on exit.
 
-### Desktop app
+## Use it on a project
 
-Build the [native client](native/README.md) for `build/NOIC.app` on macOS. NOIC's CLI, web interface, Rust app
-and [Electron shell](desktop/README.md) (Node 22.12+) share the NOIC profile, separate from upstream Freehand.
+**Commands run with your account's permissions, without a per-command prompt.** Model requests go to the
+provider you choose. Use a [container](docs/container.md) or VM for untrusted projects. Read the
+[security model](docs/security.md) before connecting an account.
 
-## The idea
+From the checkout above, install the CLI in its own environment.
 
-https://github.com/user-attachments/assets/ed6a45ba-9923-444d-b872-0a55e5368f16
-
-The Bitter Lesson holds that knowledge built into AI systems helps at first and is eventually outgrown by general
-methods. Mainstream harnesses build in a great deal: prompts prescribe how to approach a task, tool suites and
-timeouts fix how to act, and threshold compaction decides what to remember, all before the model has seen the task.
-For weaker models these presets are a crutch; for frontier models they become a cage. Freehand follows one rule:
-**give the model a shell, its own memory, and a meter, and let it decide everything else.**
-
-<p align="center">
-  <img src="docs/assets/harness-overview.png" width="900"
-       alt="Mainstream harnesses (Codex, Claude Code, Gemini CLI, DeepSeek Harness, OpenCode, Pi) give the model detailed instructions, 20+ preset tools, runtime reminders and auto-compaction at a fixed threshold. Freehand gives it a runtime description of about 200 words and one bash tool with model-set timeouts, and the model prunes its own history.">
-</p>
-
-| Decision | Typical harness | Freehand |
-|---|---|---|
-| How to approach the task (strategy) | rules, workflows and reminders in a long system prompt | a purely descriptive runtime prompt, with no rules |
-| What tools to use (execution) | dozens of pre-designed tools | one `bash` tool, from which the model builds what the task needs |
-| How long a command runs (execution) | fixed timeouts and poll intervals | the model sets each command's timeout and can run jobs detached |
-| What stays in context (memory) | automatic compaction at a fixed threshold | the model manages its own context at runtime |
-
-Automatic compaction is still available as an option and is off by default. If you prefer it, turn it on in
-**Settings → Context** or in `config.json`; see [docs/config.md](docs/config.md#optional-context-compaction).
-While it is off, a last-resort fallback summarizes only when the context would no longer fit the model's window, so
-a small model does not end its turn there.
-Its implementation is adapted from [pi](https://github.com/badlogic/pi-mono).
-
-Before the task begins the model sees about 0.35K tokens and one tool. When capacity is known,
-each turn adds only the context usage percentage and remaining tokens. Cumulative usage, timing and costs
-stay in local statistics.
-
-The model-facing side stays this small on purpose. The human-facing side is complete: the desktop app (beta), a
-browser interface (`noic web`) and a terminal interface, with streaming Markdown, interrupt, sessions and resume,
-per-turn undo, model switching, cost and context display, and HTML export.
-[`noic acp`](docs/acp.md) also exposes the same agent over ACP v1 for editors and other local clients.
-
-## Results
-
-Across 11 settings (five benchmarks with GPT-6-astra, Claude Opus 5.5 and Gemini 4 Carbon), Freehand had the highest
-score and the lowest cost in every one, and the shortest mean time per task. Against the first-party harnesses it
-scored 5.1 points higher at 45% lower cost, and it also beat OpenCode, Pi, DeepSeek Harness and the bash-only
-mini-swe-agent. In a controlled side-by-side rerun on the same machines and API endpoints, each of the other harnesses
-took 17–62% longer.
-
-| Benchmark | Model | Freehand (score · cost per task) | First-party harness (score · cost per task) |
-|---|---|---|---|
-| Terminal-Bench 4 | GPT-6-astra | **57.1%** · **$3.34** | Codex 54.6% · $6.13 |
-| | Claude Opus 5.5 | **61.9%** · **$3.38** | Claude Code 54.9% · $4.91 |
-| | Gemini 4 Carbon | **57.1%** · **$8.76** | Gemini CLI 49.5% · $13.72 |
-| Terminal-Bench Science | GPT-6-astra | **63.8%** · **$8.54** | Codex 58.1% · $12.99 |
-| | Claude Opus 5.5 | **55.2%** · **$8.16** | Claude Code 54.3% · $12.86 |
-| Agents' Last Exam | GPT-6-astra | **67.5%** · **$2.06** | Codex 63.6% · $4.64 |
-| | Claude Opus 5.5 | **66.5%** · **$1.20** | Claude Code 62.2% · $2.29 |
-| OSWorld 2.1 | GPT-6-astra | **76.2%** · **$4.51** | Codex 68.3% · $15.33 |
-| | Claude Opus 5.5 | **80.1%** · **$2.09** | Claude Code 74.9% · $4.47 |
-| AutomationBench | GPT-6-astra | **49.5%** · **$0.61** | Codex 44.8% · $0.89 |
-| | Claude Opus 5.5 | **54.4%** · **$0.19** | Claude Code 47.9% · $0.27 |
-
-With lower-tier models the order reverses. On Terminal-Bench 4 the first-party harness scores higher with GPT-6 Sol
-(Codex 34.9% vs. 29.2%), Claude Sonnet 5.5 (Claude Code 41.6% vs. 34.9%) and DeepSeek V4.1 Flash (DeepSeek Harness
-28.9% vs. 23.8%). Freehand is built for frontier models; with a smaller model, that model's first-party harness may
-serve you better.
-
-The other baselines, ablations and analysis are in the paper; [docs/benchmarks.md](docs/benchmarks.md) shows how to
-run the benchmarks with Freehand.
-
-## Models and providers
-
-| Provider | How to sign in |
-|---|---|
-| OpenAI (default) | `noic login`, with a ChatGPT Plus or Pro plan, or `noic login openai` with an API key |
-| Anthropic | `noic login anthropic`, then `noic --provider anthropic` |
-| GitHub Copilot (experimental) | [Install the optional SDK](docs/copilot.md), then `noic login copilot` |
-| Amazon Bedrock | `noic login bedrock` (Claude) or `noic login bedrock-openai`, with a Bedrock API key and a region |
-| Azure OpenAI, Foundry Claude | `noic login azure` or `noic login azure-claude` (key, resource, deployment) |
-| Google Vertex AI | See [Vertex AI setup](docs/config.md#vertex-ai) and `noic login vertex` or `vertex-claude` |
-| Any OpenAI-compatible Chat Completions API | `noic --provider openai-chat --api-base <url> --api-key-env <VAR>` |
-| A gateway such as LiteLLM, for GPT, Claude and Gemini behind one key | [docs/gateway.md](docs/gateway.md) |
-
-`/model` switches the model, and the provider with it, in a running session.
-
-## Security
-
-Freehand is a local tool that acts with your permissions. It has no sandbox and no approval prompt: you draw the
-boundary around Freehand, and inside it every decision is the model's.
-
-- Commands run as you, with your files, network, credentials and environment variables.
-- For code you do not trust, use a container or VM: [docs/container.md](docs/container.md).
-- Repository content is untrusted input. `AGENTS.md` and project skills load only in folders you have trusted.
-- No telemetry. Freehand talks only to the model service and MCP servers you configure (in the web and desktop
-  interfaces, public web links in replies also load site favicons from Google's favicon service; see
-  [docs/security.md](docs/security.md)).
-
-The full model, including undo, local files and the browser interface, is in [docs/security.md](docs/security.md). To
-report a vulnerability, see [SECURITY.md](SECURITY.md).
-
-## Development
-
-```bash
-# Run from the NOIC checkout.
-uv sync --extra dev
-uv run pyflakes src tests
-uv run pytest -q
+```sh
+uv tool install --python 3.12 .
+noic login                  # ChatGPT, or use noic login openai for an API key
+cd /path/to/your/project
+noic --live
 ```
 
-The code layout and the rules for a change are in [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+After your first message, open the same conversation on the desktop or run `noic web`.
+Use `noic --live --resume ID` to rejoin from a different terminal. In a live session, `/exit` leaves the
+terminal and `/stop` interrupts the task. Keep the browser URL private. It contains a local access token.
 
-<!-- agentopt-series:start -->
-## 🧭 AgentOpt Series
+| Interface | How to start | Good for |
+| --- | --- | --- |
+| Terminal | `noic` or `noic --live` | Work in a repo or share a live session |
+| Browser | `noic web` | Review files, commands and test comparisons |
+| [Native app](native/README.md) | `uv run --python 3.12 python native/bundle.py` | Chinese UI and bundled CLI |
+| [Electron](desktop/README.md) | Node 22.12+, `cd desktop && npm ci && npm start` | Web UI in a desktop window |
 
-Freehand is part of the **AgentOpt** series from Microsoft Research. Each project tackles one part of an agent system: its skills, its training environments, the evaluator that judges it, or the harness it runs in. Projects are listed by release date.
+The Apple Silicon preview workflow creates a **draft** with an ad hoc signature. It has no Apple notarization.
+Build from source if the draft is unavailable to you. See [component notices](native/NOTICE.md) before redistribution.
+Inside the Mac app, **••• → 复制登录命令** copies the command for the bundled CLI.
 
-| Project | What it does | Paper | Code | Project page |
-|---|---|---|---|---|
-| SkillLens | Studies what makes model-generated skills useful, from experience to extraction to use | [arXiv](https://arxiv.org/abs/2605.23899) | [Code](https://github.com/microsoft/SkillLens) | [Project page](https://microsoft.github.io/SkillLens/) |
-| SkillOpt | Trains reusable natural-language skills for frozen agents | [arXiv](https://arxiv.org/abs/2605.23904) | [Code](https://github.com/microsoft/SkillOpt) | [Project page](https://microsoft.github.io/SkillOpt/) |
-| Resource2Skill | Distills human tutorials and resources into executable agent skills | [arXiv](https://arxiv.org/abs/2606.29538) | [Code](https://github.com/microsoft/Resource2Skill) | [Project page](https://microsoft.github.io/Resource2Skill/) |
-| EnvOpt | Builds the training environments an agent needs | [arXiv](https://arxiv.org/abs/2611.41901) | [Code](https://github.com/microsoft/EnvOpt) | [Project page](https://microsoft.github.io/EnvOpt/) |
-| EvalOpt | Evolves evaluators for open-ended tasks from human feedback | [arXiv](https://arxiv.org/abs/2612.02431) | [Code](https://github.com/microsoft/EvalOpt) | [Project page](https://microsoft.github.io/EvalOpt/) |
-| **Freehand** (this repo) | An agent harness that leaves the decisions to the model | [arXiv](https://arxiv.org/abs/2612.02442) | [Code](https://github.com/microsoft/FreeHand) | [Project page](https://microsoft.github.io/FreeHand/) |
+## Keep parallel work understandable
 
-More AgentOpt projects are on the way. Overview: [AgentOpt series page](https://microsoft.github.io/SkillOpt/agentopt/).
-<!-- agentopt-series:end -->
+- **Find the task that needs you.** Filter recent conversations by running, needs attention or unread.
+  Hold ⌘ or Ctrl to see numbered shortcuts. A conversation listed twice gets one number.
+- **Check what ran.** Expand a command for live output. Inspect a saved turn separately from files changed
+  after a test run. [How comparisons work](docs/test-review.md) covers missing snapshots and excluded files.
+- **Keep edits apart.** When sessions share a directory, open the worktree list and start a conversation
+  in a different checkout. Branching a conversation alone shares the original directory.
+- **Come back to your draft.** The native client saves unsent text locally in `~/.noic/native-drafts/`
+  by default. Files are plain text. Attachments and quotes stay in memory. Use **••• → 本机保存文字草稿**
+  to turn off future reads and writes. This keeps existing files.
 
-## Contributing
+## More
 
-This project welcomes contributions and suggestions. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Quick starts in [Español](README.es.md) · [Français](README.fr.md) · [日本語](README.ja.md) ·
+[한국어](README.ko.md)
 
-## Citation
+[Commands and providers](docs/usage.md) · [Configuration](docs/config.md) · [Editor integration](docs/acp.md) ·
+[Design decisions](docs/design-references.md) · [Contributing](CONTRIBUTING.md) · [Support](SUPPORT.md)
 
-If you find Freehand useful in your research, please cite:
-
-```bibtex
-@article{zeng2026freehand,
-  title  = {Freehand: The Bitter Lesson Comes to Agent Harnesses},
-  author = {Zeng, Zezi and Zhao, Yuke and Tian, Muzhao and Yang, Yifan and Dai, Qi and Liu, Bei and Qiu, Kai
-            and Luo, Zhaoxin and Li, Ji and Fu, Rao and Castro, Carlos and Fu, Shengyu and Zhuang, Bohan
-            and Zhu, Jihua and Luo, Chong},
-  journal = {arXiv preprint arXiv:2612.02442},
-  year   = {2026}
-}
-```
-
-## Trademarks
-
-This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft
-trademarks or logos is subject to and must follow
-[Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/legal/intellectualproperty/trademarks/usage/general).
-Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft
-sponsorship. Any use of third-party trademarks or logos are subject to those third-party's policies.
-
-Freehand is not affiliated with or endorsed by OpenAI, Anthropic or Google. ChatGPT, Codex, Claude, Claude Code,
-Gemini and Gemini CLI are trademarks of their owners and are named here only to describe compatibility.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+NOIC is an independent fork of [Microsoft FreeHand](https://github.com/microsoft/FreeHand).
+It uses the `noic` command and `~/.noic` profile. The Python import name remains `freehand`.
+See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

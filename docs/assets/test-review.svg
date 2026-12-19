@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="245" viewBox="0 0 960 245" role="img"
+  aria-labelledby="title description">
+  <title id="title">One file, three test runs</title>
+  <desc id="description">All three tests pass. A later change to the shipping fee breaks a different test.</desc>
+  <rect width="960" height="245" fill="#12141a" rx="18"/>
+  <g font-family="Inter, system-ui, sans-serif">
+    <g fill="none" stroke="#333741" stroke-width="1">
+      <path d="M320 54v163M640 54v163"/>
+      <path d="M28 35H932"/>
+    </g>
+    <g transform="translate(28,0)">
+      <rect width="25" height="30" x="-2" y="18" fill="#12141a"/>
+      <circle cx="9" cy="35" r="7" fill="#ffb1a8"/>
+      <text x="0" y="76" font-size="17" fill="#b1bbca">Terminal</text>
+      <text x="0" y="109" font-size="24" font-weight="600" fill="#ecedf0">Failed at ¥100</text>
+      <g font-size="17" font-family="SFMono-Regular, Consolas, monospace" xml:space="preserve">
+        <text x="0" y="149" fill="#d5d8df">  if subtotal &gt; 100:</text>
+        <text x="0" y="174" fill="#a1a8b5">      return 0</text>
+      </g>
+      <text x="0" y="213" font-size="15" fill="#9ea9bb">No file edits</text>
+    </g>
+    <g transform="translate(348,0)">
+      <rect width="25" height="30" x="-2" y="18" fill="#12141a"/>
+      <circle cx="9" cy="35" r="7" fill="#91dfc6"/>
+      <text x="0" y="76" font-size="17" fill="#b1bbca">Desktop</text>
+      <text x="0" y="109" font-size="24" font-weight="600" fill="#ecedf0">All 3 passed</text>
+      <g font-size="17" font-family="SFMono-Regular, Consolas, monospace" xml:space="preserve">
+        <text x="0" y="149" fill="#ffb1a8">- if subtotal &gt; 100:</text>
+        <text x="0" y="174" fill="#91dfc6">+ if subtotal &gt;= 100:</text>
+      </g>
+      <text x="0" y="213" font-size="15" fill="#9ea9bb">Saved turn diff</text>
+    </g>
+    <g transform="translate(668,0)">
+      <rect width="25" height="30" x="-2" y="18" fill="#12141a"/>
+      <circle cx="9" cy="35" r="7" fill="#ffb1a8"/>
+      <text x="0" y="76" font-size="17" fill="#b1bbca">Later edit</text>
+      <text x="0" y="109" font-size="24" font-weight="600" fill="#ecedf0">Failed at ¥99</text>
+      <g font-size="17" font-family="SFMono-Regular, Consolas, monospace" xml:space="preserve">
+        <text x="0" y="149" fill="#ffb1a8">- return 8</text>
+        <text x="0" y="174" fill="#91dfc6">+ return 6</text>
+      </g>
+      <text x="0" y="213" font-size="15" fill="#9ea9bb">Diff since testing</text>
+    </g>
+  </g>
+</svg>

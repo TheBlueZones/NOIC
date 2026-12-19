@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from freehand import daemon, session, snapshots
+from freehand import __version__, daemon, session, snapshots, ui
 from freehand.runtime import auth
 
 
@@ -60,6 +60,10 @@ def test_cli_ignores_inherited_freehand_profile(tmp_path):
                    capture_output=True)
     assert (tmp_path / 'new').exists()
     assert not (tmp_path / 'old').exists() and not (tmp_path / 'legacy-session').exists()
+
+
+def test_login_points_to_the_matching_noic_gateway_guide():
+    assert ui.GATEWAY_DOC == f"https://github.com/TheBlueZones/NOIC/blob/noic-v{__version__}/docs/gateway.md"
 
 
 def test_desktop_uses_its_own_smoke_flag_and_bundle():

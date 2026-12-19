@@ -1,6 +1,22 @@
-# Releasing Freehand
+# Releasing NOIC
 
-## Required checks
+## Apple Silicon native preview
+
+The [NOIC macOS workflow](../.github/workflows/noic-macos.yml) builds an ARM64 app from its own checkout.
+Run the local core, real-browser, native and [interactive](../native/README.md) checks before tagging.
+Use a fresh `noic-vX.Y.Z` tag matching the version in Python, Rust, both desktop package files and
+the clone commands in every root README. Run `uv run pytest -q tests/test_release_workflows.py` to check the links.
+A tag triggers a focused Mac regression suite, including the two-client demo and case-insensitive Git tests.
+The staged app verifies its core, starts a service with an empty profile, checks its version, stops it and
+renders 12 offline diagrams. The workflow checks the architecture and temporary signature, archives the app
+and verifies the SHA-256 checksum again on Linux before creating a new draft prerelease.
+
+The manual run produces artifacts without a release. A numbered `+build.2` tag selects the alternate ARM64
+runner image if a build needs to be retried. Never move an existing tag or overwrite an earlier test package.
+Preview signatures are ad hoc. Public distribution needs [component review](../native/NOTICE.md),
+signing and notarization. Do not use a plain `v*` tag for the native preview.
+
+## Required checks for Electron and PyPI
 
 Both the tag-triggered PyPI release and the manually triggered desktop release call
 [the shared CI workflow](../.github/workflows/ci.yml) from the selected release commit. Publishing/packaging jobs
@@ -63,20 +79,19 @@ npm run test:updates
 
 ## Platform targets
 
-- CLI and web: macOS and Linux, including Linux under WSL2. Native Windows: **coming soon**.
+- CLI and web: macOS and Linux, including Linux under WSL2. There is no native Windows build.
 - Desktop: macOS Apple Silicon/Intel and Linux x64; the release matrix uses native macOS runners and Ubuntu 24.04.
   Linux outputs are AppImage, deb and x86_64 RPM (for Fedora). The Ubuntu runner installs `rpm` and `xz-utils`
   for RPM packaging. All three formats are kept as workflow artifacts and, when `publish` is enabled, uploaded
   to the draft GitHub release. This does not create a dnf repository. Other Linux distributions are not tested
   by this matrix; Linux ARM64 desktop packages and WSL2 desktop GUI builds are not covered.
-  Native Windows desktop: **coming soon**.
 
 A configured workflow is not evidence that a signed installer has shipped. See
 [desktop/README.md](../desktop/README.md) for signing, notarization and update-feed requirements.
 
 ## Before publishing
 
-1. Confirm the applicable Microsoft open-source, security, third-party and branding approvals with the maintainers.
+1. Review license obligations, security, third-party notices and branding for the selected packages.
 2. Review the release diff, update the changelog and keep CLI/runtime/desktop release versions aligned.
 3. In repository settings, configure the PyPI trusted publisher for `release.yml` and the `pypi` environment;
    restrict release-tag creation and configure any required environment reviewers. These settings are not created
@@ -97,32 +112,13 @@ A configured workflow is not evidence that a signed installer has shipped. See
 7. On clean target machines, verify installation, sign-in, a small task, interrupt/resume and uninstall. Before making
    the draft public, verify the signatures/notarization and perform the desktop update acceptance tests below.
    For RPM, use a clean Fedora x86_64 machine to install with dnf, query the installed version with
-   `rpm -q freehand-desktop`, launch from the application menu, upgrade and remove with dnf (see the
-   [RPM instructions](../desktop/README.md#install-the-rpm-on-fedora)).
+   `rpm -q noic-desktop`, launch from the application menu, upgrade and remove with dnf.
 
 Do not treat local partial test results or dependency-audit success as a substitute for the complete release checks.
 
-## Desktop update acceptance
+## Updates
 
-The official feed is `microsoft/FreeHand` GitHub releases. The application stores its update channel explicitly;
-plain numeric preview versions are not treated as stable automatically. Release discovery uses only public metadata
-and never needs the user's GitHub or model credentials. After selecting a newer version, the native updater is pinned
-to that release's metadata and assets. SHA-512 validation and native macOS signature verification remain enabled.
-
-Before advertising automatic updates, test two consecutive signed builds with the same Developer ID identity:
-
-1. Install the older build on clean Apple Silicon and Intel Macs; repeat Intel-to-Apple-Silicon selection under Rosetta.
-   Check a preview release with a numeric version, and check that a stable client does not select a prerelease.
-2. Download, choose **Later**, then check again. Confirm it offers installation without redownloading. Restart the app
-   before a separate attempt and confirm cached download verification and explicit installation confirmation.
-3. Try with a running turn and with an integrated terminal. Both must block installation; drafts must survive the
-   eventual restart. Refused shutdowns, offline checks, damaged downloads and signature mismatches must not quit
-   the app.
-4. Install and confirm the new app **and bundled CLI** versions, service restart, and retained sessions/settings/drafts.
-   Repeat on Linux x64 for AppImage and deb, including package-manager permission failure and service recovery.
-   RPM clients should offer the matching RPM download for a manual dnf upgrade, not an AppImage or deb.
-5. For an unsigned preview, confirm the button opens the correct architecture's official installer instead of native
-   installation. Clearly label the manual-install requirement in the release notes.
-
-The published 0.1.0/0.1.1 clients require a one-time manual installation of a release containing the new updater.
-Repository code and offline tests cannot retroactively repair those binaries or prove a signed end-to-end upgrade.
+The native and Electron clients use manual upgrades. Neither client loads the upstream FreeHand release feed.
+The updater contract tests exercise standalone helpers. A green result does not establish a signed upgrade path.
+Keep the previous package while trying a new preview. Confirm that a new session uses the expected version
+after any older background tasks finish.

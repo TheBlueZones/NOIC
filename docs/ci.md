@@ -1,7 +1,8 @@
 # CI: fast feedback, complete checks
 
 The normal entry point is [CI](../.github/workflows/ci.yml). It runs for every PR and every push to `main`.
-The release workflows reuse it **on the release commit**, not on an unrelated green revision of `main`.
+PyPI and Electron builds reuse it on the release commit. The native [Apple Silicon preview](releasing.md)
+has a separate test and bundle workflow.
 
 ```text
 change scope ──┐
