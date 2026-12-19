@@ -65,7 +65,7 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
     v.faint_bg_color = p.surface;
     v.selection.bg_fill = p.base.lerp_to_gamma(p.accent, if dark { 0.28 } else { 0.18 });
     v.selection.stroke = Stroke::new(1_f32, p.accent);
-    v.hyperlink_color = p.accent;
+    v.hyperlink_color = rgb(if dark { 0x0096af } else { 0x007387 });
     v.error_fg_color = if dark { rgb(0xf87171) } else { rgb(0xdc2626) };
     v.weak_text_color = Some(p.muted);
     v.code_bg_color = p.code;

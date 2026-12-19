@@ -2465,7 +2465,10 @@ fn opening_a_file_link_in_a_reply_resolves_an_exact_line_without_touching_the_ch
     frame(&ctx, &mut app, vec![]);
     let first = frame(&ctx, &mut app, vec![]);
     assert!(rx.try_recv().is_err() && !app.workbench.is_open());
-    click(&ctx, &mut app, first.get("换算函数").center());
+    let line = first.get("详见 换算函数。");
+    click(&ctx, &mut app, line.left_center() + vec2(3., 0.));
+    assert!(rx.try_recv().is_err() && !app.workbench.is_open());
+    click(&ctx, &mut app, line.center());
     assert!(app.workbench.is_open());
     let (0, Action::Inspect(ticket, _)) = rx.try_recv().unwrap() else {
         panic!()

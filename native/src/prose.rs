@@ -118,10 +118,23 @@ pub fn markdown(
     location
 }
 
+#[path = "inline_links.rs"]
+mod links;
+
 #[derive(Default)]
-struct Paragraph {
+struct Paragraph<'a> {
     job: egui::text::LayoutJob,
     task: Option<bool>,
+    links: Vec<links::Link<'a>>,
+}
+
+impl Paragraph<'_> {
+    fn show(self, ui: &mut Ui, selection: &mut Block<'_>, wrap: egui::TextWrapMode) {
+        let (galley, label) = selection.label(ui, self.job, wrap);
+        if !self.links.is_empty() {
+            links::interact(ui, &galley, label, self.links);
+        }
+    }
 }
 
 fn task_marker(ui: &Ui, response: &egui::Response, done: bool, text: &str) {
@@ -162,6 +175,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
     };
     let mut cells = Vec::new();
     let mut paragraph = Paragraph::default();
+    let mut link = None;
     let (mut strong, mut italics, mut strike, mut header) = (0, 0, 0, false);
     for event in content {
         let text = match event {
@@ -185,6 +199,20 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
                     Event::Start(Tag::Paragraph | Tag::TableRow | Tag::TableCell)
                     | Event::End(TagEnd::TableRow) => {}
                     Event::End(TagEnd::Paragraph | TagEnd::TableCell) => cells.push(std::mem::take(&mut paragraph)),
+                    Event::Start(Tag::Link {
+                        link_type: pulldown_cmark::LinkType::Email,
+                        ..
+                    }) => return None,
+                    Event::Start(Tag::Link { dest_url, .. }) => {
+                        link = Some((paragraph.job.text.len(), dest_url.as_ref()));
+                    }
+                    Event::End(TagEnd::Link) => {
+                        let (start, url) = link.take()?;
+                        let end = paragraph.job.text.len();
+                        if start < end && !url.is_empty() {
+                            paragraph.links.push(links::Link { span: start..end, url });
+                        }
+                    }
                     Event::Start(Tag::Strong) => strong += 1,
                     Event::End(TagEnd::Strong) => strong -= 1,
                     Event::Start(Tag::Emphasis) => italics += 1,
@@ -200,7 +228,9 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
         };
         let mut run = RichText::new(text)
             .size(if header { 12.5 } else { size })
-            .color(if header {
+            .color(if link.is_some() {
+                ui.visuals().hyperlink_color
+            } else if header {
                 p.muted
             } else if strong > 0 {
                 ui.visuals().strong_text_color()
@@ -250,7 +280,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
                     } else if first.is_none() {
                         ui.painter().circle_filled(r.center(), 2., p.soft);
                     }
-                    selection.label(ui, item.job, egui::TextWrapMode::Wrap);
+                    item.show(ui, selection, egui::TextWrapMode::Wrap);
                 });
             }
         }
@@ -262,7 +292,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
             let rect = frame
                 .show(ui, |ui| {
                     for paragraph in cells {
-                        selection.label(ui, paragraph.job, egui::TextWrapMode::Wrap);
+                        paragraph.show(ui, selection, egui::TextWrapMode::Wrap);
                     }
                 })
                 .response
@@ -279,7 +309,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
             let rect = grid
                 .show(ui, |ui| {
                     for (i, cell) in cells.into_iter().enumerate() {
-                        selection.label(ui, cell.job, egui::TextWrapMode::Extend);
+                        cell.show(ui, selection, egui::TextWrapMode::Extend);
                         if (i + 1) % columns.len() == 0 {
                             ui.end_row();
                             lines.push(ui.cursor().top() - 6.);
@@ -294,7 +324,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
             ui.add_space(7.);
         }
         _ => {
-            selection.label(ui, paragraph.job, egui::TextWrapMode::Wrap);
+            paragraph.show(ui, selection, egui::TextWrapMode::Wrap);
         }
     }
     Some(())
@@ -371,6 +401,58 @@ mod tests {
             assert_eq!(text("Field").galley.job.sections[0].format.color, p.muted);
             assert_eq!(text("status: ok").pos.x, text("After").pos.x + 16.);
             assert!(text("details").pos.y < text("After").pos.y);
+        }
+    }
+
+    #[test]
+    fn links_preserve_the_surrounding_selectable_runs_quotes_checklists_and_table() {
+        let source = concat!(
+            "先读 [**重试** 计划](steps.md#L8) 和 [概览](https://example.invalid)。\n\n",
+            "> 见 [`v1`](notes.md) 的约定。\n\n",
+            "- [x] 复核 [发布记录](ship.md)。\n\n",
+            "对象 | 位置\n---|---\n目录 | 跳到 [文档](readme.md)",
+        );
+        let ctx = egui::Context::default();
+        let p = ripple::style(&ctx, true);
+        let mut cache = CommonMarkCache::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None));
+        });
+        let output = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None));
+        });
+        let lines: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some(&t.galley)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let labels: Vec<_> = lines.iter().map(|line| line.text()).collect();
+        assert_eq!(
+            labels,
+            [
+                "先读 重试 计划 和 概览。",
+                "见 v1 的约定。",
+                "复核 发布记录。",
+                "对象",
+                "位置",
+                "目录",
+                "跳到 文档"
+            ]
+        );
+        for i in [0, 1, 2, 6] {
+            let parts = &lines[i].job.sections;
+            assert!(
+                parts
+                    .iter()
+                    .any(|s| s.format.color == ctx.style().visuals.hyperlink_color)
+            );
+            assert_eq!(parts[0].format.color, if i == 1 { p.muted } else { p.ink });
         }
     }
 

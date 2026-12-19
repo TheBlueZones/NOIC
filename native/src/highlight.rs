@@ -64,24 +64,32 @@ impl<'a> Block<'a> {
         Self { spot, skip, rect: None }
     }
 
-    pub fn label(&mut self, ui: &mut Ui, text: egui::text::LayoutJob, wrap: egui::TextWrapMode) {
+    pub fn label(
+        &mut self,
+        ui: &mut Ui,
+        text: egui::text::LayoutJob,
+        wrap: egui::TextWrapMode,
+    ) -> (std::sync::Arc<egui::Galley>, egui::Response) {
+        let galley =
+            WidgetText::from(text).into_galley(ui, Some(wrap), ui.available_width(), egui::TextStyle::Body);
+        let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
         if let Some(spot) = self.spot
             && self.rect.is_none()
         {
-            for hit in spot.pattern.find_iter(&text.text) {
+            for hit in spot.pattern.find_iter(galley.text()) {
                 if self.skip == 0 {
                     let precise = Spot {
                         start: hit.start(),
                         end: hit.end(),
                         ..spot
                     };
-                    self.rect = precise.label(ui, text, wrap);
-                    return;
+                    self.rect = precise.paint(ui, &galley, response.rect.min);
+                    break;
                 }
                 self.skip -= 1;
             }
         }
-        ui.add(egui::Label::new(text).wrap_mode(wrap));
+        (galley, response)
     }
 
     pub fn target(&self, bounds: Rect) -> Option<Rect> {
