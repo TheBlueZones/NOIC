@@ -352,6 +352,8 @@ class Hub:
 
     def controller(self, sid: str) -> Controller:
         with self.lock:
+            if sid in self.controllers and self.controllers[sid].closed:
+                del self.controllers[sid]
             if sid not in self.controllers:
                 d = session.sessions_dir() / sid
                 if "/" in sid or sid in (".", "..") or not (d / "session.json").is_file():
@@ -429,7 +431,7 @@ class Hub:
             data.pop(name, None)
         if name == "archived" and on:
             data.pop("pinned", None)                         # an archived session is out of the list, pins too
-        session._atomic_write_json(path, data)
+        session.write_existing_json(path, data)
         c.emit({"type": "flags", "state": c.state()})       # the other tabs
 
     def search(self, q: str, limit: int = 40, *, found: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -769,7 +771,6 @@ class Hub:
             owned = [t for t in list(self.workbench.terminals.values()) if t.owner == sid]
             if any(t.process.poll() is None for t in owned):
                 raise ApiError(409, "Close this conversation's integrated terminals before deleting it.")
-            c.suggestions.cancel()
             try:
                 session.trash(c.dir)
             except (OSError, RuntimeError) as exc:
@@ -777,9 +778,11 @@ class Hub:
             for terminal in owned:
                 self.workbench.terminals.pop(terminal.id, None)
             c.closed = True
+            c.suggestions.detach()
             c.emit({"type": "deleted"})
         with self.lock:
-            self.controllers.pop(sid, None)
+            if self.controllers.get(sid) is c:
+                del self.controllers[sid]
 
     def files(self, cwd: Path, q: str) -> list[str]:
         """Paths in *cwd* that match what was typed after an @, best first: git's own list where there is one."""

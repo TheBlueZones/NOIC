@@ -59,7 +59,7 @@ class Suggestions:
     def save(self, data: dict[str, Any]) -> None:
         self.saved = data
         # Persist before requesting so a reload or crash cannot cause an automatic repeat charge.
-        session._atomic_write_json(self.path, data)
+        session.write_existing_json(self.path, data)
 
     def cancel(self, turn: str | None = None) -> None:
         with self.lock:
@@ -76,6 +76,15 @@ class Suggestions:
                     self.save({**self.saved, "status": "cancelled", "text": ""})
                 except OSError:
                     pass
+
+    def detach(self) -> None:
+        """A late result must not re-create a deleted session directory."""
+        with self.lock:
+            self._cancel()
+            self.stop = None
+            self.agent = None
+            if self.saved.get("status") == "pending":
+                self.saved = {**self.saved, "status": "cancelled", "text": ""}
 
     def _cancel(self) -> None:
         if self.stop:

@@ -23,6 +23,7 @@ from typing import Any, Callable
 from freehand import attachments, export, hooks, inputs, session, ui
 from freehand.checks import Checks
 from freehand.runtime.agent import Agent, Cancelled, PendingMessage, SessionBusy, image_part
+from freehand.session_watch import watch
 from freehand.snapshots import SnapshotError, Snapshots
 from freehand.suggestions import Suggestions
 
@@ -33,7 +34,6 @@ except ImportError:  # Windows: no session lock to look at, and so no turn of an
 
 OUTPUT_MAX = 20000            # characters of a command's output sent to an interface; the whole is in the session
 TAIL_EVERY_S = 0.2            # how often a running command's output file is read for the interface
-WATCH_EVERY_S = 0.5           # how often the journal is looked at for what another Freehand process does
 IMAGES_MAX = attachments.IMAGES_MAX
 
 
@@ -244,7 +244,8 @@ class Controller:
         # session's lock, and what it does goes into the journal. A watcher follows it for the page.
         self.elsewhere = self.locked_elsewhere()
         self.elsewhere_since: float | None = None
-        self.journal_size = self._journal_size()          # how much of the journal this process has accounted for
+        self._journal = self.dir / "log" / "journal.jsonl"
+        self.mine()
         self.closed = False
         self.mcp_names: list[str] | None = None
         self.mcp_refresh: str | None = None
@@ -255,17 +256,17 @@ class Controller:
             marker = {}
         self.suggestion_turn = (marker.get("turn_id") if isinstance(marker, dict)
                                 and marker.get("outcome") in ("replied", "done") else None)
-        threading.Thread(target=self.watch, name="freehand-watch", daemon=True).start()
+        watch.add(self)
 
     # ---- what listeners get --------------------------------------------------------------------------------------- #
     def emit(self, event: dict[str, Any], *, tail: threading.Event | None = None) -> None:
         if event.get("type") == "turn_end":
             self.suggestion_turn = uuid.uuid4().hex if event.get("status") in ("replied", "done") else None
             try:
-                session._atomic_write_json(self.dir / ".state" / "workbench.json",
-                                           {"outcome": event.get("status"), "time": time.time(),
-                                            "turn_id": self.suggestion_turn,
-                                            "summary": str(event.get("summary") or "")[:300]})
+                session.write_existing_json(self.dir / ".state" / "workbench.json",
+                                            {"outcome": event.get("status"), "time": time.time(),
+                                             "turn_id": self.suggestion_turn,
+                                             "summary": str(event.get("summary") or "")[:300]})
             except OSError:
                 pass  # An optional inbox marker must not make an otherwise completed turn fail.
         with self.lock:
@@ -395,7 +396,7 @@ class Controller:
             if not isinstance(marker, dict):
                 return
             marker.pop("turn_id", None)
-            session._atomic_write_json(path, marker)
+            session.write_existing_json(path, marker)
         except (OSError, ValueError):
             pass
 
@@ -427,11 +428,26 @@ class Controller:
                 .replace("no key: noic login anthropic", "no key: add one under Settings"))
 
     # ---- another process at work on this session ------------------------------------------------------------------ #
-    def _journal_size(self) -> int:
+    def _revision(self) -> tuple[int, ...] | None:
         try:
-            return (self.dir / "log" / "journal.jsonl").stat().st_size
+            return session.file_revision(self._journal)
+        except FileNotFoundError:
+            return ()
         except OSError:
-            return 0
+            return None
+
+    def journal_changed(self) -> bool:
+        revision = self._revision()
+        if revision is None:
+            return False
+        if not revision:
+            try:
+                self.dir.stat()
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+        return revision != self._seen_revision or (self.elsewhere and not self.locked_elsewhere())
 
     def locked_elsewhere(self) -> bool:
         """Whether another Freehand process runs a turn of this session now: it holds the session's lock. Looked at
@@ -455,39 +471,44 @@ class Controller:
 
     def mine(self) -> None:
         """What this process wrote to the journal is not another's work."""
-        self.journal_size = self._journal_size()
+        self._seen_revision = self._revision()
 
-    def watch(self) -> None:
-        """Follow another process's turn: when the journal grows while nothing runs here, the page gets the session
-        again as it now is ("external"), with whether that turn still runs; once it ends, this agent takes up its
-        transcript, so the next message here goes on from it."""
-        while not self.closed:
-            time.sleep(WATCH_EVERY_S)
-            if self.busy:
-                continue
-            size = self._journal_size()
-            if size == self.journal_size and not self.elsewhere:
-                continue
+    def refresh_external(self) -> None:
+        """Follow another process's turn. Recheck under the lock in case a local turn finished after the scan."""
+        with self.lock:
+            if self.busy or self.closed:
+                return
+            revision = self._revision()
+            if revision is None:
+                return
+            if not revision:
+                try:
+                    self.dir.stat()
+                except FileNotFoundError:
+                    self.closed = True
+                    self.suggestions.detach()
+                    self.emit({"type": "deleted"})
+                    return
+                except OSError:
+                    return
             was = self.elsewhere
             now = self.locked_elsewhere()
-            if size == self.journal_size and now == was:
-                continue
-            with self.lock:
-                if self.busy or self.closed:
-                    continue
-                try:
-                    shown = history(self.dir)
-                except (OSError, ValueError):      # a line half written as it was read: looked at again next time
-                    continue
-                self.invalidate_suggestion(persist=False)
-                self.journal_size = size
-                self.elsewhere = now
+            if revision == self._seen_revision and now == was:
+                return
+            try:
+                shown = history(self.dir)
                 if not now:
                     self.agent.sync()
-                    self.fresh = self.fresh and not self.agent.items
-                asks = [e for e in shown if e["type"] == "user" and not e.get("queued")]
-                self.elsewhere_since = ((asks[-1].get("at") if asks else None) or time.time()) if now else None
-                self.emit({"type": "external", "state": self.state(), "history": shown, "done": was and not now})
+            except (OSError, ValueError):  # An incomplete write will be retried on the next scan.
+                return
+            self.invalidate_suggestion(persist=False)
+            self._seen_revision = revision
+            self.elsewhere = now
+            if not now:
+                self.fresh = self.fresh and not self.agent.items
+            asks = [e for e in shown if e["type"] == "user" and not e.get("queued")]
+            self.elsewhere_since = ((asks[-1].get("at") if asks else None) or time.time()) if now else None
+            self.emit({"type": "external", "state": self.state(), "history": shown, "done": was and not now})
 
     def before_run(self, command: str) -> None:
         # The async undo checkpoint and user pre-bash hook have both finished by this point.
@@ -880,7 +901,7 @@ class Controller:
 
     def save_messages(self, records: list[dict[str, Any]]) -> None:
         """messages.json, as the terminal interface keeps it: what a rewind and an undo go back to."""
-        session._atomic_write_json(self.dir / "messages.json", records)
+        session.write_existing_json(self.dir / "messages.json", records)
 
     def interrupt(self) -> None:
         with self.lock:
@@ -1256,7 +1277,7 @@ class Controller:
             changes.update(session.model_changes(self.agent.cfg, value))
         cfg = json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
         cfg.update(changes)
-        session._atomic_write_json(self.dir / "config.json", cfg)
+        session.write_existing_json(self.dir / "config.json", cfg)
         self.agent.cfg.update(changes)
         if key == "progress_updates":
             self.agent.load_prompt()

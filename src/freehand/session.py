@@ -232,6 +232,11 @@ def _settings_lock() -> Iterator[None]:
 
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    write_existing_json(path, data)
+
+
+def write_existing_json(path: Path, data: Any) -> None:
+    """A late session write must never bring back a directory removed by a different client."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, path)
@@ -880,7 +885,7 @@ def set_title(d: Path, title: str) -> None:
     path = d / "session.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data["title"] = title
-    _atomic_write_json(path, data)
+    write_existing_json(path, data)
 
 
 TITLE_PROMPT = ("You name conversations. Given the start of one, reply with a title for it and nothing else: at most "
