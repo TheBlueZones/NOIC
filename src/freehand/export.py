@@ -12,12 +12,13 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, TextIO
 
 from freehand import __version__, session
 from freehand.runtime.agent import image_mime
 
 MAX_OUTPUT_LINES = 400
+LOG_CHUNK = 64 * 1024
 PICTURE = re.compile(r"(?!0000\.)(?:[0-9]{4}|[1-9][0-9]{4,11})\.(?:png|jpg|gif|webp)")
 
 
@@ -76,6 +77,7 @@ def user_text(text: str) -> str:
     return text.strip()
 
 
+OLD_ARGS_CUT = 3000
 OLD_TEXT_CUT = 4000                                    # before 0.1 the journal kept this many characters of a reply
 
 
@@ -100,7 +102,7 @@ def _known_calls(d: Path) -> dict[str, Any]:
             except ValueError:
                 continue
             if isinstance(args, dict):
-                out[json.dumps(args)[:3000]] = args
+                out[json.dumps(args)[:OLD_ARGS_CUT]] = args
     return out
 
 
@@ -142,7 +144,7 @@ def timeline(d: Path, *, messages_only: bool = False, with_pictures: bool = Fals
 
 def _timeline(d: Path, messages_only: bool = False) -> Iterator[dict[str, Any]]:
     pending: dict[str, Any] | None = None
-    known = None if messages_only else _known_calls(d)
+    known = None  # Only older journals with truncated records need the (potentially image-heavy) transcript.
     for ev in journal(d, messages_only=messages_only):
         kind = ev.get("kind")
         if messages_only and kind not in ("user", "assistant", "rewind"):
@@ -168,7 +170,10 @@ def _timeline(d: Path, messages_only: bool = False) -> Iterator[dict[str, Any]]:
         elif kind == "tool_call":
             if pending:
                 yield pending
-            args = _args(str(ev.get("args") or ""), known)
+            raw = str(ev.get("args") or "")
+            if len(raw) == OLD_ARGS_CUT and known is None:
+                known = _known_calls(d)
+            args = _args(raw, known)
             if ev.get("tool") == "finish":          # sessions recorded while the model ended a task with finish
                 pending = None
                 yield {"kind": "finish", "summary": str(args.get("summary", "")), "partial": bool(args.get("_partial")),
@@ -208,16 +213,64 @@ def _timeline(d: Path, messages_only: bool = False) -> Iterator[dict[str, Any]]:
         yield pending
 
 
-def bash_output(entry: dict[str, Any]) -> str:
-    """The command's full output from its output file, without the "$ command" line the file starts with."""
-    result = entry.get("result") or {}
+def _skip_command(stream: TextIO, command: Any) -> None:
+    """A multiline command occupies the entire header. Legacy logs may have a different or missing header."""
+    if isinstance(command, str):
+        prefix = f"$ {command}\n"
+        for start in range(0, len(prefix), LOG_CHUNK):
+            part = prefix[start:start + LOG_CHUNK]
+            if stream.read(len(part)) != part:
+                stream.seek(0)
+                break
+        else:
+            return
+    while line := stream.readline(LOG_CHUNK):
+        if line.endswith("\n"):
+            return
+    stream.seek(0)  # No line break in the file. Keep the whole thing.
+
+
+def _bash_chunks(entry: dict[str, Any]) -> Iterator[str]:
+    output = (entry.get("result") or {}).get("output")
+    if not output:
+        return
     try:
-        text = Path(str(result.get("output"))).read_text(encoding="utf-8", errors="replace")
+        path = Path(str(output))
+        if not path.is_file():
+            return
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            _skip_command(stream, entry["args"].get("command"))
+            while chunk := stream.read(LOG_CHUNK):
+                yield chunk
     except (OSError, ValueError):
-        return ""
-    command = entry["args"].get("command")
-    prefix = f"$ {command}\n" if isinstance(command, str) else None
-    return text[len(prefix):] if prefix and text.startswith(prefix) else text.split("\n", 1)[-1]
+        return
+
+
+def bash_output(entry: dict[str, Any]) -> str:
+    """The full output for an interface that can expand all the lines."""
+    return "".join(_bash_chunks(entry))
+
+
+def bash_preview(entry: dict[str, Any], limit: int) -> str:
+    """The start and end of a command without retaining the whole log, even for a single giant line."""
+    head = tail = ""
+    size = pending = 0
+    half = limit // 2
+    for chunk in _bash_chunks(entry):
+        # Do not commit line breaks until there is more text. A run of them can span several reads.
+        text = chunk.rstrip("\n")
+        if not text:
+            pending += len(chunk)
+            continue
+        size += pending + len(text)
+        piece = "\n" * min(pending, limit) + text if pending else text
+        pending = len(chunk) - len(text)
+        if len(head) < limit:
+            head += piece[:limit - len(head)]
+        tail = (tail + piece[half - limit:])[half - limit:]
+    if size <= limit:
+        return head
+    return head[:half] + f"\n… {size - limit:,} characters …\n" + tail
 
 
 def stored_image(d: Path, name: str) -> Path | None:
