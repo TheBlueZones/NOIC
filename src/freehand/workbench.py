@@ -284,25 +284,69 @@ def in_related_worktree(cwd: Path, path: Path) -> bool:
 
 
 def git_root(cwd: Path) -> Path:
-    return Path(git(cwd, "rev-parse", "--show-toplevel").strip()).resolve()
+    return Path(git(cwd, "rev-parse", "--show-toplevel").removesuffix("\n")).resolve()
 
 
-def git_status(cwd: Path, *, guard: bool = False) -> dict:
-    root = git_root(cwd)
-    untracked = "all" if guard else "normal"
+def git_path(root: Path, raw: str) -> str:
+    """Git operates on the link at the selected path. Never substitute its destination."""
+    require(isinstance(raw, str) and not any(ord(c) < 32 for c in raw), "Invalid Git path.")
+    path = Path(raw)
+    require(path.parts and not path.is_absolute() and ".." not in path.parts
+            and not any(part.casefold() == ".git" for part in path.parts), "Select a file in this repository.", 403)
+    require(inside(root, str(path.parent), exists=False) == root / path.parent, "Invalid Git path.", 403)
+    return path.as_posix()
+
+
+def untracked_patch(file: Path) -> str:
+    if file.is_symlink():
+        return "+" + os.readlink(file)
+    require(file.is_file(), "That file is no longer available.", 404)
+    with file.open("rb") as stream:
+        raw = stream.read(1_000_001)
+    require(len(raw) <= 1_000_000, "This file is too large to show as a diff.")
+    if not raw:
+        return "Empty file."
+    if b"\0" not in raw:
+        try:
+            return "\n".join("+" + line for line in raw.decode("utf-8").splitlines())
+        except UnicodeError:
+            pass
+    return "Binary file. Open the file preview instead."
+
+
+def git_files(root: Path, untracked: str) -> list[dict]:
     status = git(root, "status", "--porcelain=v1", "-z", f"--untracked-files={untracked}")
-    require(len(status) < 1_000_000, "Too many changes to show safely.", 409)
+    require(len(status) < 1_000_000 and (not status or status.endswith("\0")), "Too many changes to show safely.", 409)
     fields = iter(status.split("\0"))
     rows = []
     for row in fields:
         if not row:
             continue
-        old = next(fields, None) if row[0] in "RC" or row[1] in "RC" else None
+        require(len(row) > 3 and row[2] == " ", "Incomplete Git status. Refresh and try again.", 409)
+        old = None
+        if row[0] in "RC" or row[1] in "RC":
+            old = next(fields, None)
+            require(old, "Incomplete Git rename. Refresh and try again.", 409)
         rows.append({"index": row[0], "worktree": row[1], "path": row[3:], "from": old})
+    return rows
+
+
+def staged_paths(root: Path, paths: list[str], state: dict | None = None) -> list[str]:
+    # Addressing only the destination shows an addition and leaves a staged deletion on unstage.
+    files = state["files"] if state else git_files(root, "no")
+    renames = {row["path"]: row["from"] for row in files if row["index"] == "R"}
+    before = [renames[path] for path in paths if path in renames]
+    return list(dict.fromkeys(paths + before))
+
+
+def git_status(cwd: Path, *, guard: bool = False) -> dict:
+    root = git_root(cwd)
+    rows = git_files(root, "all" if guard else "normal")
     branch = git(root, "branch", "--show-current").strip()
     branches = git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
     worktrees = registered_trees(root)
-    log = git(root, "log", "-30", "--format=%h%x09%an%x09%ar%x09%s") if branches else ""
+    head = git(root, "rev-parse", "--revs-only", "HEAD^{commit}").strip()
+    log = git(root, "log", "-30", "--format=%h%x09%an%x09%ar%x09%s", head, "--") if head else ""
     upstream, ahead, behind = "", 0, 0
     try:
         upstream = git(root, "rev-parse", "--abbrev-ref", "@{upstream}").strip()
@@ -320,7 +364,8 @@ def git_status(cwd: Path, *, guard: bool = False) -> dict:
         for item in rows:
             try:
                 stat = (root / item["path"]).lstat()
-                stamps.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+                stamps.append((stat.st_dev, stat.st_ino, stat.st_mode, stat.st_size,
+                               stat.st_mtime_ns, stat.st_ctime_ns))
             except OSError:
                 stamps.append(None)
         # Exclude relative log times ("a minute ago"); the worktree records already include HEAD.
@@ -629,19 +674,14 @@ class Workbench:
             return {"patch": patch[:400_000], "cut": len(patch) > 400_000}
         if action == "git-diff":
             root = git_root(cwd)
-            path = str(inside(root, data.get("path") or ".", exists=False).relative_to(root))
+            path = git_path(root, data.get("path"))
             staged = data.get("staged") == "1"
             if data.get("untracked") == "1":
-                file = inside(root, path)
-                require(file.is_file() and file.stat().st_size <= 1_000_000,
-                  "This file is too large to show as a diff.")
-                try:
-                    patch = "\n".join("+" + line for line in file.read_text(encoding="utf-8").splitlines())
-                except UnicodeError:
-                    patch = "Binary file. Open the file preview instead."
+                patch = untracked_patch(root / path)
             else:
-                patch = git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
-                            *(["--cached"] if staged else []), "--", path)
+                paths = staged_paths(root, [path]) if staged else [path]
+                flags = ["--cached", "--find-renames"] if staged else []
+                patch = git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", *flags, "--", *paths)
             return {"patch": patch[:400_000], "cut": len(patch) > 400_000, "path": path}
         if action == "terminals":
             return {"items": [t.read(int(data.get("after") or 0)) for t in self.terminals.values()
@@ -860,26 +900,23 @@ class Workbench:
         if action == "git":
             self.idle_folder(cwd)
             root = git_root(cwd)
-            if "guard" in data:
-                require(data["guard"] == git_status(root, guard=True)["guard"],
+            current = git_status(root, guard=True) if "guard" in data else None
+            if current is not None:
+                require(data["guard"] == current["guard"],
                         "Git status changed. Refresh and review the files and branch before retrying.", 409)
             operation = data.get("action")
             paths = data.get("paths") or []
             require(isinstance(paths, list) and all(isinstance(p, str) for p in paths), "Invalid paths.")
-            # Git tracks a symlink as an entry. Never substitute its target for the path the person selected.
-            for path in paths:
-                require(inside(root, path, exists=False) == root / path, "Select a regular Git path.", 403)
-            paths = [str((root / p).relative_to(root)) for p in paths]
+            paths = [git_path(root, p) for p in paths]
             ref = str(data.get("branch") or "")
             if operation in ("stage", "unstage", "discard"):
                 require(paths, "Select at least one file.")
                 if operation == "stage":
                     out = git(root, "add", "--", *paths)
                 elif operation == "unstage":
-                    try:
-                        git(root, "rev-parse", "--verify", "HEAD")
-                        out = git(root, "restore", "--staged", "--", *paths)
-                    except WorkbenchError:
+                    if git(root, "rev-parse", "--revs-only", "HEAD^{commit}").strip():
+                        out = git(root, "restore", "--staged", "--", *staged_paths(root, paths, current))
+                    else:
                         out = git(root, "rm", "--cached", "--", *paths)
                 else:
                     require(data.get("confirm") is True, "Confirm discarding these unstaged changes.")
