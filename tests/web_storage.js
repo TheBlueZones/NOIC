@@ -50,6 +50,27 @@ function browser(initial = {}) {
 }
 
 const cases = {
+  async restart_safety() {
+    for (const mode of ["online", "offline", "disk full", "refused"]) {
+      const b = browser();
+      const backups = [];
+      b.context.freehandDesktop = { async saveUIState(changes) {
+        if (mode === "disk full") throw new Error("storage unavailable");
+        backups.push(JSON.parse(JSON.stringify(changes)));
+      } };
+      b.context.freehandStorage.patchDraft("noic.drafts", { first: "important text" });
+      const restart = b.context.freehandStorage.prepareRestart();
+      if (mode === "online") b.ok();
+      else if (mode === "refused") {
+        b.requests[0].resolve({ ok: false, status: 400, json: async () => ({ error: "too large" }) });
+      } else b.requests[0].reject(new Error("offline"));
+      assert.equal(await restart, ["online", "offline"].includes(mode));
+      if (mode === "offline") {
+        assert.equal(backups.length, 2, "confirm recovery is durable before replacing an unreachable service");
+        assert.deepEqual(backups.at(-1), { "noic.drafts": { first: "important text" } });
+      }
+    }
+  },
   async partial_drafts() {
     const b = browser();
     const { patchDraft } = b.context.freehandStorage;

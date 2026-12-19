@@ -399,15 +399,29 @@ async function restartService(stop = true, bin = serviceBin) {
       } catch {
         // Keep the remembered session hash when the page has not loaded a valid URL.
       }
+      let safe;
       try {
-        await win.webContents.executeJavaScript(
-          "if (typeof keepDraft === 'function') keepDraft(); " +
-          "if (typeof saveDrafts === 'function') saveDrafts(); " +
-          "if (document.body) document.body.inert = true; " +
-          "if (typeof notice === 'function') notice('Reconnecting to the local service…'); " +
-          "window.freehandStorage?.flush()");
+        safe = await win.webContents.executeJavaScript(`(async () => {
+          try {
+            if (document.body) document.body.inert = true;
+            if (typeof attachmentReads !== "undefined" && attachmentReads.some(r => !r.error)) return false;
+            if (typeof keepDraft === "function") keepDraft();
+            if (typeof saveDrafts === "function") saveDrafts();
+            if (typeof notice === "function") notice("Reconnecting to the local service…");
+            const storage = window.freehandStorage;
+            return await (storage?.prepareRestart ? storage.prepareRestart() : storage?.flush());
+          } catch { return false; }
+        })()`);
       } catch {
         // An unloaded or failed page cannot flush drafts; continue recovering the service.
+      }
+      if (safe === false) {
+        const message = "Wait for attachments and save or export your draft before restarting.";
+        await win.webContents.executeJavaScript(`if (typeof notice === "function") {
+          notice(document.documentElement.lang === "zh-CN"
+            ? "草稿尚未保存。请等附件读取完毕，保存或导出草稿后再重试。" : ${JSON.stringify(message)});
+        }`).catch(() => {});
+        throw new Error(message);
       }
     }
     if (stop && address) {

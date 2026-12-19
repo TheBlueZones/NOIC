@@ -6161,7 +6161,6 @@ async function openSettings(tab = null, adding = null) {
                   + "will be closed. Conversations and saved drafts are kept.", "Restart")) return;
                 shown.disabled = true;
                 try {
-                  keepDraft(); saveDrafts(); await window.freehandStorage.flush();
                   await window.freehandDesktop.restartService();
                 } catch (err) { toast(err.message); }
                 finally { shown.disabled = false; }

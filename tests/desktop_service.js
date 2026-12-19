@@ -18,7 +18,9 @@ function harness(first) {
   const h = { outputs: [first], starts: [], loads: [], notices: [], events: [], pings: 0, quarantined: 0,
     health: { busy: true }, recovery: {}, saved: {}, flush: async () => true,
     shutdownResult: null, stateStatus: 200 };
+  h.reads = [];
   const renderer = vm.createContext({
+    attachmentReads: h.reads,
     document: { body: { inert: false }, documentElement: { lang: "en" } }, notice: (text) => h.notices.push(text),
     keepDraft() { h.events.push("keep"); },
     saveDrafts() { h.events.push("save"); h.recovery = { "noic.drafts": { s1: "unsent draft" } }; },
@@ -229,6 +231,30 @@ async function check() {
     h.close();
     await h.tick();
     assert.equal(h.pings, 1, "closing the window leaves running tasks alone");
+  }
+
+  {
+    const h = harness({ url: OLD, stale: true });
+    await h.launch();
+    h.health = { busy: false };
+    h.reads.push({ key: "first" });
+    await h.tick();
+    assert.deepEqual(h.events, ["start", "load"], "pending files must not disappear during an automatic restart");
+    assert.equal(h.inert(), false);
+    h.reads.length = 0;
+    h.flush = async () => false;
+    h.outputs.push({ url: NEW, stale: false });
+    await h.tick();
+    assert.equal(h.starts.length, 1, "a failed save must not unload the one surviving draft");
+    assert.equal(h.inert(), false);
+    assert.equal(h.state().serviceStale, true);
+    await assert.rejects(h.restart(true), /draft/i);
+    assert.ok(!h.events.includes("shutdown"));
+    assert.equal(h.inert(), false);
+    h.flush = async () => true;
+    await h.tick();
+    assert.equal(h.state().address, NEW);
+    assert.equal(h.inert(), false);
   }
 
   {

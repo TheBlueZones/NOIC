@@ -8,6 +8,7 @@
   const saved = window.freehandSavedState || {};
   const values = { ...saved };
   let pending = {}, timer = 0, flight = null, sending = null, lastError = "", seq = 0;
+  let refused = false;
   const client = crypto.randomUUID();
   const report = () => window.dispatchEvent(new CustomEvent("freehand-storage", { detail: lastError }));
   const enqueue = (key, value, old) => {
@@ -87,13 +88,19 @@
           signal: abort.signal,
           // keepalive has a shared byte quota, not a JavaScript character limit (notably for Chinese drafts).
           keepalive: leaving === true && new Blob([body]).size < 50000 });
-        if (!response.ok) throw new Error((await response.json()).error || "Draft storage unavailable");
+        if (!response.ok) {
+          const details = await response.json().catch(() => ({}));
+          const error = new Error(details.error || "Draft storage unavailable");
+          error.refused = response.status >= 400 && response.status < 500;
+          throw error;
+        }
         await window.freehandDesktop?.ackUIState?.(changes);
-        if (sent === seq) lastError = "";
+        if (sent === seq) { lastError = ""; refused = false; }
       } catch (error) {
         // A pagehide save supersedes the older one; its late failure must not resurrect stale drafts or warnings.
         if (sent === seq) {
           pending = merge(changes, pending);
+          refused ||= Boolean(error.refused);
           const why = error.name === "AbortError" ? "the local service did not respond" : error.message;
           lastError = "Changes have not synced to the local service: " + why
             + ". Retrying automatically; keep this window open or export your draft.";
@@ -106,6 +113,14 @@
     await request;
     if (flight === request) { flight = null; sending = null; }
     return !lastError;
+  }
+  // Restarting an unreachable service can still be safe: Electron replays its recovery file before loading
+  // the new page. A rejected payload, on the other hand, would be quarantined rather than restored.
+  async function prepareRestart() {
+    if (await flush()) return true;
+    const backup = window.freehandDesktop?.saveUIState;
+    if (refused || !backup || !Object.keys(pending).length) return false;
+    try { await backup(pending); return true; } catch { return false; }
   }
   try {
     for (let i = 0; i < localStorage.length; i++) {
@@ -151,7 +166,11 @@
     } else nativeSet.call(this, key, value);
   };
   Storage.prototype.removeItem = function(key) {
-    if (this === localStorage && known(key)) { enqueue(key, null, values[key]); delete values[key]; }
+    if (this === localStorage && known(key)) {
+      enqueue(key, null, values[key]);
+      delete values[key];
+      memoryOnly.delete(key);
+    }
     nativeRemove.call(this, key);
   };
   addEventListener("storage", (event) => {
@@ -165,5 +184,5 @@
   document.addEventListener("visibilitychange", () => { if (document.hidden) flush(); });
   addEventListener("online", () => flush());
   setInterval(() => { if (lastError) flush(); }, 5000);
-  window.freehandStorage = { flush, patchDraft, get error() { return lastError; } };
+  window.freehandStorage = { flush, patchDraft, prepareRestart, get error() { return lastError; } };
 })();

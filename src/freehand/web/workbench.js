@@ -2754,7 +2754,8 @@
         + "会保留。"), button(tr("Restart service…", "重启服务…"), async () => {
         if (await danger("Restart local service?", "Running agent tasks block restart. Local terminals will be "
           + "closed. Conversations and saved drafts are kept.", "Restart")) {
-          keepDraft(); saveDrafts(); await window.freehandStorage.flush(); await desktop.restartService();
+          try { await desktop.restartService(); }
+          catch (error) { toast(error.message); }
         }
       })));
       if (desktop?.checkUpdates) help.push(card(tr("Updates", "更新"), "", button(tr("Check for updates", "检查更新"),
