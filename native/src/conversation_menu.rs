@@ -49,6 +49,10 @@ impl App {
         }
         ui.menu_button("模型与思考", |ui| self.models_menu(ui));
         if !self.chat.state["id"].is_string() {
+            if ui.add(caption(ui, "check", "测试核对示例")).clicked() {
+                ui.close();
+                self.example = Some(Default::default());
+            }
             return;
         }
         ui.separator();

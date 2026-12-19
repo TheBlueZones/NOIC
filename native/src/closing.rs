@@ -141,6 +141,7 @@ impl App {
         } else if let Some(location) = back {
             self.closing = State::Idle;
             self.preferences.open = false;
+            self.example = None;
             self.hide_shelf();
             self.drawer = false;
             self.edit_group = None;

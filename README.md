@@ -29,7 +29,11 @@ The original turn still shows only `> 100` becoming `>= 100`. You can copy the t
 
 ## Try it without an account
 
-You need [uv](https://docs.astral.sh/uv/), Git and Bash on macOS or Linux.
+**Already have the native Mac app?** In a new conversation, choose **免登录体验** or open
+**••• → 测试核对示例**. Try a shipping fee of ¥6, ¥8 or ¥10, compare the file and recalculate.
+This local example never creates a conversation or opens a project.
+
+**To run the tests yourself**, you need [uv](https://docs.astral.sh/uv/), Git and Bash on macOS or Linux.
 The first run downloads Python and dependencies. The demo itself uses only loopback connections.
 
 ```sh
@@ -59,7 +63,8 @@ noic --live
 ```
 
 After your first message, open the same conversation on the desktop or run `noic web`.
-Use `noic --live --resume ID` to rejoin from a different terminal. In a live session, `/exit` leaves the
+Find a conversation with `noic sessions --all --search "shipping"`. Use `noic --live --resume ID`
+to rejoin from a different terminal. In a live session, `/exit` leaves the
 terminal and `/stop` interrupts the task. Keep the browser URL private. It contains a local access token.
 
 | Interface | How to start | Good for |

@@ -189,3 +189,30 @@ fn modal_search_exposes_its_own_input_and_returns_to_the_labeled_composer() {
     assert_eq!(app.draft.text, "Keep me");
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn the_offline_example_can_be_explored_with_system_actions_without_signing_in() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":false,"login_method":"chatgpt"});
+    draw(&ctx, &mut app, vec![]);
+    let main = draw(&ctx, &mut app, vec![]);
+    let login = button(&main, "使用 ChatGPT 登录");
+    draw(&ctx, &mut app, vec![activate(button(&main, "免登录体验"))]);
+    draw(&ctx, &mut app, vec![activate(login)]);
+    for name in ["修正条件", "模拟后续改价", "核对当前文件", "重新计算", "完成"] {
+        let sheet = draw(&ctx, &mut app, vec![]);
+        assert!(sheet.nodes.iter().all(|(id, _)| *id != login));
+        assert!(
+            sheet
+                .nodes
+                .iter()
+                .any(|(_, node)| node.is_modal() && node.label() == Some("测试核对 · 离线示例"))
+        );
+        draw(&ctx, &mut app, vec![activate(button(&sheet, name))]);
+    }
+    let main = draw(&ctx, &mut app, vec![]);
+    button(&main, "使用 ChatGPT 登录");
+    assert!(rx.try_recv().is_err() && app.example.is_none());
+}

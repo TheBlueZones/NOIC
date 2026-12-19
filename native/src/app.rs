@@ -67,6 +67,8 @@ mod signin;
 mod transcript;
 #[path = "turn_result.rs"]
 mod turn_result;
+#[path = "walkthrough.rs"]
+mod walkthrough;
 #[path = "zoom.rs"]
 mod zoom;
 use search::Field;
@@ -146,6 +148,7 @@ pub struct App {
     home: Value,
     signin: signin::SignIn,
     preferences: preferences::Preferences,
+    example: Option<walkthrough::Example>,
     zoom: zoom::Zoom,
     chat: Conversation,
     navigation: navigation::Navigation,
@@ -230,6 +233,7 @@ impl App {
             home: Value::Null,
             signin: Default::default(),
             preferences: Default::default(),
+            example: None,
             chat: Conversation::default(),
             navigation: Default::default(),
             archive: Archive::default(),
@@ -992,7 +996,8 @@ impl App {
         let window = state["context_window"].as_u64().unwrap_or_default();
         ui.horizontal(|ui| {
             let info = used > 0 && window > 0;
-            let width = (ui.available_width() - if info { 98. } else { 0. }).max(1.);
+            let trial = self.home["ready"] == false && self.chat.state.is_null() && !self.loading;
+            let width = (ui.available_width() - if info || trial { 98. } else { 0. }).max(1.);
             ui.allocate_ui(vec2(width, 15.), |ui| {
                 if self
                     .local
@@ -1003,7 +1008,18 @@ impl App {
                 ui.add(egui::Label::new(RichText::new(&hint).size(11.5).color(self.palette.muted)).truncate())
                     .on_hover_text(hint);
             });
-            if info {
+            if trial {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = RichText::new("免登录体验").size(12.5).color(self.palette.accent);
+                    if ui
+                        .add(Button::new(label).frame_when_inactive(false))
+                        .on_hover_text("在本机体验测试与文件核对，不调用模型")
+                        .clicked()
+                    {
+                        self.example = Some(Default::default());
+                    }
+                });
+            } else if info {
                 let percent = (u128::from(used) * 100 / u128::from(window)).min(100);
                 let tone = if percent >= 90 {
                     ui.visuals().warn_fg_color
@@ -1252,6 +1268,7 @@ impl App {
         self.draft_panel(ctx);
         self.draft_review_panel(ctx);
         self.preferences_panel(ctx);
+        self.example_panel(ctx);
         self.signin_panel(ctx);
         self.project_dialog(ctx);
         self.folder_panel(ctx);
@@ -1899,6 +1916,7 @@ mod tests {
             home: Value::Null,
             signin: Default::default(),
             preferences: Default::default(),
+            example: None,
             chat: Conversation::default(),
             navigation: Default::default(),
             archive: Archive::default(),

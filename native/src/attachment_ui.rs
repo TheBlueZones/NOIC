@@ -475,6 +475,7 @@ impl App {
             && self.branch.is_none()
             && self.folders.is_none()
             && !self.preferences.open
+            && self.example.is_none()
             && !self.drawer
             && self.editor.is_none()
             && self.edit_group.is_none()

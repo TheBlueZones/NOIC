@@ -3100,3 +3100,71 @@ fn a_new_quote_in_a_short_window_focuses_its_own_reply_even_with_an_older_blank(
     assert_eq!(app.draft.replies[1].1, "Here");
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn offline_walkthrough_runs_local_examples_without_opening_a_session_or_touching_the_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":false, "login_method":"chatgpt"});
+    app.draft.text = "稍后发送的真实草稿".into();
+    let see = |app: &mut App| frame(&ctx, app, vec![]);
+    let tap = |app: &mut App, label: &str| {
+        see(app);
+        let view = see(app);
+        click(&ctx, app, view.get(label).center());
+        see(app);
+        see(app)
+    };
+    let opening = tap(&mut app, "免登录体验");
+    assert!(opening.has("2 通过") && opening.has("1 失败"));
+    assert!(!app.accepts_composer_input(&ctx));
+    let fixed = tap(&mut app, "修正条件");
+    assert!(fixed.has("3 通过") && fixed.has("subtotal >= 100"));
+    let edited = tap(&mut app, "模拟后续改价");
+    assert!(edited.has("3 通过") && edited.has("核对当前文件"));
+    let comparison = tap(&mut app, "核对当前文件");
+    assert!(comparison.has("-     return 8") && comparison.has("+     return 6"));
+    let failed = tap(&mut app, "重新计算");
+    assert!(failed.has("99 元") && failed.has("少收了 2 元"));
+    tap(&mut app, "换个价格");
+    tap(&mut app, "10 元");
+    tap(&mut app, "核对当前文件");
+    assert!(tap(&mut app, "重新计算").has("多收了 2 元"));
+    tap(&mut app, "换个价格");
+    tap(&mut app, "8 元");
+    assert!(tap(&mut app, "核对当前文件").has("未发现文件差异"));
+    assert!(tap(&mut app, "重新计算").has("3 通过"));
+    tap(&mut app, "完成");
+    assert!(app.accepts_composer_input(&ctx));
+    assert_eq!(app.draft.text, "稍后发送的真实草稿");
+    assert!(app.chat.state.is_null() && app.chat.messages.is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn offline_walkthrough_stays_optional_and_works_in_a_compact_window() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    let size = vec2(514., 355.);
+    let see = |app: &mut App| frame_at(&ctx, app, vec![], size);
+    app.home = json!({"ready":true});
+    see(&mut app);
+    assert!(!see(&mut app).has("免登录体验"));
+    app.home = json!({"ready":false, "login_method":"chatgpt"});
+    see(&mut app);
+    let pos = see(&mut app).get("免登录体验").center();
+    click_at(&ctx, &mut app, pos, size);
+    see(&mut app);
+    for label in ["修正条件", "模拟后续改价", "核对当前文件", "重新计算"] {
+        let view = see(&mut app);
+        let rect = view.get(label);
+        assert!(rect.right() < size.x && rect.bottom() < size.y);
+        click_at(&ctx, &mut app, rect.center(), size);
+        see(&mut app);
+    }
+    frame_at(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)], size);
+    see(&mut app);
+    assert!(!see(&mut app).has("换个价格"));
+    assert!(app.accepts_composer_input(&ctx));
+    assert!(rx.try_recv().is_err());
+}

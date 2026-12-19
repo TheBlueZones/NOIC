@@ -29,7 +29,10 @@ NOIC 是一款面向 macOS 和 Linux 的编程助手。终端和桌面可以接�
 
 ## 免登录体验
 
-在 macOS 或 Linux 上准备好 [uv](https://docs.astral.sh/uv/)、Git 和 Bash。首次运行会下载 Python 和依赖。
+**已装 Mac 原生版？** 在新对话里点 **免登录体验**，或从右上角 **••• → 测试核对示例** 进入。
+试着把运费改成 6、8 或 10 元，核对文件后再重新计算。示例只在本机演算，不创建会话或访问项目。
+
+**想实际运行测试？** 在 macOS 或 Linux 上准备好 [uv](https://docs.astral.sh/uv/)、Git 和 Bash。首次运行会下载 Python 和依赖。
 
 ```sh
 git clone --branch noic-v0.2.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
@@ -56,6 +59,7 @@ noic --live
 ```
 
 发送第一条消息后，在客户端打开同一会话，也可以运行 `noic web` 在浏览器里查看。
+用 `noic sessions --all --search "运费"` 从标题、目录和对话正文中找回会话编号。
 用 `noic --live --resume ID` 从其他终端接入。实时模式下，`/exit` 退出终端，`/stop` 中断任务。
 浏览器的本机访问地址包含授权令牌，请勿分享。
 
