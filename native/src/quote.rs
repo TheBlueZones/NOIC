@@ -103,14 +103,36 @@ fn selected_text(ui: &Ui, regions: &[Rect], from: Pos2, to: Pos2) -> Option<Stri
         Some((index, galley.cursor_from_pos(point - *origin).index))
     };
     let (a, b) = (cursor(from)?, cursor(to)?);
+    if a.0 == b.0
+        && let Some(id) = ui.ctx().interaction_snapshot(|s| s.clicked)
+        && let Some(label) = ui.ctx().read_response(id)
+        && (label.double_clicked() || label.triple_clicked())
+        && label.rect.contains(to)
+    {
+        // Ask egui for the very same word/line boundaries used to paint its highlight. A double
+        // click has no drag distance, and a second guess at the rules breaks punctuation and CJK.
+        let (origin, galley) = &runs[b.0];
+        if !egui::Rect::from_min_size(*origin, galley.size()).contains(to) {
+            return None;
+        }
+        let mut state = egui::text_selection::TextCursorState::default();
+        state.pointer_interaction(ui, &label, galley.cursor_from_pos(to - *origin), galley, false);
+        let text = state.char_range()?.slice_str(galley).trim();
+        return (!text.is_empty()).then(|| text.to_owned());
+    }
     let ((first, start), (last, end)) = (a.min(b), a.max(b));
     let mut text = String::new();
     for i in first..=last {
         let (pos, galley) = &runs[i];
         if i > first {
             let (prev, run) = &runs[i - 1];
-            if pos.y >= prev.y + run.size().y - 1. && !text.ends_with('\n') {
-                text.push('\n');
+            if pos.y >= prev.y + run.size().y - 1. {
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+            } else if pos.x - (prev.x + run.size().x) > 4. {
+                // Keep separate table cells distinct. Adjacent inline styles have no such gap.
+                text.push('\t');
             }
         }
         let lo = if i == first { start } else { 0 };
@@ -148,6 +170,80 @@ mod tests {
                 assert!(selected_text(ui, &regions, first.center(), first.center()).is_none());
             });
         });
+    }
+
+    #[test]
+    fn adjacent_table_cells_do_not_run_together_in_a_quote() {
+        let ctx = Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let cells =
+                    |ui: &mut Ui, a: &str, b: &str| ui.horizontal(|ui| (ui.label(a).rect, ui.label(b).rect)).inner;
+                let (first, second) = cells(ui, "名称", "数量");
+                let (third, last) = cells(ui, "入库", "56");
+                let table = [first, second, third, last];
+                for (start, end) in [
+                    (first.left_center(), last.right_center()),
+                    (last.right_center(), first.left_center()),
+                ] {
+                    assert_eq!(
+                        selected_text(ui, &table, start, end).as_deref(),
+                        Some("名称\t数量\n入库\t56")
+                    );
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn multi_click_quotes_the_same_word_or_line_that_egui_selected() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let sample = "同步 shipment 核对\n另一行";
+        let mut picker = Picker::default();
+        let frame = |events: Vec<Event>, picker: &mut Picker| {
+            let mut rect = Rect::NOTHING;
+            let out = ctx.run(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        rect = ui.add(egui::Label::new(sample).selectable(true)).rect;
+                        picker.observe(ui, 0, rect, &[rect], rect.left());
+                    });
+                },
+            );
+            let copied = out
+                .platform_output
+                .commands
+                .into_iter()
+                .find_map(|command| match command {
+                    egui::OutputCommand::CopyText(s) => Some(s),
+                    _ => None,
+                });
+            (rect, copied)
+        };
+        let (rect, _) = frame(vec![], &mut picker);
+        let pos = rect.center_top() + vec2(0., rect.height() / 4.);
+        for selection in [None, Some("shipment"), Some("同步 shipment 核对")] {
+            for pressed in [true, false] {
+                let click = Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                };
+                let (_, copied) = frame(vec![Event::PointerMoved(pos), click], &mut picker);
+                assert!(copied.is_none());
+            }
+            if selection.is_some() {
+                let (_, copied) = frame(vec![Event::Copy], &mut picker);
+                assert_eq!(copied.as_deref().map(str::trim), selection);
+            }
+            assert_eq!(picker.choice.take().as_ref().map(|(_, s)| s.as_str()), selection);
+        }
     }
 
     #[test]
