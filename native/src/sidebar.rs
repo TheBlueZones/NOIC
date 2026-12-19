@@ -439,6 +439,37 @@ fn project_menu(ui: &mut Ui, edit: &mut Option<ProjectDialog>, name: &str) {
     }
 }
 
+// Below this width, docking the sidebar leaves too little room for a conversation and its controls.
+// Use logical points so a reader who zooms in gets the same treatment as a smaller window.
+pub(super) fn narrow(ctx: &Context) -> bool {
+    ctx.content_rect().width() < 750.
+}
+
+fn surface(ctx: &Context, frame: Frame, body: impl FnOnce(&mut Ui)) -> bool {
+    if !narrow(ctx) {
+        egui::SidePanel::left("projects")
+            .default_width(270.)
+            .width_range(202.0..=330.)
+            .frame(frame)
+            .show(ctx, body);
+        return false;
+    }
+    let id = egui::Id::new("session-drawer");
+    let area = egui::Modal::default_area(id)
+        .anchor(egui::Align2::LEFT_TOP, egui::Vec2::ZERO)
+        .fade_in(false);
+    egui::Modal::new(id)
+        .area(area)
+        .backdrop_color(egui::Color32::from_black_alpha(106))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 72.).clamp(190., 288.));
+            ui.set_height((ctx.content_rect().height() - 24.).max(1.));
+            body(ui);
+        })
+        .should_close()
+}
+
 fn number_shortcuts(ui: &Ui) -> (bool, Option<usize>) {
     const KEYS: [Key; 9] = [
         Key::Num1,
@@ -451,7 +482,8 @@ fn number_shortcuts(ui: &Ui) -> (bool, Option<usize>) {
         Key::Num8,
         Key::Num9,
     ];
-    if egui::Popup::is_any_open(ui.ctx()) || ui.memory(|m| m.top_modal_layer().is_some()) {
+    if egui::Popup::is_any_open(ui.ctx()) || ui.memory(|m| m.top_modal_layer().is_some_and(|l| l != ui.layer_id()))
+    {
         return (false, None);
     }
     ui.input_mut(|input| {
@@ -548,33 +580,43 @@ impl App {
             .get_or_insert_with(|| Order::new(items, tickets, &self.projects, &self.history));
         let active = order.by_id.get(text(&self.chat.state["id"])).copied();
         let recent_rows: Vec<_> = order.recent.iter().map(|&(i, status)| (&items[i], status)).collect();
-        egui::SidePanel::left("projects")
-            .default_width(270.)
-            .width_range(202.0..=330.)
-            .frame(Frame::new().fill(self.palette.side).inner_margin(12))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.;
-                ui.add_space(4.);
-                ui.horizontal(|ui| {
-                    ui.add_space(8.);
-                    ui.image((self.mark[self.dark as usize].id(), vec2(86., 86. * 74. / 253.)));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let hint = if cfg!(target_os = "macos") {
-                            "收起侧栏  ⌘B"
+        let frame = Frame::new().fill(self.palette.side).inner_margin(12);
+        let dismissed = surface(ctx, frame, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                ui.add_space(8.);
+                ui.image((self.mark[self.dark as usize].id(), vec2(86., 86. * 74. / 253.)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let hint = if cfg!(target_os = "macos") {
+                        "收起侧栏  ⌘B"
+                    } else {
+                        "收起侧栏  Ctrl+B"
+                    };
+                    if tool(ui, "side", hint) {
+                        if narrow(ctx) {
+                            self.drawer = false;
                         } else {
-                            "收起侧栏  Ctrl+B"
-                        };
-                        if tool(ui, "side", hint) {
                             self.sidebar = false;
                         }
-                    });
+                    }
                 });
-                ui.add_space(12.);
-                let (new, search) = if cfg!(target_os = "macos") {
-                    ("⌘N", "⌘K")
-                } else {
-                    ("Ctrl+N", "Ctrl+K")
-                };
+            });
+            ui.add_space(12.);
+            let compact = narrow(ctx) && ui.available_height() < 440.;
+            let (new, search) = if cfg!(target_os = "macos") {
+                ("⌘N", "⌘K")
+            } else {
+                ("Ctrl+N", "Ctrl+K")
+            };
+            if compact {
+                ui.columns(2, |cols| {
+                    new_here = ripple::nav(&mut cols[0], "new", "新建对话", "", false);
+                    if ripple::nav(&mut cols[1], "search", "搜索对话", "", self.library.open) {
+                        self.library.begin(ctx, &self.tasks, &self.projects);
+                    }
+                });
+            } else {
                 let width = ui.available_width();
                 let rect = egui::Rect::from_min_size(ui.next_widget_position(), vec2(width, 36.));
                 ui.painter().rect_filled(rect, 8, self.palette.surface);
@@ -588,258 +630,269 @@ impl App {
                 if ripple::nav(ui, "search", "搜索对话", search, self.library.open) {
                     self.library.begin(ctx, &self.tasks, &self.projects);
                 }
-                ui.columns(2, |cols| {
-                    if ripple::nav(&mut cols[0], "flow", "图表", "", false) {
-                        self.cards.open_studio(0);
-                    }
-                    if ripple::nav(&mut cols[1], "code", "代码", "", false) {
-                        if self.chat.state["id"].is_string() {
-                            self.workbench.open(&mut self.bridge);
-                        } else {
-                            self.drawings.note = "选择一个已有会话即可打开项目工作台".into();
-                        }
-                    }
-                });
-                ui.add_space(6.);
-                ui.separator();
-                if !self.task_error.is_empty() {
-                    ui.weak(&self.task_error);
+            }
+            ui.columns(2, |cols| {
+                if ripple::nav(&mut cols[0], "flow", "图表", "", false) {
+                    self.cards.open_studio(0);
                 }
-                ScrollArea::vertical()
-                    .id_salt("session-list")
-                    .max_height((ui.available_height() - 50.).max(1.))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        // A pinned item can also occur in recent sessions and the project tree.
-                        let mut highlighted = false;
-                        let (reveal, jump) = if self.loading
-                            || self.sending
-                            || self.cards.editing()
-                            || self.workbench.is_open()
-                            || self.library.open
-                            || self.disconnected
-                        {
-                            (false, None)
+                if ripple::nav(&mut cols[1], "code", "代码", "", false) {
+                    if self.chat.state["id"].is_string() {
+                        self.workbench.open(&mut self.bridge);
+                    } else {
+                        self.drawings.note = "选择一个已有会话即可打开项目工作台".into();
+                    }
+                }
+            });
+            ui.add_space(6.);
+            ui.separator();
+            if !self.task_error.is_empty() {
+                ui.weak(&self.task_error);
+            }
+            ScrollArea::vertical()
+                .id_salt("session-list")
+                .max_height((ui.available_height() - 50.).max(1.))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // A pinned item can also occur in recent sessions and the project tree.
+                    let mut highlighted = false;
+                    let (reveal, jump) = if self.loading
+                        || self.sending
+                        || self.cards.editing()
+                        || self.workbench.is_open()
+                        || self.library.open
+                        || self.disconnected
+                    {
+                        (false, None)
+                    } else {
+                        number_shortcuts(ui)
+                    };
+                    let mut slots = Vec::new();
+                    let mut session = |ui: &mut Ui, row: &Value, state: Status, workspace, nested, idea| {
+                        let id = text(&row["id"]);
+                        let number = if reveal && slots.len() < 9 && !slots.iter().any(|s| s == id) {
+                            slots.push(id.to_owned());
+                            Some(slots.len())
                         } else {
-                            number_shortcuts(ui)
+                            None
                         };
-                        let mut slots = Vec::new();
-                        let mut session = |ui: &mut Ui, row: &Value, state: Status, workspace, nested, idea| {
-                            let id = text(&row["id"]);
-                            let number = if reveal && slots.len() < 9 && !slots.iter().any(|s| s == id) {
-                                slots.push(id.to_owned());
-                                Some(slots.len())
-                            } else {
-                                None
+                        let y = ui.next_widget_position().y;
+                        if number.is_none()
+                            && (y + 32. < ui.clip_rect().top() || y > ui.clip_rect().bottom())
+                            && !egui::Popup::is_any_open(ui.ctx())
+                        {
+                            ui.allocate_space(vec2(ui.available_width(), 32.));
+                            return;
+                        }
+                        ui.push_id(id, |ui| {
+                            let menu = |ui: &mut Ui| {
+                                let pinned = row["pinned"] == true;
+                                if ui.button(if pinned { "取消置顶" } else { "置顶" }).clicked() {
+                                    request = Some(Action::Flag(id.to_owned(), "pinned", !pinned));
+                                    ui.close();
+                                }
+                                if ui.button("归档").clicked() {
+                                    request = Some(Action::Flag(id.to_owned(), "archived", true));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                ui.weak("移至项目");
+                                for target in self.projects.groups.keys().map(String::as_str).chain([""]) {
+                                    let label = if target.is_empty() { "未分类" } else { target };
+                                    if ui.selectable_label(self.projects.group(id) == target, label).clicked() {
+                                        move_to = Some((id.to_owned(), target.to_owned()));
+                                        ui.close();
+                                    }
+                                }
                             };
-                            let y = ui.next_widget_position().y;
-                            if number.is_none()
-                                && (y + 32. < ui.clip_rect().top() || y > ui.clip_rect().bottom())
-                                && !egui::Popup::is_any_open(ui.ctx())
+                            let entry = Entry::Session(row, state, workspace, nested, number);
+                            let y = ui.next_widget_position().y + 16.;
+                            let selected =
+                                !highlighted && self.chat.state["id"] == id && ui.clip_rect().y_range().contains(y);
+                            highlighted |= selected;
+                            if tree_row(ui, entry, selected, Some(menu)).0
+                                || (number.is_some() && number == jump && self.chat.state["id"] != id)
                             {
-                                ui.allocate_space(vec2(ui.available_width(), 32.));
-                                return;
+                                open = Some((id.to_owned(), idea));
                             }
-                            ui.push_id(id, |ui| {
-                                let menu = |ui: &mut Ui| {
-                                    let pinned = row["pinned"] == true;
-                                    if ui.button(if pinned { "取消置顶" } else { "置顶" }).clicked() {
-                                        request = Some(Action::Flag(id.to_owned(), "pinned", !pinned));
-                                        ui.close();
-                                    }
-                                    if ui.button("归档").clicked() {
-                                        request = Some(Action::Flag(id.to_owned(), "archived", true));
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    ui.weak("移至项目");
-                                    for target in self.projects.groups.keys().map(String::as_str).chain([""]) {
-                                        let label = if target.is_empty() { "未分类" } else { target };
-                                        if ui.selectable_label(self.projects.group(id) == target, label).clicked() {
-                                            move_to = Some((id.to_owned(), target.to_owned()));
-                                            ui.close();
-                                        }
-                                    }
-                                };
-                                let entry = Entry::Session(row, state, workspace, nested, number);
-                                let y = ui.next_widget_position().y + 16.;
-                                let selected = !highlighted
-                                    && self.chat.state["id"] == id
-                                    && ui.clip_rect().y_range().contains(y);
-                                highlighted |= selected;
-                                if tree_row(ui, entry, selected, Some(menu)).0
-                                    || (number.is_some() && number == jump && self.chat.state["id"] != id)
-                                {
-                                    open = Some((id.to_owned(), idea));
+                        });
+                    };
+                    let mut changed = false;
+                    if !order.pinned.is_empty() {
+                        changed |= section(ui, "置顶", &mut self.history.pins_collapsed, &[]);
+                        if !self.history.pins_collapsed {
+                            ui.push_id("pinned", |ui| {
+                                for &i in &order.pinned {
+                                    let row = &items[i];
+                                    session(ui, row, self.history.status(row), None, false, None);
                                 }
                             });
-                        };
-                        let mut changed = false;
-                        if !order.pinned.is_empty() {
-                            changed |= section(ui, "置顶", &mut self.history.pins_collapsed, &[]);
-                            if !self.history.pins_collapsed {
-                                ui.push_id("pinned", |ui| {
-                                    for &i in &order.pinned {
-                                        let row = &items[i];
-                                        session(ui, row, self.history.status(row), None, false, None);
-                                    }
-                                });
-                            }
-                            ui.add_space(6.);
                         }
-                        if !recent_rows.is_empty() || self.history.collapsed {
-                            ui.horizontal(|ui| {
-                                changed |= section(ui, "最近会话", &mut self.history.collapsed, &recent_rows);
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let toggle = Button::image(ripple::icon(ui, "tune", self.palette.muted, 15.))
-                                        .frame_when_inactive(false);
-                                    let r = ui.add(toggle).on_hover_text("最近会话设置");
-                                    egui::Popup::menu(&r).show(|ui| {
-                                        ui.set_min_width(182.);
-                                        ui.horizontal(|ui| {
-                                            ui.label("显示条数");
-                                            changed |= ui
-                                                .add(
-                                                    egui::DragValue::new(&mut self.history.limit)
-                                                        .range(1..=usize::MAX),
-                                                )
-                                                .changed();
-                                        });
-                                        changed |=
-                                            ui.checkbox(&mut self.history.show_workspace, "显示项目名").changed();
-                                        ui.weak("待处理、运行中和未读全部显示");
-                                        ui.weak(if cfg!(target_os = "macos") {
-                                            "按住 ⌘ 查看切换键，⌘1–9 打开会话"
-                                        } else {
-                                            "按住 Ctrl 查看切换键，Ctrl+1–9 打开会话"
-                                        });
+                        ui.add_space(6.);
+                    }
+                    if !recent_rows.is_empty() || self.history.collapsed {
+                        ui.horizontal(|ui| {
+                            changed |= section(ui, "最近会话", &mut self.history.collapsed, &recent_rows);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let toggle = Button::image(ripple::icon(ui, "tune", self.palette.muted, 15.))
+                                    .frame_when_inactive(false);
+                                let r = ui.add(toggle).on_hover_text("最近会话设置");
+                                egui::Popup::menu(&r).show(|ui| {
+                                    ui.set_min_width(182.);
+                                    ui.horizontal(|ui| {
+                                        ui.label("显示条数");
+                                        changed |= ui
+                                            .add(
+                                                egui::DragValue::new(&mut self.history.limit).range(1..=usize::MAX),
+                                            )
+                                            .changed();
+                                    });
+                                    changed |=
+                                        ui.checkbox(&mut self.history.show_workspace, "显示项目名").changed();
+                                    ui.weak("待处理、运行中和未读全部显示");
+                                    ui.weak(if cfg!(target_os = "macos") {
+                                        "按住 ⌘ 查看切换键，⌘1–9 打开会话"
+                                    } else {
+                                        "按住 Ctrl 查看切换键，Ctrl+1–9 打开会话"
                                     });
                                 });
-                            });
-                            if !self.history.collapsed {
-                                ui.push_id("recent", |ui| {
-                                    let filter = recent::filters(ui, &recent_rows);
-                                    for (row, state) in &recent_rows {
-                                        if !filter.includes(*state) {
-                                            continue;
-                                        }
-                                        let group = self.projects.group(text(&row["id"]));
-                                        let name = if !group.is_empty() {
-                                            group
-                                        } else {
-                                            match text(&row["project"]) {
-                                                "" | "No project" => "未分类",
-                                                name => name,
-                                            }
-                                        };
-                                        let workspace = Some(if self.history.show_workspace { name } else { "" });
-                                        session(ui, row, *state, workspace, false, None);
-                                    }
-                                });
-                            }
-                            ui.add_space(8.);
-                        }
-                        if changed && let Err(e) = self.history.save() {
-                            self.error = e.into();
-                        }
-                        ui.horizontal(|ui| {
-                            ui.add_space(6.);
-                            ui.label(RichText::new("项目").size(12.).color(self.palette.muted));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if tool(ui, "plus", "新建项目分类") {
-                                    self.edit_group = Some(ProjectDialog::default());
-                                }
                             });
                         });
-                        for (name, ticket) in self
-                            .projects
-                            .groups
-                            .keys()
-                            .map(|n| (n.as_str(), None))
-                            .chain(tickets.iter().map(|t| (text(&t["id"]), Some(t))))
-                            .chain([("", None)])
-                        {
-                            let scope = (ticket.is_some(), name);
-                            let selected = if ticket.is_some() {
-                                self.linked.as_deref() == Some(name)
-                            } else {
-                                self.linked.is_none() && self.group == name
-                            };
-                            let members = if ticket.is_some() {
-                                order.linked.get(name)
-                            } else {
-                                order.groups.get(name)
-                            };
-                            let tasks = members.map(Vec::as_slice).unwrap_or_default();
-                            if name.is_empty() && tasks.is_empty() && !selected {
-                                continue;
-                            }
-                            let label = if name.is_empty() { "未分类" } else { name };
-                            ui.push_id(("project", scope), |ui| {
-                                let menu = (ticket.is_none() && !name.is_empty())
-                                    .then_some(|ui: &mut Ui| project_menu(ui, &mut self.edit_group, name));
-                                let (clicked, expanded) =
-                                    tree_row(ui, Entry::Project(label, tasks.len()), selected, menu);
-                                if clicked {
-                                    create = Some((name.to_owned(), ticket.map(|t| text(&t["active"]).to_owned())));
-                                }
-                                if !expanded {
-                                    return;
-                                }
-                                if let Some(t) = ticket {
-                                    let path = text(&t["active"]);
-                                    let folder = std::path::Path::new(path).file_name().unwrap_or_default();
-                                    ui.add(
-                                        egui::Label::new(RichText::new(folder.to_string_lossy()).weak().size(12.))
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(path);
-                                }
-                                let key = ui.id().with("limit");
-                                let limit = ui.data(|d| d.get_temp(key)).unwrap_or(PAGE);
-                                let (shown, extra) = order::page(tasks, active, limit);
-                                for i in shown.iter().copied().chain(extra) {
-                                    let row = &items[i];
-                                    session(
-                                        ui,
-                                        row,
-                                        self.history.status(row),
-                                        None,
-                                        true,
-                                        ticket.map(|_| name.to_owned()),
-                                    );
-                                }
-                                let more = shown.len() + usize::from(extra.is_some()) < tasks.len();
-                                if tasks.is_empty() && selected {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(29.);
-                                        ui.weak("暂无会话");
-                                    });
-                                } else if more && ripple::nav(ui, "down", "加载更多", "", false) {
-                                    ui.data_mut(|d| d.insert_temp(key, limit.saturating_add(PAGE)));
-                                } else if !more && limit > PAGE && ripple::nav(ui, "up", "收起更多", "", false)
-                                {
-                                    ui.data_mut(|d| d.insert_temp(key, PAGE));
+                        if !self.history.collapsed {
+                            ui.push_id("recent", |ui| {
+                                let filter = recent::filters(ui, &recent_rows);
+                                for (row, state) in &recent_rows {
+                                    if !filter.includes(*state) {
+                                        continue;
+                                    }
+                                    let group = self.projects.group(text(&row["id"]));
+                                    let name = if !group.is_empty() {
+                                        group
+                                    } else {
+                                        match text(&row["project"]) {
+                                            "" | "No project" => "未分类",
+                                            name => name,
+                                        }
+                                    };
+                                    let workspace = Some(if self.history.show_workspace { name } else { "" });
+                                    session(ui, row, *state, workspace, false, None);
                                 }
                             });
                         }
-                        if self.chat.state["id"].is_string() {
-                            ui.add_space(8.);
-                            self.cards.conversation_links(ui);
-                        }
-                    });
-                ui.add_space(6.);
-                ui.columns(2, |cols| {
-                    if ripple::nav(&mut cols[0], "gear", "设置", "", self.preferences.open) {
-                        self.preferences.show(ctx, false);
+                        ui.add_space(8.);
                     }
-                    if ripple::nav(&mut cols[1], "inbox", "已归档", "", self.show_archive) {
-                        self.show_archive = true;
-                        self.archive = Value::Null;
-                        request = Some(Action::Archived);
+                    if changed && let Err(e) = self.history.save() {
+                        self.error = e.into();
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.);
+                        ui.label(RichText::new("项目").size(12.).color(self.palette.muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tool(ui, "plus", "新建项目分类") {
+                                self.edit_group = Some(ProjectDialog::default());
+                            }
+                        });
+                    });
+                    for (name, ticket) in self
+                        .projects
+                        .groups
+                        .keys()
+                        .map(|n| (n.as_str(), None))
+                        .chain(tickets.iter().map(|t| (text(&t["id"]), Some(t))))
+                        .chain([("", None)])
+                    {
+                        let scope = (ticket.is_some(), name);
+                        let selected = if ticket.is_some() {
+                            self.linked.as_deref() == Some(name)
+                        } else {
+                            self.linked.is_none() && self.group == name
+                        };
+                        let members = if ticket.is_some() {
+                            order.linked.get(name)
+                        } else {
+                            order.groups.get(name)
+                        };
+                        let tasks = members.map(Vec::as_slice).unwrap_or_default();
+                        if name.is_empty() && tasks.is_empty() && !selected {
+                            continue;
+                        }
+                        let label = if name.is_empty() { "未分类" } else { name };
+                        ui.push_id(("project", scope), |ui| {
+                            let menu = (ticket.is_none() && !name.is_empty())
+                                .then_some(|ui: &mut Ui| project_menu(ui, &mut self.edit_group, name));
+                            let (clicked, expanded) =
+                                tree_row(ui, Entry::Project(label, tasks.len()), selected, menu);
+                            if clicked {
+                                create = Some((name.to_owned(), ticket.map(|t| text(&t["active"]).to_owned())));
+                            }
+                            if !expanded {
+                                return;
+                            }
+                            if let Some(t) = ticket {
+                                let path = text(&t["active"]);
+                                let folder = std::path::Path::new(path).file_name().unwrap_or_default();
+                                ui.add(
+                                    egui::Label::new(RichText::new(folder.to_string_lossy()).weak().size(12.))
+                                        .truncate(),
+                                )
+                                .on_hover_text(path);
+                            }
+                            let key = ui.id().with("limit");
+                            let limit = ui.data(|d| d.get_temp(key)).unwrap_or(PAGE);
+                            let (shown, extra) = order::page(tasks, active, limit);
+                            for i in shown.iter().copied().chain(extra) {
+                                let row = &items[i];
+                                session(
+                                    ui,
+                                    row,
+                                    self.history.status(row),
+                                    None,
+                                    true,
+                                    ticket.map(|_| name.to_owned()),
+                                );
+                            }
+                            let more = shown.len() + usize::from(extra.is_some()) < tasks.len();
+                            if tasks.is_empty() && selected {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(29.);
+                                    ui.weak("暂无会话");
+                                });
+                            } else if more && ripple::nav(ui, "down", "加载更多", "", false) {
+                                ui.data_mut(|d| d.insert_temp(key, limit.saturating_add(PAGE)));
+                            } else if !more && limit > PAGE && ripple::nav(ui, "up", "收起更多", "", false) {
+                                ui.data_mut(|d| d.insert_temp(key, PAGE));
+                            }
+                        });
+                    }
+                    if self.chat.state["id"].is_string() {
+                        ui.add_space(8.);
+                        self.cards.conversation_links(ui);
                     }
                 });
+            ui.add_space(6.);
+            ui.columns(2, |cols| {
+                if ripple::nav(&mut cols[0], "gear", "设置", "", self.preferences.open) {
+                    self.preferences.show(ctx, false);
+                }
+                if ripple::nav(&mut cols[1], "inbox", "已归档", "", self.show_archive) {
+                    self.show_archive = true;
+                    self.archive = Value::Null;
+                    request = Some(Action::Archived);
+                }
             });
+        });
+        if dismissed
+            || open.is_some()
+            || new_here
+            || create.is_some()
+            || self.edit_group.is_some()
+            || self.preferences.open
+            || self.show_archive
+            || self.workbench.is_open()
+            || self.library.open
+            || self.cards.editing()
+        {
+            self.drawer = false;
+        }
         if let Some(action) = request {
             self.dispatch(action);
         }

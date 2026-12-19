@@ -19,25 +19,19 @@ impl View {
 }
 
 fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) -> View {
+    frame_at(ctx, app, events, vec2(1180., 1040.))
+}
+
+fn frame_at(ctx: &Context, app: &mut App, events: Vec<Event>, size: egui::Vec2) -> View {
     let input = RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180., 1040.))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         events,
         ..Default::default()
     };
     let output = ctx.run(input, |ctx| {
         app.updates(ctx);
         app.preference_keys(ctx);
-        if app.sidebar {
-            app.sidebar(ctx);
-        }
-        if !app.cards.show(ctx, &mut app.drawings) {
-            app.header(ctx);
-            if !app.chat.messages.is_empty() || app.chat.busy() {
-                app.footer(ctx);
-            }
-            app.content(ctx);
-        }
-        app.panels(ctx);
+        app.workspace(ctx);
     });
     let textures = ctx.tex_manager();
     let textures = textures.read();
@@ -71,15 +65,62 @@ fn frame(ctx: &Context, app: &mut App, events: Vec<Event>) -> View {
 }
 
 fn click(ctx: &Context, app: &mut App, pos: Pos2) -> View {
+    click_at(ctx, app, pos, vec2(1180., 1040.))
+}
+
+fn click_at(ctx: &Context, app: &mut App, pos: Pos2, size: egui::Vec2) -> View {
     let button = |pressed| Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: Modifiers::NONE,
     };
-    frame(ctx, app, vec![Event::PointerMoved(pos), button(true)]);
-    frame(ctx, app, vec![button(false)]);
-    frame(ctx, app, vec![])
+    frame_at(ctx, app, vec![Event::PointerMoved(pos), button(true)], size);
+    frame_at(ctx, app, vec![button(false)], size);
+    frame_at(ctx, app, vec![], size)
+}
+
+#[test]
+fn scaled_narrow_window_uses_a_drawer_without_overwriting_the_wide_sidebar_preference() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    let size = vec2(533., 353.);
+    let small = |app: &mut App, events| frame_at(&ctx, app, events, size);
+    let view = small(&mut app, vec![]);
+    assert!(!view.has("新建对话") && view.has("@side"));
+    assert!(view.get("@attach").left() < 80.);
+    small(&mut app, vec![key(Key::B, Modifiers::COMMAND)]);
+    let drawer = small(&mut app, vec![]);
+    assert!(drawer.has("新建对话") && drawer.has("设置"));
+    assert!(drawer.get("设置").bottom() < size.y);
+    small(&mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    let view = small(&mut app, vec![]);
+    assert!(!view.has("新建对话"));
+    assert!(frame(&ctx, &mut app, vec![]).has("新建对话"));
+    app.sidebar = false;
+    small(&mut app, vec![key(Key::B, Modifiers::COMMAND)]);
+    assert!(small(&mut app, vec![]).has("新建对话"));
+    assert!(!frame(&ctx, &mut app, vec![]).has("新建对话"));
+    assert!(!small(&mut app, vec![]).has("新建对话"));
+}
+
+#[test]
+fn a_narrow_window_session_click_reclaims_the_whole_chat_width_and_keeps_the_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "保留未发出的文字".into();
+    let item = json!({"id":"history","title":"取回历史","updated":100});
+    tx.send((0, Update::Tasks(Ok(json!({"items":[item]}))))).unwrap();
+    let size = vec2(620., 410.);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    let _ = click_at(&ctx, &mut app, view.get("@side").center(), size);
+    let list = frame_at(&ctx, &mut app, vec![], size);
+    let next = click_at(&ctx, &mut app, list.get("取回历史").center(), size);
+    assert!(matches!(rx.try_recv(), Ok((_, Action::Open(id))) if id == "history"));
+    assert!(!next.has("新建对话"));
+    assert!(app.drafts.values().any(|d| d.text == "保留未发出的文字"));
+    assert!(rx.try_recv().is_err() && !app.sending);
 }
 
 #[test]

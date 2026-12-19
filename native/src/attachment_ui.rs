@@ -411,6 +411,7 @@ impl App {
             && self.preview.is_none()
             && !self.show_archive
             && !self.preferences.open
+            && !self.drawer
             && self.edit_group.is_none()
             && !self.cards.editing()
             && !egui::Popup::is_any_open(ctx)

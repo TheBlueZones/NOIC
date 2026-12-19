@@ -181,6 +181,7 @@ pub struct App {
     disconnected: bool,
     error: String,
     sidebar: bool,
+    drawer: bool,
     markdown: CommonMarkCache,
     drawings: Drawings,
     cards: Cards,
@@ -256,6 +257,7 @@ impl App {
             disconnected: false,
             error,
             sidebar: true,
+            drawer: false,
             markdown: CommonMarkCache::default(),
             drawings: Drawings::new(ctx),
             cards: Cards::new(home.join("native-cards")),
@@ -592,6 +594,49 @@ impl App {
         self.dispatch(Action::Global("settings", json!({"key":"web_theme","value":theme})));
     }
 
+    fn workspace(&mut self, ctx: &Context) {
+        let narrow = sidebar::narrow(ctx);
+        if !narrow || self.cards.editing() {
+            self.drawer = false;
+        }
+        if ctx.memory(|m| m.top_modal_layer().is_none()) || self.drawer && !egui::Popup::is_any_open(ctx) {
+            let shortcut = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+            if shortcut(Key::N) {
+                self.drawer = false;
+                self.start_here();
+            }
+            if shortcut(Key::B) {
+                if narrow {
+                    self.drawer = !self.drawer && !self.cards.editing();
+                } else {
+                    self.sidebar = !self.sidebar;
+                }
+            }
+            if shortcut(Key::K) {
+                self.drawer = false;
+                self.library.begin(ctx, &self.tasks, &self.projects);
+            }
+        }
+        if !narrow
+            && self.sidebar
+            && (!self.cards.editing() || (self.cards.is_graph() && ctx.content_rect().width() > 1300.))
+        {
+            self.sidebar(ctx);
+        }
+        if !self.cards.show(ctx, &mut self.drawings) {
+            self.header(ctx);
+            if !self.chat.messages.is_empty() || self.chat.busy() {
+                self.footer(ctx);
+            }
+            self.content(ctx);
+        }
+        if self.drawer {
+            self.sidebar(ctx);
+        }
+        self.panels(ctx);
+        self.library_panel(ctx);
+    }
+
     fn header(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("header")
             .exact_height(62.)
@@ -608,8 +653,12 @@ impl App {
                     } else {
                         "展开侧栏  Ctrl+B"
                     };
-                    if !self.sidebar && tool(ui, "side", hint) {
-                        self.sidebar = true;
+                    if (sidebar::narrow(ctx) || !self.sidebar) && tool(ui, "side", hint) {
+                        if sidebar::narrow(ctx) {
+                            self.drawer = true;
+                        } else {
+                            self.sidebar = true;
+                        }
                     }
                     let title = if self.title.is_empty() {
                         "新对话"
@@ -1639,31 +1688,8 @@ impl eframe::App for App {
                 }
             }
         }
-        if ctx.memory(|m| m.top_modal_layer().is_none()) {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
-                self.start_here();
-            }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B)) {
-                self.sidebar = !self.sidebar;
-            }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
-                self.library.begin(ctx, &self.tasks, &self.projects);
-            }
-        }
         self.poll_sessions(ctx);
-        if self.sidebar && (!self.cards.editing() || (self.cards.is_graph() && ctx.content_rect().width() > 1300.))
-        {
-            self.sidebar(ctx);
-        }
-        if !self.cards.show(ctx, &mut self.drawings) {
-            self.header(ctx);
-            if !self.chat.messages.is_empty() || self.chat.busy() {
-                self.footer(ctx);
-            }
-            self.content(ctx);
-        }
-        self.panels(ctx);
-        self.library_panel(ctx);
+        self.workspace(ctx);
         self.local.tick(ctx, &self.draft.text);
         let input_id = egui::Id::new("input-message");
         self.paste
@@ -2075,6 +2101,7 @@ mod tests {
             disconnected: false,
             error: String::new(),
             sidebar: true,
+            drawer: false,
             markdown: CommonMarkCache::default(),
             drawings: Drawings::new(ctx),
             cards: Cards::new(dir.path().join("native-cards")),
