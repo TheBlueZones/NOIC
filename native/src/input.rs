@@ -8,6 +8,14 @@ pub enum Enter {
 }
 
 pub fn enter(ctx: &Context, input: egui::Id, focused: bool) -> Option<Enter> {
+    take_enter(ctx, input, focused, egui::Popup::is_any_open(ctx))
+}
+
+pub fn enter_in_menu(ctx: &Context, input: egui::Id) -> bool {
+    take_enter(ctx, input, ctx.memory(|m| m.has_focus(input)), false) == Some(Enter::Plain)
+}
+
+fn take_enter(ctx: &Context, input: egui::Id, focused: bool, popup_blocks: bool) -> Option<Enter> {
     use egui::{Event, ImeEvent, Modifiers};
     let ime = input.with("preedit");
     if !focused {
@@ -16,7 +24,7 @@ pub fn enter(ctx: &Context, input: egui::Id, focused: bool) -> Option<Enter> {
     }
     // The Enter that commits a candidate can arrive with the commit or one frame earlier.
     let mut composing = ctx.data(|d| d.get_temp::<bool>(ime)).unwrap_or(false);
-    let mut blocked = composing || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
+    let mut blocked = composing || popup_blocks || ctx.memory(|m| m.top_modal_layer().is_some());
     let mut submit = None;
     ctx.input_mut(|i| {
         i.events.retain(|event| {

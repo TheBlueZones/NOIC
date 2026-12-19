@@ -2778,3 +2778,91 @@ fn the_new_conversation_model_menu_can_open_saved_connections_without_starting_a
     assert_eq!(app.draft.text, "先看可用连接");
     assert!(rx.try_recv().is_err() && app.pending.is_none());
 }
+
+#[test]
+fn first_turn_titles_follow_the_visible_question_without_overwriting_names_or_exposing_attachments() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    let mut body = "下午的潮位是多少？\n请说明时间范围".to_string();
+    attachments::append_text(&mut body, "readings.csv", "private data");
+    body.push_str("\n\n");
+    body.push_str(RESTATE);
+    app.chat.state = json!({"id":"one"});
+    tx.send((0, Update::Event(json!({"type":"user","text":body,"n":0}))))
+        .unwrap();
+    app.updates(&ctx);
+    assert_eq!(app.title, "下午的潮位是多少？");
+    assert_eq!(app.draft_title(), "下午的潮位是多少？");
+    tx.send((0, Update::Event(json!({"type":"title","title":"潮位日报"}))))
+        .unwrap();
+    tx.send((0, Update::Event(json!({"type":"user","text":"补充","queued":true}))))
+        .unwrap();
+    app.updates(&ctx);
+    assert_eq!(app.title, "潮位日报");
+    tx.send((
+        0,
+        Update::Snapshot(json!({"state":{"id":"two","title":""},
+        "history":[{"type":"user","text":"海".repeat(200)}]})),
+    ))
+    .unwrap();
+    app.updates(&ctx);
+    assert_eq!(app.title, format!("{}…", "海".repeat(79)));
+}
+
+#[test]
+fn renaming_does_not_change_the_header_until_saved_or_lose_its_draft_to_a_refresh() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.home = json!({"ready":true});
+    let session = |title: &str| {
+        Update::Snapshot(json!({
+            "state":{"id":"one","title":title}, "history":[{"type":"user","text":"预报"}]
+        }))
+    };
+    tx.send((0, session("潮位"))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    let menu = frame(&ctx, &mut app, vec![]).get("•••");
+    click(&ctx, &mut app, menu.center());
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("保存名称"));
+    let name = view
+        .0
+        .iter()
+        .find(|(s, r)| s == "潮位" && r.center().y > 68.)
+        .unwrap()
+        .1;
+    click(&ctx, &mut app, name.right_center() + vec2(2., 0.));
+    frame(&ctx, &mut app, vec![key(Key::A, Modifiers::COMMAND)]);
+    let edit = frame(&ctx, &mut app, vec![Event::Text("潮位监测".into())]);
+    assert!(edit.has("潮位监测"));
+    assert_eq!(app.title, "潮位");
+    tx.send((0, session("自动命名"))).unwrap();
+    let updated = frame(&ctx, &mut app, vec![]);
+    assert!(updated.has("潮位监测") && updated.has("自动命名"));
+    frame(&ctx, &mut app, vec![Event::Ime(egui::ImeEvent::Enabled)]);
+    frame(&ctx, &mut app, vec![Event::Ime(egui::ImeEvent::Preedit("ri".into()))]);
+    let commit = vec![
+        Event::Ime(egui::ImeEvent::Commit("日".into())),
+        key(Key::Enter, Modifiers::NONE),
+    ];
+    frame(&ctx, &mut app, commit);
+    let mut up = key(Key::Enter, Modifiers::NONE);
+    if let Event::Key { pressed, .. } = &mut up {
+        *pressed = false;
+    }
+    let view = frame(&ctx, &mut app, vec![up, Event::Ime(egui::ImeEvent::Disabled)]);
+    assert!(view.has("潮位监测日") && view.has("保存名称"));
+    assert!(
+        rx.try_iter()
+            .all(|(_, action)| !matches!(action, Action::Session("title", _) | Action::Send(..)))
+    );
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Session("title", data))) if data["title"] == "潮位监测日"));
+    assert_eq!(app.title, "自动命名");
+    tx.send((0, Update::Event(json!({"type":"title","title":"潮位监测日"}))))
+        .unwrap();
+    let next = frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.title, "潮位监测日");
+    assert!(!next.has("保存名称"));
+}

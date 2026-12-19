@@ -21,6 +21,8 @@ mod branch;
 mod closing;
 #[path = "connection_picker.rs"]
 mod connection_picker;
+#[path = "conversation_name.rs"]
+mod conversation_name;
 #[path = "draft_editor.rs"]
 mod draft_editor;
 #[path = "drafts.rs"]
@@ -202,6 +204,7 @@ pub struct App {
     next_focus: focus::Next,
     library: library::Library,
     title: String,
+    rename: Option<conversation_name::Rename>,
     loading: bool,
     opening: Option<opening::Opening>,
     pending: Option<Pending>,
@@ -284,6 +287,7 @@ impl App {
             next_focus: Default::default(),
             library: Default::default(),
             title: String::new(),
+            rename: None,
             loading: true,
             opening: None,
             pending: None,
@@ -379,6 +383,7 @@ impl App {
         self.drawings.clear();
         self.markdown = Default::default();
         self.title.clear();
+        self.rename = None;
         self.error.clear();
         self.library.close();
         self.workbench = Workbench::default();
@@ -488,7 +493,7 @@ impl App {
                     }
                     self.chat.restore(&data);
                     self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
-                    self.title = text(&self.chat.state["title"]).into();
+                    self.sync_title();
                     self.next_poll = Instant::now();
                 }
                 Update::Picture(name, result) => self.album.loaded(&self.loader, name, result),
@@ -504,7 +509,8 @@ impl App {
                     }
                     self.chat.apply(&data);
                     match text(&data["type"]) {
-                        "title" => self.title = text(&data["title"]).into(),
+                        "title" | "external" => self.sync_title(),
+                        "user" if self.title.is_empty() => self.sync_title(),
                         "idle" => {
                             self.dispatch(Action::Refresh);
                             if !ctx.input(|i| i.focused) {
@@ -534,6 +540,7 @@ impl App {
                             self.models = Default::default();
                             self.archive = Archive::default();
                             self.title.clear();
+                            self.rename = None;
                             self.group.clear();
                             self.linked = None;
                             self.cwd = None;
@@ -720,7 +727,7 @@ impl App {
                         let menu = MenuButton::new(RichText::new("•••").color(self.palette.muted)).config(
                             MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                         );
-                        menu.ui(ui, |ui| {
+                        let (_, menu_open) = menu.ui(ui, |ui| {
                             ui.style_mut().visuals.button_frame = true;
                             ui.set_max_width(265.);
                             if ui.button("刷新").clicked() {
@@ -751,12 +758,7 @@ impl App {
                             ui.menu_button("模型与思考", |ui| self.models_menu(ui));
                             if self.chat.state["id"].is_string() {
                                 ui.separator();
-                                ui.label("会话名称");
-                                ui.text_edit_singleline(&mut self.title);
-                                if ui.button("保存名称").clicked() {
-                                    self.dispatch(Action::Session("title", json!({"title":self.title})));
-                                    ui.close();
-                                }
+                                self.rename_field(ui);
                                 let id = text(&self.chat.state["id"]);
                                 if let Some(line) = crate::api::cli_line(Some(id))
                                     && ui.button("复制 CLI 实时接续命令").on_hover_text(&line).clicked()
@@ -779,6 +781,9 @@ impl App {
                                 }
                             }
                         });
+                        if menu_open.is_none() {
+                            self.rename = None;
+                        }
                         if self.chat.state["id"].is_string()
                             && ui
                                 .add(caption(ui, "panel", "工作台").frame_when_inactive(false))
@@ -1987,6 +1992,7 @@ mod tests {
             next_focus: Default::default(),
             library: Default::default(),
             title: String::new(),
+            rename: None,
             loading: false,
             opening: None,
             pending: None,
