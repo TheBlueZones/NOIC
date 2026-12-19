@@ -908,7 +908,7 @@ impl App {
                                 .min_size(vec2(0., if short { 23. } else { 32. }))
                                 .margin(egui::Margin::symmetric(6, 3))
                                 .frame(false)
-                                .hint_text(RichText::new(hint).color(self.palette.faint)),
+                                .hint_text(RichText::new(hint).color(self.palette.muted)),
                         );
                         if edit.changed() {
                             self.local.edited();

@@ -37,7 +37,7 @@ impl Palette {
             tint: color(0xe3e3e4, 0x2c2c2e),
             ink: color(0x18181b, 0xededef),
             soft: color(0x3f3f46, 0xc9c9cf),
-            muted: color(0x71717a, 0x9b9ba4),
+            muted: color(0x63636d, 0x9b9ba4),
             faint: color(0xa1a1aa, 0x6b6b75),
             hover: color(0xececed, 0x222225),
             code: color(0xf6f6f7, 0x151518),
@@ -63,10 +63,11 @@ pub fn style(ctx: &egui::Context, dark: bool) -> Palette {
     v.window_fill = p.tile;
     v.extreme_bg_color = p.code;
     v.faint_bg_color = p.surface;
-    v.selection.bg_fill = p.base.lerp_to_gamma(p.accent, if dark { 0.28 } else { 0.18 });
+    v.selection.bg_fill = p.base.lerp_to_gamma(p.accent, if dark { 0.22 } else { 0.14 });
     v.selection.stroke = Stroke::new(1_f32, p.accent);
-    v.hyperlink_color = rgb(if dark { 0x0096af } else { 0x007387 });
-    v.error_fg_color = if dark { rgb(0xf87171) } else { rgb(0xdc2626) };
+    v.hyperlink_color = rgb(if dark { 0x00abc4 } else { 0x006a7d });
+    v.warn_fg_color = rgb(if dark { 0xf3b765 } else { 0x8a4c14 });
+    v.error_fg_color = rgb(if dark { 0xf87171 } else { 0xb42323 });
     v.weak_text_color = Some(p.muted);
     v.code_bg_color = p.code;
     let border = Stroke::new(1_f32, p.border);
@@ -269,7 +270,7 @@ pub fn nav(ui: &mut Ui, name: &str, title: &str, hint: &str, selected: bool) -> 
         Align2::RIGHT_CENTER,
         hint,
         FontId::proportional(11.5),
-        p.faint,
+        p.muted,
     );
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -367,6 +368,34 @@ mod tests {
             let bounds = ctx.memory(|m| m.area_rect(m.top_modal_layer().unwrap().id)).unwrap();
             assert!(viewport.contains_rect(bounds), "{bounds:?} outside {viewport:?}");
             assert!(viewport.center().distance(bounds.center()) < 2.);
+        }
+    }
+
+    #[test]
+    fn status_text_and_links_remain_legible_on_panels_and_selected_rows() {
+        let luminance = |color: Color32| {
+            let c = egui::Rgba::from(color);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        for dark in [true, false] {
+            let ctx = egui::Context::default();
+            let p = style(&ctx, dark);
+            let v = &ctx.style().visuals;
+            for bg in [p.base, p.side, p.surface, p.code, p.hover, p.tint, v.selection.bg_fill] {
+                for fg in [
+                    p.ink,
+                    p.soft,
+                    p.muted,
+                    p.accent,
+                    v.warn_fg_color,
+                    v.error_fg_color,
+                    v.hyperlink_color,
+                ] {
+                    let (a, b) = (luminance(fg), luminance(bg));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{fg:?} on {bg:?} has {ratio:.2}:1 contrast");
+                }
+            }
         }
     }
 
