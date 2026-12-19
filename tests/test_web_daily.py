@@ -385,3 +385,39 @@ def test_file_mentions_never_use_the_previous_projects_directory_during_loading(
     directory = page.eval("new URL(held.find(r => r.path.startsWith('/api/files?')).path, "
                           "location.href).searchParams.get('cwd')")
     assert directory == str(other)
+
+
+@pytest.mark.parametrize("gap", [0, 1, 520])
+def test_return_to_a_live_session_from_a_snapshot_or_a_replay_gap(daily, client, gap):
+    first = daily.eval("view.session")
+    sid = wb.create(client, True)
+    c = client.hub.controller(sid)
+    c.busy = True
+
+    def send(text):
+        c.observe("stream", {"event": "response.output_text.delta", "data": {"delta": text}})
+
+    try:
+        c.observe("model_call", {})
+        send("海边 🌊\n\n**潮位")
+        # Finish the snapshot before opening the event stream, as with a slow folder switch.
+        daily.eval(f"window.livePath='/api/sessions/{sid}'; window.underlyingApi=api; "
+                   "api(livePath).then(data => { window.earlySnapshot=data; window.liveLoads=0; "
+                   "api=(path,body) => path===livePath && !body && !liveLoads++ "
+                   "? Promise.resolve(earlySnapshot) : underlyingApi(path,body); })")
+        for _ in range(gap):
+            send("涨")
+        daily.eval(f"void openSession('{sid}')")
+        prefix = "海边 🌊\n\n**潮位" + "涨" * gap
+        daily.wait_for(f"view.session==='{sid}' && view.stream?.readyState===1 && "
+                       f"view.text?.raw==={json.dumps(prefix)}", timeout=4)
+        assert daily.eval("liveLoads") == (2 if gap > c.buffer.maxlen else 1)
+        send("稳定**")
+        c.emit({"type": "block_end"})
+        daily.wait_for("log.querySelector('.say strong')?.textContent.endsWith('稳定')", timeout=3)
+        assert daily.eval("log.querySelectorAll('.say').length") == 1
+        assert daily.eval("view.text.raw") == prefix + "稳定**"
+        daily.eval(f"openSession('{first}')")
+        assert daily.eval("input.value") == "Unsent daily draft"
+    finally:
+        c.busy = False

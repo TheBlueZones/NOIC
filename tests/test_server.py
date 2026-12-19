@@ -1650,3 +1650,87 @@ def test_sse_lagging_page_reconnects_instead_of_skipping_text_or_growing_a_queue
     assert c.replay_after(data[0]["seq"]) is None
     assert len(c.buffer) == c.buffer.maxlen and not c.listeners
     wait_until(lambda: client.hub.idle_for() > 0)
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_snapshot_recovers_the_whole_live_reply_even_beyond_the_ring(project, monkeypatch, stop):
+    import fakes
+
+    prefix = "开头 📌\n\n" + "潮" * 512 + "  "
+    ending = "转晴。"
+    release = threading.Event()
+    events = fakes.stream_events
+
+    def paused(response):
+        for item in events(response):
+            if item["type"] == "response.output_text.delta":
+                for char in prefix:
+                    yield {**item, "delta": char}
+                release.wait(15)
+                yield {**item, "delta": ending}
+            else:
+                yield item
+
+    monkeypatch.setattr(fakes, "stream_events", paused)
+    srv = FakeResponses([[say(prefix + ending)]])
+    try:
+        session.save_setting("api_base", srv.url)
+        session.set_trust(project.hub.cwd, True)
+        sid, seen = project.request("/api/sessions", {})[1]["id"], []
+        at = f"/api/sessions/{sid}"
+        c = project.hub.controller(sid)
+        c.listeners.append(seen.append)
+        assert project.request(at + "/message", {"text": "天气如何"})[0] == 200
+        wait_until(lambda: sum(e["type"] == "text" for e in seen) == len(prefix))
+        snap = project.request(at)[1]
+        assert c.replay_after(0) is None and snap["seq"] == seen[-1]["seq"]
+        assert snap["state"]["busy"] and snap.get("streamed_text") == prefix
+        assert not any(e["type"] == "assistant" for e in snap["history"])
+        if stop:
+            assert project.request(at + "/interrupt", {})[0] == 200
+        else:
+            release.set()
+        wait_until(lambda: any(e["type"] == "idle" for e in seen))
+        saved = project.request(at)[1]
+        assert not saved.get("streamed_text")
+        texts = [e["text"] for e in saved["history"] if e["type"] == "assistant"]
+        assert texts == [prefix.rstrip() if stop else prefix + ending]
+        assert len(srv.requests) == 1
+    finally:
+        release.set()
+        srv.close()
+
+
+def test_snapshot_excludes_stale_and_unpublished_fragments(client, monkeypatch):
+    sid = client.request("/api/sessions", {"project": None})[1]["id"]
+    c = client.hub.controller(sid)
+    c.busy = True
+    c.observe("model_call", {})
+
+    def snapshot():
+        return client.request(f"/api/sessions/{sid}")[1].get("streamed_text", "")
+
+    def send(text):
+        c.observe("stream", {"event": "response.output_text.delta", "data": {"delta": text}})
+
+    send("before ")
+    emit = c.emit
+    snapshots = []
+
+    def check(event):
+        snapshots.append(snapshot())
+        emit(event)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(c, "emit", check)
+        send("after")
+    assert snapshots == ["before "]
+    assert snapshot() == "before after"
+    for kind in ("retry", "transport_fallback", "model_call"):
+        c.observe(kind, {})
+        assert not snapshot()
+        send(kind)
+        assert snapshot() == kind
+    c.agent.items.append({"role": "assistant"})
+    assert not snapshot()
+    c.busy = False

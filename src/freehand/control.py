@@ -233,7 +233,8 @@ class Controller:
         self.buffer: deque[dict[str, Any]] = deque(maxlen=500)   # recent events for SSE Last-Event-ID replay
         self.titling = False
         self.asked_at = 0.0                               # when the person last sent a message that started a turn
-        self._said, self._said_at = "", -1                # the reply being streamed, and the items before it
+        self._said: list[str] = []                       # fragments published since the last model call
+        self._said_at = -1
         # Another Freehand process (the terminal, a second server) may run a turn of this session: it holds the
         # session's lock, and what it does goes into the journal. A watcher follows it for the page.
         self.elsewhere = self.locked_elsewhere()
@@ -267,6 +268,14 @@ class Controller:
             if tail is not None and (tail is not self.tail or tail.is_set()):
                 return
             kind = event.get("type")
+            # A snapshot must never include a fragment and also replay it as the next event.
+            if kind == "model_call":
+                self._said.clear()
+                self._said_at = len(self.agent.items)
+            elif kind == "text":
+                self._said.append(event.get("delta") or "")
+            elif kind in ("retry", "transport_fallback", "turn_end", "idle"):
+                self._said.clear()                      # a retry streams the whole reply again
             if kind == "retry":
                 self.retry = dict(event)
             elif kind in ("model_call", "text", "reasoning", "tool_start", "retry_end", "turn_end",
@@ -287,6 +296,11 @@ class Controller:
                 listener(event)
             except Exception:  # noqa: BLE001  (an interface that went away must not stop the turn)
                 pass
+
+    def streamed_text(self) -> str:
+        """Only the uncommitted reply. Once the call finishes its text belongs to the journal."""
+        with self.lock:
+            return "".join(self._said) if len(self.agent.items) == self._said_at else ""
 
     def replay_after(self, last_seq: int) -> list[dict[str, Any]] | None:
         """Events emitted after *last_seq* when still in the ring buffer, or None if the gap is too old."""
@@ -443,14 +457,12 @@ class Controller:
 
     def observe(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "model_call":
-            self._said, self._said_at = "", len(self.agent.items)
             self.emit({"type": "model_call", "turn": data.get("turn")})
         elif kind == "stream":
             if self.retry:
                 self.emit({"type": "retry_end"})
             event, d = data["event"], data["data"]
             if event == "response.output_text.delta":
-                self._said += d.get("delta", "")
                 self.emit({"type": "text", "delta": d.get("delta", "")})
             elif event == "response.reasoning_summary_text.delta":
                 self.emit({"type": "reasoning", "delta": d.get("delta", "")})
@@ -487,10 +499,8 @@ class Controller:
                        "queue_id": entry.get("id") if entry else None, "images": len(pictures),
                        "pictures": pictures, "state": state})
         elif kind == "retry":
-            self._said = ""                               # the call streams the whole reply again
             self.emit({"type": "retry", **data})
         elif kind == "transport_fallback":
-            self._said = ""
             self.emit({"type": kind, **data})
 
     def follow_output(self) -> None:
@@ -739,7 +749,7 @@ class Controller:
             # The part of a reply on screen when it was stopped stays in the conversation, for the model too: what
             # the person read and answers is what the model goes on from. A call that had ended put its own there.
             nonlocal kept
-            cut = self._said.strip() if len(self.agent.items) == self._said_at else ""
+            cut = self.streamed_text().strip()
             kept = said_item(self.agent.provider.name, cut) if cut else None
             if kept:
                 self.agent.journal("assistant", text=cut)
@@ -752,7 +762,7 @@ class Controller:
         try:
             status, summary = self.agent.submit(text, [p for p in parts if p], clear_cancel=False, on_cancel=stopped)
         except (Cancelled, KeyboardInterrupt):
-            self._said = ""
+            self._said.clear()
             pending = self.agent.take_pending()
             with self.lock:
                 deferred, self.deferred = self.deferred, []

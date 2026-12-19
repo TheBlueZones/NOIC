@@ -143,6 +143,20 @@ impl Conversation {
         }
         self.state = snapshot["state"].clone();
         self.activity.clear();
+        if let Some(delta) = snapshot["streamed_text"].as_str().filter(|text| !text.is_empty()) {
+            self.append_text(delta);
+        }
+    }
+
+    fn append_text(&mut self, delta: &str) {
+        if !self.streaming {
+            self.messages.push(Message::Assistant(String::new(), Vec::new()));
+        }
+        self.streaming = true;
+        if let Some(Message::Assistant(buf, _)) = self.messages.last_mut() {
+            buf.push_str(delta);
+        }
+        self.activity = "正在回复".into();
     }
 
     pub fn apply(&mut self, event: &Value) {
@@ -241,16 +255,7 @@ impl Conversation {
                 self.state["busy"] = json!(true);
                 self.activity = "正在思考".into()
             }
-            "text" => {
-                if !self.streaming {
-                    self.messages.push(Message::Assistant(String::new(), Vec::new()));
-                }
-                self.streaming = true;
-                if let Some(Message::Assistant(buf, _)) = self.messages.last_mut() {
-                    buf.push_str(text(&event["delta"]));
-                }
-                self.activity = "正在回复".into();
-            }
+            "text" => self.append_text(text(&event["delta"])),
             "tool" | "tool_start" => {
                 if !matches!(self.messages.last(), Some(Message::Tools(_))) {
                     self.messages.push(Message::Tools(Activity::default()));
@@ -334,6 +339,27 @@ mod tests {
         chat.apply(&json!({"type":"text","delta":reply}));
         chat.apply(&json!({"type":"block_end"}));
         assert!(matches!(&chat.messages[3],Message::Assistant(a,_) if !a.contains("codex-annotation")));
+    }
+
+    #[test]
+    fn a_live_snapshot_continues_one_reply_and_can_still_restart_or_finish_it() {
+        let mut chat = Conversation::default();
+        let snapshot = json!({"state": {"busy":true}, "seq":750,
+            "history":[{"type":"user","text":"潮水何时上涨"}], "streamed_text":"潮位 📈\n\n**今天 "});
+        chat.restore(&snapshot);
+        assert!(chat.streaming && chat.activity == "正在回复");
+        chat.apply(&json!({"type":"text","delta":"下午**"}));
+        chat.apply(&json!({"type":"block_end"}));
+        assert!(!chat.streaming);
+        assert_eq!(chat.messages.len(), 2);
+        assert!(matches!(&chat.messages[1], Message::Assistant(a,_) if a == "潮位 📈\n\n**今天 下午**"));
+        chat.restore(&snapshot);
+        chat.apply(&json!({"type":"retry"}));
+        chat.apply(&json!({"type":"text","delta":"新答案"}));
+        chat.apply(&json!({"type":"idle"}));
+        assert_eq!(chat.messages.len(), 2);
+        assert!(matches!(&chat.messages[1], Message::Assistant(a,_) if a == "新答案"));
+        assert!(!chat.streaming && chat.activity.is_empty());
     }
 
     #[test]

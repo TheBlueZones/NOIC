@@ -2088,7 +2088,7 @@ function withLinks(node, text) {
   return node;
 }
 
-function drawHistory(history, busy = false) {
+function drawHistory(history, busy = false, partial = "") {
   clearTimeout(view.retryTimer);
   view.retry = null;
   view.callNodes = new Set();
@@ -2103,13 +2103,14 @@ function drawHistory(history, busy = false) {
   view.clock = 0;
   setWorking(false);
   log.replaceChildren();
-  if (!history.length) { log.append(welcome()); toBottom(); return; }
+  if (!history.length && !partial) { log.append(welcome()); toBottom(); return; }
   const last = history[history.length - 1];
-  const running = busy && last.type === "tool" && !last.done;     // opened mid-turn: this command is still going
+  const running = busy && last?.type === "tool" && !last.done;     // opened mid-turn: this command is still going
   view.replaying = true;
   for (const ev of running ? history.slice(0, -1) : history) show(ev);
   closeBlocks();
   if (running) view.tool = addTool(last.name, last.args);
+  if (partial) show({ type: "text", delta: partial });  // show it immediately and keep the next delta in this block
   if (!busy) { endGroup(); foldTurn(); }
   view.replaying = false;
   if (busy) { ensureLive(); foldLive(); }             // opened while the model works
@@ -3698,7 +3699,7 @@ async function openSession(id, carry = false, owner = null) {
   keep("noic.lastSession", id);
   if (location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);    // Back goes to the one before
   setState(null);
-  drawHistory(data.history, atWork(data.state));
+  drawHistory(data.history, atWork(data.state), data.streamed_text);
   setState(data.state);
   window.freehandSuggestions?.resume();
   // Focus the loaded conversation now, not after the stream handshake: the person may navigate while it connects.
@@ -3714,7 +3715,9 @@ async function openSession(id, carry = false, owner = null) {
   if (!current()) return false;
   refreshChanged();
   await new Promise((resolve) => {                // the stream is listening before anything is sent to the session
-    const stream = new EventSource(authURL(`/api/sessions/${id}/events`));
+    // A folder switch and a fresh render can take longer than the rest of a turn.
+    const after = Number.isSafeInteger(data.seq) ? `?after=${data.seq}` : "";
+    const stream = new EventSource(authURL(`/api/sessions/${id}/events${after}`));
     view.stream = stream;
     const ready = () => {
       if (sessionReady === ready) sessionReady = null;
@@ -3730,16 +3733,13 @@ async function openSession(id, carry = false, owner = null) {
       }
       const ev = JSON.parse(message.data);
       if (typeof notice === "function" && view.reconnecting) { view.reconnecting = false; notice(""); }
-      if (ev.type === "hello" && greeted) {
-        if (ev.resumed) {                             // server replayed missed events via Last-Event-ID
-          show(ev);
-          ready();
+      if (ev.type === "hello") {
+        if ((after && ev.resumed === false) || (greeted && !ev.resumed)) {
+          guard(openSession)(id);                     // even the first handshake can be outside the replay buffer
           return;
         }
-        guard(openSession)(id);                       // gap exceeded buffer: reload history cleanly
-        return;
+        greeted = true;
       }
-      if (ev.type === "hello") greeted = true;
       show(ev);
       ready();
     };
