@@ -1758,7 +1758,7 @@ fn failed_navigation_cannot_submit_in_the_old_directory_and_can_return_to_the_sa
     let view = frame(&ctx, &mut app, vec![]);
     assert!(view.has("无法打开会话") && view.has("重试打开"));
     assert!(!view.has("@send") && !view.has("/previous"));
-    assert!(!app.accepts_drop(&ctx));
+    assert!(!app.accepts_composer_input(&ctx));
     app.send(Submit::Steer);
     assert!(rx.try_recv().is_err());
     let view = frame(&ctx, &mut app, vec![]);
@@ -2626,3 +2626,6 @@ fn a_local_catalog_must_not_leak_across_model_connections_or_disappear_on_same_s
     app.updates(&ctx);
     assert!(matches!(&app.models.list, List::Ready(items) if items.len() == 2));
 }
+
+#[path = "folders.rs"]
+mod folders;

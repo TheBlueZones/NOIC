@@ -58,6 +58,7 @@ enum Step {
     Paste(&'static str),
     AttachmentCount(usize),
     Workspace,
+    AwaitFolder,
     ContinueChat,
     ReopenChat,
     VerifyChat,
@@ -160,6 +161,15 @@ const EVIDENCE: &[Step] = &[
 
 const STEPS: &[Step] = &[
     Shot("start", "新建对话"),
+    Shortcut(Key::O),
+    Shot("folder-picker", "离线项目"),
+    Click("离线项目"),
+    Shot("folder-trust", "不加载"),
+    Click("不加载"),
+    AwaitFolder,
+    Click("离线项目"),
+    Click("新建独立工作区"),
+    See("独立工作区"),
     Click("设置"),
     Shot("preferences", "本机保存文字草稿"),
     Shortcut(Key::Equals),
@@ -561,6 +571,14 @@ impl App {
             return;
         };
         match *step {
+            AwaitFolder => {
+                assert!(self.cwd.is_some() && self.chat.state.is_null());
+                if self.home["trust"] != false {
+                    tour.retries += 1;
+                    assert!(tour.retries < 180, "project instructions decision was not saved");
+                    return;
+                }
+            }
             Paste(kind) => {
                 assert!(ctx.memory(|m| m.has_focus(egui::Id::new("input-message"))));
                 match kind {

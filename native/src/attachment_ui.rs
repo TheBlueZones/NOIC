@@ -457,13 +457,17 @@ impl App {
         }
     }
 
-    pub(super) fn accepts_drop(&self, ctx: &Context) -> bool {
+    pub(super) fn accepts_composer_input(&self, ctx: &Context) -> bool {
         !self.loading
             && self.opening.is_none()
             && self.pending.is_none()
             && !self.workbench.is_open()
             && self.preview.is_none()
             && !self.archive.open
+            && !self.library.open
+            && !self.queue_open
+            && self.branch.is_none()
+            && self.folders.is_none()
             && !self.preferences.open
             && !self.drawer
             && self.editor.is_none()
@@ -475,7 +479,7 @@ impl App {
 
     pub(super) fn files(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
         let mut inputs = self.paste.drain(raw);
-        if !self.accepts_drop(ctx) {
+        if !self.accepts_composer_input(ctx) {
             return;
         }
         for file in raw.dropped_files.drain(..) {

@@ -25,6 +25,8 @@ mod draft_editor;
 mod drafts;
 #[path = "focus.rs"]
 mod focus;
+#[path = "folders.rs"]
+mod folders;
 #[path = "library.rs"]
 mod library;
 #[path = "lists.rs"]
@@ -173,6 +175,7 @@ pub struct App {
     archive: Archive,
     workbench: Workbench,
     models: models::Models,
+    folders: Option<folders::Picker>,
     cwd: Option<String>,
     group: String,
     linked: Option<String>,
@@ -252,6 +255,7 @@ impl App {
             archive: Archive::default(),
             workbench: Workbench::default(),
             models: Default::default(),
+            folders: None,
             cwd: None,
             group: String::new(),
             linked: None,
@@ -392,8 +396,11 @@ impl App {
                     self.next_poll = Instant::now();
                     if self.loading {
                         self.loading = false;
-                        self.opening = None;
+                        let copy = self.opening.take().and_then(|opening| opening.copy);
                         self.restore_draft();
+                        if let Some(draft) = copy {
+                            self.accept_draft_copy(draft);
+                        }
                         if self.chat.state.is_null() {
                             self.focus_chat();
                         }
@@ -610,6 +617,9 @@ impl App {
                     self.sidebar = !self.sidebar;
                 }
             }
+            if shortcut(Key::O) && !egui::Popup::is_any_open(ctx) {
+                self.open_folders();
+            }
             if shortcut(Key::K) {
                 self.drawer = false;
                 self.library.begin(ctx, &self.tasks, &self.projects);
@@ -708,7 +718,10 @@ impl App {
                                 ui.close();
                                 self.choose_files();
                             }
-                            self.directory(ui);
+                            if ui.button("工作目录…").clicked() {
+                                ui.close();
+                                self.open_folders();
+                            }
                             self.draft_settings(ui);
                             if self.home["ready"] == false {
                                 login_command(ui, text(&self.home["login_method"]));
@@ -777,32 +790,6 @@ impl App {
         }
     }
 
-    fn directory(&mut self, ui: &mut Ui) {
-        if self.chat.state.is_object() {
-            ui.add(egui::Label::new(RichText::new(text(&self.chat.state["cwd"])).small().weak()).truncate());
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.add_enabled_ui(!self.loading && self.pending.is_none() && !self.disconnected, |ui| {
-                let mut next = self.cwd.clone();
-                if ui.small_button("工作目录…").clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                {
-                    next = Some(folder.to_string_lossy().into_owned());
-                }
-                if self.cwd.is_some() && ui.small_button("清除").clicked() {
-                    next = None;
-                }
-                if self.cwd != next {
-                    self.navigate(Action::Home(next));
-                }
-            });
-            let folder = self.cwd.as_deref().unwrap_or("独立工作区");
-            ui.add(egui::Label::new(RichText::new(folder).small().weak()).truncate())
-                .on_hover_text(folder);
-        });
-    }
-
     fn footer(&mut self, ctx: &Context) {
         let short = ctx.content_rect().height() < 510.;
         egui::TopBottomPanel::bottom("input")
@@ -858,15 +845,13 @@ impl App {
                 }
             });
         }
-        if self.cwd.is_some() && self.chat.state.is_null() {
-            self.directory(ui);
-        }
         let needs_trust = self.cwd.is_some() && self.chat.state.is_null() && self.home["trust"].is_null();
         if needs_trust && !self.loading {
-            ui.label(format!(
-                "加载此项目的指令和技能？  {}",
-                self.cwd.as_deref().unwrap_or_default()
-            ));
+            let path = self.cwd.as_deref().unwrap_or_default();
+            ui.add(egui::Label::new(RichText::new(path).strong()).truncate())
+                .on_hover_text(path);
+            ui.label("加载此项目的 AGENTS.md 和技能？");
+            ui.weak("无论是否加载，命令都将以你的用户权限执行。");
             ui.horizontal(|ui| {
                 for (name, trusted) in [("信任并加载", true), ("不加载", false)] {
                     if ui.button(name).clicked() {
@@ -991,6 +976,7 @@ impl App {
                         self.choose_files();
                     }
                     self.draft_buttons(ui, fold);
+                    self.folder_button(ui);
                     let has_content = !self.draft.text.trim().is_empty()
                         || !self.draft.attachments.is_empty()
                         || !self.draft.replies.is_empty();
@@ -1019,7 +1005,11 @@ impl App {
                                 self.model_chip(ui);
                             }
                         }
-                        if can_send && let Some(mode) = shortcut {
+                        // A shortcut and Return can arrive together before the modal takes focus.
+                        if can_send
+                            && let Some(mode) = shortcut
+                            && self.accepts_composer_input(ui.ctx())
+                        {
                             if login {
                                 self.error = LOGIN_HINT.into();
                             } else {
@@ -1074,16 +1064,27 @@ impl App {
 
     fn welcome(&mut self, ui: &mut Ui) {
         let h = ui.available_height();
+        let extra = !self.error.is_empty() || self.cwd.is_some() && self.home["trust"].is_null();
+        let compact = h < 366. && extra;
+        let body = if compact {
+            216.
+        } else if extra {
+            324.
+        } else {
+            220.
+        };
         ScrollArea::vertical()
             .id_salt("new-chat")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_space(((h - 220.) * 0.45).max(8.));
+                ui.add_space(((h - body) * 0.45).max(8.));
                 centered(ui, COLUMN, |ui| {
-                    ui.vertical_centered(|ui| {
-                        self.logo(ui, 200_f32.min(ui.available_width() * 0.65));
-                    });
-                    ui.add_space(22.);
+                    if !compact {
+                        ui.vertical_centered(|ui| {
+                            self.logo(ui, 200_f32.min(ui.available_width() * 0.65));
+                        });
+                        ui.add_space(22.);
+                    }
                     self.composer(ui);
                 });
             });
@@ -1287,6 +1288,7 @@ impl App {
         self.preferences_panel(ctx);
         self.signin_panel(ctx);
         self.project_dialog(ctx);
+        self.folder_panel(ctx);
         self.branch_dialog(ctx);
         self.archive_panel(ctx);
         self.workbench.show(ctx, &mut self.bridge);
@@ -1558,7 +1560,7 @@ impl eframe::App for App {
         self.local.tick(ctx, &self.draft.text);
         let input_id = egui::Id::new("input-message");
         self.paste
-            .enable(self.accepts_drop(ctx) && ctx.memory(|m| m.has_focus(input_id)));
+            .enable(self.accepts_composer_input(ctx) && ctx.memory(|m| m.has_focus(input_id)));
         #[cfg(feature = "window-test")]
         self.probe(ctx);
         // Never let model-authored Markdown open a local executable or a custom URL handler.
@@ -1936,6 +1938,7 @@ mod tests {
             archive: Archive::default(),
             workbench: Workbench::default(),
             models: Default::default(),
+            folders: None,
             cwd: None,
             group: String::new(),
             linked: None,

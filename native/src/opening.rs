@@ -10,6 +10,7 @@ pub(super) struct Location {
 }
 
 pub(super) struct Opening {
+    pub copy: Option<folders::DraftCopy>,
     session: Option<String>,
     from: Option<Location>,
     problem: Option<String>,
@@ -38,6 +39,7 @@ impl App {
             _ => unreachable!("Only locations can be opened"),
         };
         self.opening = Some(Opening {
+            copy: None,
             session,
             from,
             problem: None,

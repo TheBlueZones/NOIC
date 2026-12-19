@@ -42,7 +42,10 @@ def tour(theme, exe, build, evidence=False):
             if not evidence:
                 profile = {"name": "本地测试", "config": {"api_base": server.url},
                            "models": ["offline-start", "offline-review"]}
-                config.update(model="offline-start", reasoning_effort="high", connections={"current": profile})
+                recent = Path(tmp) / "离线项目"
+                recent.mkdir()
+                config.update(model="offline-start", reasoning_effort="high", connections={"current": profile},
+                              web_projects={"added": [str(recent)]})
             (home / "config.json").write_text(json.dumps(config))
             keep = {"HOME", "PATH", "LANG", "TMPDIR", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
                     "NOIC_TOUR_QUICK"}

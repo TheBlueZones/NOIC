@@ -356,7 +356,7 @@ impl App {
         let draft = std::mem::take(&mut self.draft);
         self.local.flush(&draft.text);
         if !draft.is_empty()
-            && let Some(parked) = self.models.park()
+            && let Some(parked) = self.models.selected()
         {
             let hash = Sha256::digest(&draft.text).into();
             self.local.choices.insert(self.draft_key(), (hash, parked));

@@ -106,6 +106,14 @@ enum Preparation {
 }
 
 impl Attachment {
+    pub fn copy_ready(&self) -> Option<Self> {
+        Some(Self {
+            name: self.name.clone(),
+            result: Some(self.result.clone()?),
+            pending: None,
+        })
+    }
+
     pub fn from_photo(photo: Photo) -> Self {
         Self {
             name: String::new(),

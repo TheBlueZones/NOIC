@@ -63,6 +63,7 @@ fn shortcuts(ui: &mut Ui) {
     let cmd = if mac { "⌘" } else { "Ctrl+" };
     for (label, key) in [
         ("新建对话", "N"),
+        ("选择工作目录", "O"),
         ("切换侧栏", "B"),
         ("搜索所有对话", "K"),
         ("在当前对话中查找", "F"),

@@ -30,8 +30,8 @@ struct Label<'a> {
 }
 
 impl Models {
-    pub(super) fn park(&mut self) -> Option<Parked> {
-        let first = self.first.take()?;
+    pub(super) fn selected(&self) -> Option<Parked> {
+        let first = self.first.clone()?;
         let offered = self.efforts[&first.model].clone();
         Some(Parked { first, offered })
     }

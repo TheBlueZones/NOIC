@@ -23,7 +23,7 @@ impl App {
 
     pub(super) fn focus_after_receipt(&mut self, ctx: &Context) {
         // A slow POST can finish after the user has already started searching or editing elsewhere.
-        if self.accepts_drop(ctx) && ctx.memory(|m| m.focused().is_none() || m.has_focus(input())) {
+        if self.accepts_composer_input(ctx) && ctx.memory(|m| m.focused().is_none() || m.has_focus(input())) {
             self.focus_chat();
         }
     }
@@ -47,7 +47,7 @@ impl App {
         if matches!(request, Next::AfterModal(_)) && ctx.memory(|m| m.focused().is_some()) {
             return;
         }
-        if id != input() || (self.accepts_drop(ctx) && !self.library.open) {
+        if id != input() || self.accepts_composer_input(ctx) {
             ctx.memory_mut(|m| m.request_focus(id));
         }
     }
