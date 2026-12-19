@@ -538,7 +538,7 @@ fn live_results_reveal_failure_and_request_only_the_two_captured_checkpoints() {
     let files = view.0.iter().find(|(s, _)| s.contains("1 个文件")).unwrap().1;
     click(&ctx, &mut app, files.center());
     assert!(
-        matches!(rx.try_recv(),Ok((0,Action::Inspect(crate::workbench::Page::Turn(1,a,b))))
+        matches!(rx.try_recv(),Ok((0,Action::Inspect(_,crate::workbench::Page::Turn(1,a,b))))
         if a=="a000001" && b=="b000002")
     );
     assert!(app.workbench.is_open());
@@ -816,12 +816,12 @@ fn test_snapshot_links_are_per_call_and_open_the_comparison_without_running_anyt
     let second = view.0.iter().find(|(s, _)| s.contains("3 通过")).unwrap().1;
     assert!(button.center().y < second.center().y);
     click(&ctx, &mut app, button.center());
-    let (0, Action::Inspect(page)) = rx.try_recv().unwrap() else {
+    let (0, Action::Inspect(ticket, crate::workbench::Page::Check(1, _))) = rx.try_recv().unwrap() else {
         panic!("expected only an inspection")
     };
     assert!(rx.try_recv().is_err());
-    app.workbench.loaded(
-        page,
+    app.workbench.receive(
+        ticket,
         Ok(json!({"status":"different","checked_at":1.,
         "files":[{"path":"amount","status":"M","added":1,"deleted":1}],"patch":"-8\n+6"})),
     );
@@ -920,9 +920,11 @@ fn worktree_link_parks_the_current_draft_and_opens_only_a_new_empty_composer() {
     let visible = frame(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, visible.get("查看工作树").center());
     use crate::workbench::Page;
-    assert!(matches!(rx.try_recv(), Ok((0, Action::Inspect(Page::Git)))));
-    app.workbench.loaded(
-        Page::Git,
+    let (0, Action::Inspect(ticket, Page::Git)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    app.workbench.receive(
+        ticket,
         Ok(json!({"root":dir.path(),"guard":"guard","worktrees":[
             {"worktree":dir.path(),"branch":"refs/heads/main"},
             {"worktree":other,"branch":"refs/heads/isolated"},

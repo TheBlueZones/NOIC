@@ -47,7 +47,7 @@ pub enum Action {
     #[cfg(feature = "window-test")]
     Settings,
     Models,
-    Inspect(Page),
+    Inspect(u64, Page),
     Write(Write),
     SignIn(Login),
     RefreshDefaults,
@@ -63,7 +63,7 @@ pub enum Update {
     #[cfg(feature = "window-test")]
     Settings(Value),
     Models(Value),
-    Inspection(Page, Reply),
+    Inspection(u64, Reply),
     Written(Reply),
     Search(u64, Reply),
     Archived(Value),
@@ -128,7 +128,7 @@ impl Drop for WatchGuard {
 }
 
 enum SlowJob {
-    Inspect(Page),
+    Inspect(u64, Page),
     Write(Write),
     Models,
 }
@@ -147,12 +147,12 @@ fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Si
                 continue;
             }
             match job {
-                SlowJob::Inspect(page) => {
+                SlowJob::Inspect(generation, page) => {
                     let reply = id
                         .as_deref()
                         .ok_or_else(|| "未打开会话".into())
                         .and_then(|id| page.load(&api, id));
-                    sink.send(Update::Inspection(page, reply));
+                    sink.send(Update::Inspection(generation, reply));
                 }
                 SlowJob::Write(op) => {
                     let reply = id
@@ -489,13 +489,23 @@ impl Worker {
             }
             #[cfg(feature = "window-test")]
             Action::Settings => self.sink.send(Update::Settings(self.api.get("settings?no_project=1")?)),
-            Action::Inspect(page) => {
-                let _ = self
-                    .slow
-                    .send((self.sink.clone(), self.id.clone(), SlowJob::Inspect(page)));
+            Action::Inspect(generation, page) => {
+                let job = SlowJob::Inspect(generation, page);
+                if self.slow.send((self.sink.clone(), self.id.clone(), job)).is_err() {
+                    self.sink.send(Update::Inspection(
+                        generation,
+                        Err("工作台服务不可用，请重新连接".into()),
+                    ));
+                }
             }
             Action::Write(op) => {
-                let _ = self.slow.send((self.sink.clone(), self.id.clone(), SlowJob::Write(op)));
+                if self
+                    .slow
+                    .send((self.sink.clone(), self.id.clone(), SlowJob::Write(op)))
+                    .is_err()
+                {
+                    self.sink.send(Update::Written(Err("操作未提交，请重新连接".into())));
+                }
             }
             Action::Models => {
                 let _ = self.slow.send((self.sink.clone(), self.id.clone(), SlowJob::Models));
@@ -547,6 +557,32 @@ mod tests {
         for action in [Action::Open("existing".into()), Action::Home(None)] {
             assert!(matches!(action.failure()("failed".into()), Update::LoadFailed(_)));
         }
+    }
+
+    fn without_workers() -> (Worker, mpsc::Receiver<(u64, Update)>) {
+        let (tx, rx) = mpsc::channel();
+        let worker = Worker {
+            api: Api::from_address("http://127.0.0.1:1/?token=offline").unwrap(),
+            project: None,
+            id: Some("s1".into()),
+            live: None,
+            sink: Sink {
+                tx,
+                ctx: egui::Context::default(),
+                view: 1,
+            },
+            slow: mpsc::channel().0,
+            background: mpsc::channel().0,
+            search: mpsc::channel().0,
+        };
+        (worker, rx)
+    }
+
+    #[test]
+    fn a_closed_inspection_worker_returns_a_scoped_failure() {
+        let (mut worker, rx) = without_workers();
+        worker.handle(Action::Inspect(12, Page::Changes)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok((1, Update::Inspection(12, Err(_))))));
     }
 
     #[test]

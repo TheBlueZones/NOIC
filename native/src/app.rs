@@ -320,7 +320,7 @@ impl App {
         self.fail_opening(&err);
         self.error = err;
         self.loading = false;
-        self.workbench.abort_write("连接已中断，请刷新确认操作是否生效");
+        self.workbench.abort_requests("连接已中断，请刷新确认操作是否生效");
     }
 
     pub(super) fn dispatch(&mut self, action: Action) -> bool {
@@ -337,7 +337,7 @@ impl App {
         self.disconnected = false;
         self.error.clear();
         self.loading = true;
-        self.workbench.abort_write("已重新连接，请刷新确认此前操作是否生效");
+        self.workbench.abort_requests("已重新连接，请刷新确认此前操作是否生效");
         let next = self.resume_destination();
         // Reattach the same session without disposing an open editor and its draft.
         self.dispatch(next);
@@ -519,7 +519,7 @@ impl App {
                 Update::Settings(data) => self.probe.settings = data,
                 Update::Archived(data) => self.archive = data,
                 Update::Models(data) => self.models = data,
-                Update::Inspection(page, result) => self.workbench.loaded(page, result),
+                Update::Inspection(generation, result) => self.workbench.receive(generation, result),
                 Update::Written(reply) => self.workbench.written(reply, &mut self.bridge),
                 Update::Search(generation, reply) => {
                     self.library.receive(generation, reply, &self.tasks, &self.projects)

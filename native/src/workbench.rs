@@ -280,6 +280,8 @@ fn patch(ui: &mut Ui, page: &Page, data: &Value) -> Option<ActionUi> {
 pub struct Workbench {
     open: bool,
     result: Option<(Page, Reply)>,
+    inspection: Option<Page>,
+    generation: u64,
     files: Files,
     editor: Option<Editor>,
     git: GitPanel,
@@ -295,7 +297,10 @@ impl Workbench {
         self.open
     }
 
-    pub fn abort_write(&mut self, message: &str) {
+    pub fn abort_requests(&mut self, message: &str) {
+        if self.inspection.is_some() {
+            self.receive(self.generation, Err(message.into()));
+        }
         if self.writing.take().is_some() {
             self.error = message.into();
         }
@@ -359,12 +364,27 @@ impl Workbench {
         self.notice.clear();
         self.error.clear();
         self.files = Files::default();
-        if !bridge.go(Action::Inspect(page.clone())) {
-            self.result = Some((page, Err("本地服务已关闭，请重新连接。".into())));
+        self.inspect(page, bridge);
+    }
+
+    fn inspect(&mut self, page: Page, bridge: &mut Bridge) {
+        self.generation = self.generation.wrapping_add(1);
+        self.inspection = Some(page.clone());
+        if !bridge.go(Action::Inspect(self.generation, page)) {
+            self.receive(self.generation, Err("本地服务已关闭，请重新连接。".into()));
         }
     }
 
-    pub fn loaded(&mut self, page: Page, mut reply: Reply) {
+    pub fn receive(&mut self, generation: u64, reply: Reply) {
+        // A slow previous page can finish after the window has been closed and reopened.
+        if generation == self.generation
+            && let Some(page) = self.inspection.take()
+        {
+            self.loaded(page, reply);
+        }
+    }
+
+    fn loaded(&mut self, page: Page, mut reply: Reply) {
         if matches!(page, Page::Document(_)) {
             reply = reply.and_then(|data| {
                 self.editor = Some(Editor::load(&data)?);
@@ -571,6 +591,43 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn an_interrupted_inspection_leaves_a_retryable_page_instead_of_a_spinner() {
+        let mut panel = Workbench::default();
+        let (mut bridge, _requests, _updates) = Bridge::fake();
+        panel.open(&mut bridge);
+        assert!(panel.result.is_none());
+        panel.abort_requests("disconnected");
+        assert!(matches!(&panel.result, Some((Page::Changes, Err(e))) if e == "disconnected"));
+        assert!(!panel.prevent_leave());
+    }
+
+    #[test]
+    fn a_late_inspection_cannot_replace_an_open_editor_even_after_revisiting_the_same_file() {
+        let mut panel = Workbench::default();
+        let (mut bridge, rx, _updates) = Bridge::fake();
+        let page = Page::Document("/repo/note".into());
+        panel.visit(page.clone(), &mut bridge);
+        panel.visit(page, &mut bridge);
+        let (0, Action::Inspect(first, _)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let (0, Action::Inspect(second, _)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let reply = |value| Ok(json!({"path":"/repo/note","revision":"v1","text":value}));
+        panel.receive(first, reply("stale"));
+        assert!(panel.editor.is_none() && panel.result.is_none());
+        panel.receive(second, reply("fresh"));
+        let editor = panel.editor.as_mut().unwrap();
+        assert_eq!(editor.body, "fresh");
+        editor.body.push('!');
+        panel.receive(first, reply("stale"));
+        panel.receive(second, reply("duplicate"));
+        assert_eq!(panel.editor.as_ref().unwrap().body, "fresh!");
+        assert!(panel.prevent_leave());
+    }
+
+    #[test]
     fn editor_guards_navigation_and_keeps_draft_on_conflict() {
         let mut panel = Workbench::default();
         panel.loaded(
@@ -630,10 +687,10 @@ mod tests {
             ..Default::default()
         };
         assert!(panel.prevent_leave());
-        panel.abort_write("连接已中断，请刷新确认操作是否生效");
+        panel.abort_requests("连接已中断，请刷新确认操作是否生效");
         assert!(!panel.prevent_leave());
         assert_eq!(panel.error, "连接已中断，请刷新确认操作是否生效");
-        panel.abort_write("ignored when idle");
+        panel.abort_requests("ignored when idle");
         assert_eq!(panel.error, "连接已中断，请刷新确认操作是否生效");
     }
 }
