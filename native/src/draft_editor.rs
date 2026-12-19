@@ -1,0 +1,199 @@
+//! The editor borrows the current draft. Returning to chat is always separate from sending.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Page {
+    Body,
+    Replies,
+    Files,
+}
+
+pub(super) struct Editor {
+    page: Page,
+    focus: bool,
+    visited_text: bool,
+}
+
+fn begin(page: Page) -> Editor {
+    Editor {
+        page,
+        focus: true,
+        visited_text: false,
+    }
+}
+
+fn reply_list(ui: &mut Ui, draft: &mut Draft, focus: bool) {
+    let mut remove = None;
+    let last = draft.replies.len().saturating_sub(1);
+    for (i, (quote, answer)) in draft.replies.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.weak(format!("引用 {}", i + 1));
+            if ui.small_button("移除").clicked() {
+                remove = Some(i);
+            }
+        });
+        ui.label(quote.as_str());
+        let response = ui.add(
+            TextEdit::multiline(answer)
+                .id(egui::Id::new(("draft-reply", i)))
+                .desired_width(f32::INFINITY)
+                .desired_rows(2)
+                .hint_text("回复这段引用…"),
+        );
+        if focus && i == last {
+            response.request_focus();
+            response.scroll_to_me(Some(egui::Align::Center));
+        }
+        if i != last {
+            ui.separator();
+        }
+    }
+    if let Some(i) = remove {
+        draft.replies.remove(i);
+    }
+}
+
+impl App {
+    pub(super) fn fold_extras(&self, ctx: &Context) -> bool {
+        let h = ctx.content_rect().height();
+        h < 510. || (h < 660. && self.draft.replies.len() + usize::from(!self.draft.attachments.is_empty()) > 1)
+    }
+
+    pub(super) fn add_quote(&mut self, ctx: &Context, text: String) {
+        let index = self.draft.replies.len();
+        self.draft.replies.push((text, String::new()));
+        if self.fold_extras(ctx) {
+            self.editor = Some(begin(Page::Replies));
+        } else {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new(("quote-reply", index))));
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn draft_buttons(&mut self, ui: &mut Ui, folded: bool) {
+        let enabled = !self.sending && !self.loading;
+        if folded {
+            for file in &mut self.draft.attachments {
+                file.poll();
+            }
+            let quotes = self.draft.replies.len();
+            let files = self.draft.attachments.len();
+            if quotes > 0 {
+                let mut label = RichText::new(format!("{quotes} 条引用")).size(12.5);
+                if self.draft.replies.iter().any(|(_, answer)| answer.trim().is_empty()) {
+                    label = label.color(ui.visuals().warn_fg_color);
+                }
+                if ui
+                    .add_enabled(enabled, Button::new(label))
+                    .on_hover_text("查看或回复引用")
+                    .clicked()
+                {
+                    self.editor = Some(begin(Page::Replies));
+                }
+            }
+            if files > 0 {
+                let mut label = RichText::new(format!("{files} 个附件")).size(12.5);
+                let hint = if let Err(reason) = self.draft.check() {
+                    label = label.color(ui.visuals().warn_fg_color);
+                    reason
+                } else {
+                    "查看附件"
+                };
+                if ui
+                    .add_enabled(enabled, Button::new(label))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.editor = Some(begin(Page::Files));
+                }
+            }
+        }
+        if enabled
+            && (self.draft.text.len() > 150 || self.draft.text.contains('\n'))
+            && tool(ui, "expand", "展开编辑草稿")
+        {
+            self.editor = Some(begin(Page::Body));
+        }
+    }
+
+    pub(super) fn draft_panel(&mut self, ctx: &Context) {
+        let Some(mut editor) = self.editor.take() else { return };
+        let mut done = false;
+        let input = egui::Id::new("input-message");
+        let expanded = egui::Id::new("expanded-message");
+        let dismiss = ripple::dialog(ctx, "expand", "编辑草稿", 716., |ui| {
+            let replies = self.draft.replies.len();
+            let files = self.draft.attachments.len();
+            if editor.page == Page::Files && files == 0 || editor.page == Page::Replies && replies == 0 {
+                editor = Editor {
+                    page: Page::Body,
+                    focus: true,
+                    ..editor
+                };
+            }
+            let initial = editor.page;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut editor.page, Page::Body, "正文");
+                if replies > 0 {
+                    ui.selectable_value(&mut editor.page, Page::Replies, format!("引用 ({replies})"));
+                }
+                if files > 0 {
+                    ui.selectable_value(&mut editor.page, Page::Files, format!("附件 ({files})"));
+                }
+            });
+            let focus = std::mem::take(&mut editor.focus) || initial != editor.page;
+            let height = (ctx.content_rect().height() - 218.).clamp(94., 510.);
+            ScrollArea::vertical()
+                .id_salt(("draft-page", editor.page))
+                .auto_shrink([false, false])
+                .max_height(height)
+                .show(ui, |ui| match editor.page {
+                    Page::Files => attachment_ui::file_list(ui, &mut self.draft, &mut self.preview),
+                    Page::Replies => reply_list(ui, &mut self.draft, focus),
+                    Page::Body => {
+                        if !editor.visited_text {
+                            TextEdit::store_state(
+                                ctx,
+                                expanded,
+                                TextEdit::load_state(ctx, input).unwrap_or_default(),
+                            );
+                            editor.visited_text = true;
+                        }
+                        let edit = ui.add(
+                            TextEdit::multiline(&mut self.draft.text)
+                                .id(expanded)
+                                .desired_rows(1)
+                                .desired_width(f32::INFINITY)
+                                .min_size(vec2(1., height - 6.))
+                                .margin(egui::Margin::symmetric(9, 9))
+                                .hint_text("输入正文…"),
+                        );
+                        if focus {
+                            edit.request_focus();
+                        }
+                        if edit.changed() {
+                            self.local.edited();
+                        }
+                    }
+                });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.weak("Enter 换行，返回对话后再发送。");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    done = ripple::primary(ui, "完成编辑", true);
+                });
+            });
+        });
+        if dismiss || done {
+            if editor.visited_text
+                && let Some(state) = TextEdit::load_state(ctx, expanded)
+            {
+                TextEdit::store_state(ctx, input, state);
+            }
+            self.refocus_chat = true;
+            ctx.request_repaint();
+        } else {
+            self.editor = Some(editor);
+        }
+    }
+}

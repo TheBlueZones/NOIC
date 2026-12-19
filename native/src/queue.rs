@@ -25,12 +25,32 @@ impl App {
             self.queue_open = false;
             return;
         }
-        if !self.queue_open && (self.navigation.away || !self.chat.busy()) {
+        let compact = ui.ctx().content_rect().height() < 625.;
+        if (!self.queue_open || compact) && (self.navigation.away || !self.chat.busy()) {
             ui.horizontal(|ui| controls(ui, &self.chat, &mut self.queue_open));
         }
-        if !self.queue_open {
+        if self.queue_open && !compact {
+            self.queue_list(ui, false);
+        }
+    }
+
+    pub(super) fn queue_panel(&mut self, ctx: &Context) {
+        if !self.queue_open || ctx.content_rect().height() >= 625. {
             return;
         }
+        if ripple::dialog(ctx, "inbox", "待发送消息", 552., |ui| {
+            self.queue_list(ui, true);
+            if !self.error.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&self.error).color(ui.visuals().error_fg_color)).truncate())
+                    .on_hover_text(&self.error);
+            }
+        }) {
+            self.queue_open = false;
+        }
+    }
+
+    fn queue_list(&mut self, ui: &mut Ui, sheet: bool) {
+        let entries = rows(&self.chat.state["queued_messages"]);
         let p = self.palette;
         let mut take_back = None;
         Frame::new()
@@ -39,15 +59,20 @@ impl App {
             .corner_radius(11)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.weak("待发送");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if tool(ui, "close", "收起待发送消息") {
-                            self.queue_open = false;
-                        }
+                let h = ui.ctx().content_rect().height();
+                let height = if sheet {
+                    (h - 185.).max(90.)
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.weak("待发送");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if tool(ui, "close", "收起待发送消息") {
+                                self.queue_open = false;
+                            }
+                        });
                     });
-                });
-                let height = (ui.ctx().content_rect().height() * 0.2).clamp(60., 160.);
+                    (h * 0.2).clamp(60., 160.)
+                };
                 ScrollArea::vertical()
                     .id_salt("pending-messages")
                     .max_height(height)

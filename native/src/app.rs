@@ -16,6 +16,8 @@ mod attachment_ui;
 use attachment_ui::{Album, Preview};
 #[path = "branch.rs"]
 mod branch;
+#[path = "draft_editor.rs"]
+mod draft_editor;
 #[path = "drafts.rs"]
 mod drafts;
 #[path = "library.rs"]
@@ -167,6 +169,7 @@ pub struct App {
     drafts: std::collections::HashMap<String, Draft>,
     local: drafts::Drafts,
     draft: Draft,
+    editor: Option<draft_editor::Editor>,
     paste: crate::paste::Paste,
     loader: Loader,
     album: Album,
@@ -243,6 +246,7 @@ impl App {
             zoom: zoom::Zoom::load(ctx, &home),
             local: drafts::Drafts::new(&home),
             draft: Default::default(),
+            editor: None,
             paste: crate::paste::Paste::new(ctx),
             loader: Loader::new(ctx),
             album: Album::default(),
@@ -382,6 +386,7 @@ impl App {
         self.branch = None;
         self.album = Album::default();
         self.preview = None;
+        self.editor = None;
         self.refocus_chat = false;
         self.models = Value::Null;
         self.drawings.clear();
@@ -533,6 +538,7 @@ impl App {
                             self.branch = None;
                             self.album = Album::default();
                             self.preview = None;
+                            self.editor = None;
                             self.models = Value::Null;
                             self.title.clear();
                             self.group.clear();
@@ -638,13 +644,14 @@ impl App {
     }
 
     fn header(&mut self, ctx: &Context) {
+        let short = ctx.content_rect().height() < 510.;
         egui::TopBottomPanel::top("header")
-            .exact_height(62.)
+            .exact_height(if short { 50. } else { 62. })
             .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(self.palette.base)
-                    .inner_margin(egui::Margin::symmetric(24, 10)),
+                    .inner_margin(egui::Margin::symmetric(24, if short { 4 } else { 10 })),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -800,13 +807,14 @@ impl App {
     }
 
     fn footer(&mut self, ctx: &Context) {
+        let short = ctx.content_rect().height() < 510.;
         egui::TopBottomPanel::bottom("input")
-            .default_height(168.)
+            .default_height(if short { 120. } else { 168. })
             .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(self.palette.base)
-                    .inner_margin(egui::Margin::symmetric(22, 12)),
+                    .inner_margin(egui::Margin::symmetric(22, if short { 5 } else { 12 })),
             )
             .show(ctx, |ui| {
                 centered(ui, COLUMN, |ui| {
@@ -880,6 +888,8 @@ impl App {
             "Enter 发送 · Shift+Enter 换行"
         };
         let input_id = egui::Id::new("input-message");
+        let screen_height = ui.ctx().content_rect().height();
+        let short = screen_height < 510.;
         let focused = ui.memory(|m| m.has_focus(input_id));
         let border = if focused {
             self.palette.faint
@@ -893,12 +903,13 @@ impl App {
             .inner_margin(egui::Margin {
                 left: 10,
                 right: 10,
-                top: 14,
-                bottom: 8,
+                top: if short { 7 } else { 14 },
+                bottom: if short { 5 } else { 8 },
             })
             .show(ui, |ui| {
                 let mut shortcut = None;
-                if !self.draft.replies.is_empty() {
+                let fold = self.fold_extras(ui.ctx());
+                if !fold && !self.draft.replies.is_empty() {
                     ScrollArea::vertical()
                         .stick_to_bottom(true)
                         .id_salt("quoted-replies")
@@ -932,16 +943,16 @@ impl App {
                             }
                         });
                 }
-                if focused && !self.sending && !self.loading {
+                if focused && self.editor.is_none() && !self.sending && !self.loading {
                     self.attach(Draft::collect_long_pastes(ui.ctx()));
                 }
-                if attachment_ui::strip(ui, &mut self.draft, self.sending, &mut self.preview) {
+                if !fold && attachment_ui::strip(ui, &mut self.draft, self.sending, &mut self.preview) {
                     self.refocus_chat = true;
                     ui.ctx().request_repaint();
                 }
                 shortcut = composer_enter(ui.ctx(), input_id, focused).or(shortcut);
                 let login = self.home["ready"] == false && self.chat.state.is_null();
-                let editable = !self.sending && !self.loading;
+                let editable = !self.sending && !self.loading && self.editor.is_none();
                 let busy = self.chat.state["busy"] == true;
                 let hint = if busy {
                     "补充当前任务…"
@@ -951,7 +962,8 @@ impl App {
                     "继续提问，或描述下一个任务…"
                 };
                 ScrollArea::vertical()
-                    .max_height(155.)
+                    .max_height(if short { 50. } else { 155. })
+                    .min_scrolled_height(25.)
                     .id_salt("edit-scroll")
                     .show(ui, |ui| {
                         let edit = ui.add_enabled(
@@ -960,7 +972,7 @@ impl App {
                                 .id(input_id)
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(1)
-                                .min_size(vec2(0., 32.))
+                                .min_size(vec2(0., if short { 23. } else { 32. }))
                                 .margin(egui::Margin::symmetric(6, 3))
                                 .frame(false)
                                 .hint_text(RichText::new(hint).color(self.palette.faint)),
@@ -981,6 +993,7 @@ impl App {
                     {
                         self.choose_files();
                     }
+                    self.draft_buttons(ui, fold);
                     let has_content = !self.draft.text.trim().is_empty()
                         || !self.draft.attachments.is_empty()
                         || !self.draft.replies.is_empty();
@@ -1175,7 +1188,14 @@ impl App {
     fn content(&mut self, ctx: &Context) {
         let mut quote = None;
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(self.palette.base).inner_margin(22))
+            .frame(
+                Frame::new()
+                    .fill(self.palette.base)
+                    .inner_margin(egui::Margin::symmetric(
+                        22,
+                        if ctx.content_rect().height() < 510. { 6 } else { 22 },
+                    )),
+            )
             .show(ctx, |ui| {
                 if self.chat.messages.is_empty() && !self.chat.busy() {
                     self.welcome(ui);
@@ -1338,13 +1358,13 @@ impl App {
             && let Some(text) = quote.or_else(|| self.selection.show(ctx))
         {
             self.selection = Default::default();
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new(("quote-reply", self.draft.replies.len()))));
-            self.draft.replies.push((text, String::new()));
-            ctx.request_repaint();
+            self.add_quote(ctx, text);
         }
     }
 
     fn panels(&mut self, ctx: &Context) {
+        self.queue_panel(ctx);
+        self.draft_panel(ctx);
         self.preferences_panel(ctx);
         self.signin_panel(ctx);
         self.project_dialog(ctx);
@@ -1385,7 +1405,7 @@ impl App {
         if self.preview.as_mut().is_some_and(|p| p.show(ctx)) {
             self.preview = None;
             // egui still excludes background widgets from focus on the frame after a modal closes.
-            self.refocus_chat = true;
+            self.refocus_chat = self.editor.is_none();
             ctx.request_repaint();
         }
     }
@@ -2087,6 +2107,7 @@ mod tests {
             zoom: zoom::Zoom::load(ctx, dir.path()),
             local: drafts::Drafts::new(dir.path()),
             draft: Default::default(),
+            editor: None,
             paste: crate::paste::Paste::new(ctx),
             loader: Loader::new(ctx),
             album: Album::default(),

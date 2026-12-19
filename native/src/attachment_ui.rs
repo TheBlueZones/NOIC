@@ -217,6 +217,53 @@ pub(super) fn strip(ui: &mut Ui, draft: &mut Draft, sending: bool, preview: &mut
     remove.is_some()
 }
 
+pub(super) fn file_list(ui: &mut Ui, draft: &mut Draft, preview: &mut Option<Preview>) {
+    let mut remove = None;
+    for (i, file) in draft.attachments.iter_mut().enumerate() {
+        file.poll();
+        ui.push_id(i, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("移除").clicked() {
+                    remove = Some(i);
+                }
+                match &file.result {
+                    Some(Ok(Content::Image(photo))) => {
+                        if thumbnail(ui, photo, 52.).clicked() {
+                            *preview = Some(Preview::picture(ui.ctx(), photo));
+                        }
+                        ui.weak(format!("{} × {}", photo.size[0], photo.size[1]));
+                    }
+                    Some(Ok(Content::Text(text))) => {
+                        if document_button(ui, &file.name, text) {
+                            *preview = Some(Preview::Text(file.name.clone(), text.clone()));
+                        }
+                        ui.weak(format!("{} B", text.len()));
+                    }
+                    Some(Err(reason)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, *reason);
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+            });
+            if !file.name.is_empty() && !matches!(file.result, Some(Ok(Content::Text(_)))) {
+                ui.add(egui::Label::new(file.name.as_str()).truncate())
+                    .on_hover_text(&file.name);
+            }
+            ui.separator();
+        });
+    }
+    if let Some(i) = remove {
+        draft.attachments.remove(i);
+    }
+    if draft.attachments.iter().all(Attachment::ready)
+        && let Err(reason) = draft.check()
+    {
+        ui.colored_label(ui.visuals().error_fg_color, reason);
+    }
+}
+
 pub(super) fn document_button(ui: &mut Ui, name: &str, text: &str) -> bool {
     let mut short = name.chars().take(15).collect::<String>();
     if short.len() < name.len() {
@@ -412,6 +459,7 @@ impl App {
             && !self.show_archive
             && !self.preferences.open
             && !self.drawer
+            && self.editor.is_none()
             && self.edit_group.is_none()
             && !self.cards.editing()
             && !egui::Popup::is_any_open(ctx)
