@@ -446,3 +446,67 @@ fn a_replaced_queue_row_does_not_steal_a_click_in_progress() {
     assert!(!app.sending);
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn test_snapshot_links_are_per_call_and_open_the_comparison_without_running_anything() {
+    use sha2::{Digest, Sha256};
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    let cmd = "pytest -q";
+    let digest = format!("{:x}", Sha256::digest(cmd));
+    let key = "0123456789abcdef0123456789abcdef";
+    app.chat.restore(&demo(json!([
+        {"type":"user","n":0,"text":"check and revise"},
+        {"type":"tool","name":"bash","args":{"command":"ls"},"done":true,"ok":true},
+        {"type":"tool","name":"bash","args":{"command":cmd},"done":true,"ok":true,"output":"2 passed in 0.2s"},
+        {"type":"user","queued":true,"text":"Also test again"},
+        {"type":"tool","name":"bash","args":{"command":cmd},"done":true,"ok":true,"output":"3 passed in 0.2s"},
+        {"type":"assistant","text":"Updated one file"},
+        {"type":"turn_end","status":"replied"},
+        {"type":"checks","items":[
+            {"id":key,"call":2,"state":"later","digest":digest},
+            {"id":key,"call":3,"state":"during","digest":"mismatched"}
+        ]}
+    ])));
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("测试后又有修改") && !view.has("测试前后文件不同"));
+    assert_eq!(view.0.iter().filter(|(s, _)| s.contains("核对当前文件")).count(), 1);
+    let button = view.get("核对当前文件");
+    let second = view.0.iter().find(|(s, _)| s.contains("3 通过")).unwrap().1;
+    assert!(button.center().y < second.center().y);
+    click(&ctx, &mut app, button.center());
+    let (0, Action::Inspect(page)) = rx.try_recv().unwrap() else {
+        panic!("expected only an inspection")
+    };
+    assert!(rx.try_recv().is_err());
+    app.workbench.loaded(
+        page,
+        Ok(json!({"status":"different","checked_at":1.,
+        "files":[{"path":"amount","status":"M","added":1,"deleted":1}],"patch":"-8\n+6"})),
+    );
+    frame(&ctx, &mut app, vec![]);
+    let diff = frame(&ctx, &mut app, vec![]);
+    assert!(diff.has("1 个文件不同") && diff.has("建议复测") && diff.has("amount"));
+    assert!(!diff.has("返回 Git") && !diff.has("撤销"));
+}
+
+#[test]
+fn test_snapshot_invalid_or_interrupted_records_never_offer_a_comparison() {
+    use sha2::{Digest, Sha256};
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    let cmd = "pytest";
+    let digest = format!("{:x}", Sha256::digest(cmd));
+    for (done, id) in [(true, "../oops"), (false, "0123456789abcdef0123456789abcdef")] {
+        app.chat.restore(&demo(json!([
+            {"type":"user","n":0,"text":"check"},
+            {"type":"tool","name":"bash","args":{"command":cmd},"done":done,"output":"1 passed in 1s"},
+            {"type":"checks","items":[{"id":id,"call":1,"state":"same","digest":digest}]},
+            {"type":"turn_end","status":"replied"}
+        ])));
+        let view = frame(&ctx, &mut app, vec![]);
+        assert!(!view.has("核对当前文件"));
+    }
+}

@@ -54,14 +54,29 @@ pub(super) fn show(ui: &mut Ui, chat: &Conversation, index: usize, bridge: &mut 
             let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(false);
             let title = RichText::new(format!("测试　{}", run.label)).size(13.).color(tone);
             let icon = ripple::icon(ui, if open { "down" } else { "right" }, p.muted, 12.);
-            if ui
-                .add(Button::image_and_text(icon, title).frame_when_inactive(false))
-                .on_hover_text("查看测试命令和输出")
-                .clicked()
-            {
-                open = !open;
-                ui.data_mut(|d| d.insert_temp(id, open));
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(Button::image_and_text(icon, title).frame_when_inactive(false))
+                    .on_hover_text("查看测试命令和输出")
+                    .clicked()
+                {
+                    open = !open;
+                    ui.data_mut(|d| d.insert_temp(id, open));
+                }
+                if let Some((key, warning)) = &run.snapshot {
+                    if !warning.is_empty() {
+                        ui.label(RichText::new(*warning).size(12.).color(ui.visuals().warn_fg_color));
+                    }
+                    let compare = Button::new(RichText::new("核对当前文件").size(12.).color(p.accent));
+                    if ui
+                        .add(compare.frame_when_inactive(false))
+                        .on_hover_text("对比测试开始时与现在的文件，不执行命令")
+                        .clicked()
+                    {
+                        workbench.show_check(index + 1, key, bridge);
+                    }
+                }
+            });
             if open {
                 Frame::new()
                     .fill(p.code)
@@ -73,12 +88,20 @@ pub(super) fn show(ui: &mut Ui, chat: &Conversation, index: usize, bridge: &mut 
                             .max_height(220.)
                             .id_salt(id.with("log"))
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&run.command).monospace().size(12.5).color(p.muted),
-                                    )
-                                    .wrap(),
-                                );
+                                ui.horizontal_top(|ui| {
+                                    if tool(ui, "copy", "复制测试命令") {
+                                        ui.ctx().copy_text(run.command.clone());
+                                    }
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&run.command).monospace().size(12.5).color(p.muted),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                                if run.snapshot.is_none() {
+                                    ui.small("没有此命令的文件快照，仅显示历史输出");
+                                }
                                 if log.is_empty() {
                                     ui.weak("没有可用的命令输出");
                                 } else {

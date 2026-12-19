@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from freehand import attachments, export, hooks, inputs, session, ui
+from freehand.checks import Checks
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part
 from freehand.snapshots import SnapshotError, Snapshots
 from freehand.suggestions import Suggestions
@@ -132,6 +133,8 @@ def history(d: Path) -> list[dict[str, Any]]:
             out.append({"type": "turn_end", "status": e["status"], "summary": e["summary"], "at": e.get("ts")})
         elif k == "changes":
             out.append({"type": "changes", "files": e["files"], "commit": e.get("commit"), "to": e.get("to")})
+        elif k == "checks":
+            out.append({"type": "checks", "items": e["items"]})
         elif k in ("bash", "apply_patch", "view_image"):
             r = e.get("result") or {}
             args = e["args"] if "_truncated" not in e["args"] else {"command": e["args"]["_truncated"]}
@@ -200,10 +203,11 @@ class Controller:
         self.agent.log_to_stderr = False
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
-        hooks.attach(self.agent, session_dir, cwd)
+        hooks.attach(self.agent, session_dir, cwd, before_run=self.before_run)
         resumed = bool(self.agent.start())
         self.fresh = not resumed or not self.agent.items
         self.snaps = Snapshots(session_dir, Path(self.agent.cfg.get("workdir") or cwd))
+        self.checks = Checks(self.snaps)
         self.listeners: list[Callable[[dict[str, Any]], Any]] = []
         self.lock = threading.RLock()
         self.busy = False
@@ -422,6 +426,11 @@ class Controller:
                 self.elsewhere_since = ((asks[-1].get("at") if asks else None) or time.time()) if now else None
                 self.emit({"type": "external", "state": self.state(), "history": shown, "done": was and not now})
 
+    def before_run(self, command: str) -> None:
+        # The async undo checkpoint and user pre-bash hook have both finished by this point.
+        if self.agent.tools_gate is not None:
+            self.checks.begin(command, self._turn_tools)
+
     def observe(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "model_call":
             self._said, self._said_at = "", len(self.agent.items)
@@ -448,6 +457,8 @@ class Controller:
             output, ok, status = str(data["result"]), True, ""
             if data["name"] == "bash":
                 output, ok, status = ui.bash_parts(output)
+                if status != "not run":
+                    self.checks.completed()
             self.emit({"type": "tool_end", "name": data["name"], "output": clip(output), "ok": ok, "status": status})
         elif kind == "compaction_start":
             self.emit({"type": kind})
@@ -686,6 +697,7 @@ class Controller:
         asked, at, sent = text, len(self.agent.items), time.time()
         snap: dict[str, Any] = {}
         self._turn_tools = 0
+        self.checks = Checks(self.snaps)
 
         def record(commit: str | None) -> None:
             snap["commit"] = commit
@@ -778,12 +790,22 @@ class Controller:
             return
         try:
             found = self.snaps.diff(commit, max_chars=0)
-            self.snaps.finish(commit, found["to"])
+            checks = self.checks.finish(found["to"])
+            self.snaps.finish(commit, found["to"], self.checks.runs)
         except SnapshotError:
             return
         if found["files"]:
             self.agent.journal("changes", files=found["files"][:200], commit=commit, to=found["to"])
             self.emit({"type": "changes", "files": found["files"][:200], "commit": commit, "to": found["to"]})
+        if checks:
+            self.agent.journal("checks", items=checks)
+            self.emit({"type": "checks", "items": checks})
+
+    def check_changes(self, key: str) -> dict[str, Any] | None:
+        try:
+            return self.checks.compare(key)
+        except (OSError, SnapshotError):
+            raise ControlError("The test snapshot is unavailable. The current files could not be compared.") from None
 
     def messages(self) -> list[dict[str, Any]]:
         try:

@@ -109,6 +109,18 @@ impl Activity {
             .filter_map(|s| Some((s.check.as_ref()?, s.output.as_str())))
     }
 
+    pub fn bind_checks(&mut self, call: &mut u64, records: &std::collections::HashMap<u64, &Value>) {
+        for step in &mut self.steps {
+            *call += 1;
+            if matches!(step.outcome, Outcome::Done | Outcome::Failed)
+                && let Some(check) = step.check.as_mut()
+                && let Some(record) = records.get(call)
+            {
+                check.bind(record);
+            }
+        }
+    }
+
     // Keep a bounded paragraph even when replaying a long investigation. Highlight an intermediate
     // change when present; a successful command is not evidence that the task itself is solved.
     fn summary(&self) -> &str {

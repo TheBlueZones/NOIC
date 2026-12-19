@@ -165,6 +165,18 @@ impl Conversation {
             if kind == "changes" {
                 turn.changes = event.clone();
             }
+            if kind == "checks" {
+                let records = rows(&event["items"])
+                    .iter()
+                    .filter_map(|r| Some((r["call"].as_u64()?, r)))
+                    .collect();
+                let mut call = 0;
+                for message in &mut self.messages[turn.start..] {
+                    if let Message::Tools(group) = message {
+                        group.bind_checks(&mut call, &records);
+                    }
+                }
+            }
             if matches!(kind, "turn_end" | "idle" | "interrupt") {
                 turn.finished = true;
             }

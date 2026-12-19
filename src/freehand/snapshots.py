@@ -17,6 +17,7 @@ import hashlib
 import itertools
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -144,8 +145,10 @@ class Snapshots:
                     self._held = 0
                     self._flocked = False
 
-    def _git(self, *args: str, check: bool = True) -> str:
+    def _git(self, *args: str, check: bool = True, index: Path | None = None) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index.resolve())
         # The repository sits on NOIC_HOME's file system. Where the work tree's ignores case and that one does
         # not (a Windows drive in WSL), git must compare names as the work tree does: otherwise a case-only rename
         # looks like a new file beside the old one, and undo deletes the only copy. Given on every call, so
@@ -188,12 +191,19 @@ class Snapshots:
                     f.write("\n".join(ALWAYS_LEFT_OUT) + "\n")
                 (self.git_dir / "workdir").write_text(str(self.workdir.resolve()) + "\n", encoding="utf-8")
                 self._borrow_objects()
-            # A nested repository with no commit yet cannot be a gitlink, and `add -A` fails on it (which turned undo
-            # off). It is skipped only until it has a commit, so the restore check still sees it then.
-            unborn = [p for p in self._leave_out_large() if not self._has_commit(p)]
-            self._git("add", "-A", "--", ".", *(f":(exclude,literal){p.rstrip('/')}" for p in unborn))
+            self._stage()
             self._git("commit", "-q", "--allow-empty", "--no-verify", "-m", message)
             return self._git("rev-parse", "HEAD").strip()
+
+    def probe_tree(self) -> str:
+        """A test's file boundary. Keep both the project's index and the private undo index untouched."""
+        if self.disabled or not (self.git_dir / "HEAD").is_file():
+            raise SnapshotError("Snapshots unavailable.")
+        with self._locked(), tempfile.TemporaryDirectory(dir=self.git_dir) as temp:
+            index = Path(temp) / "index"
+            shutil.copyfile(self.git_dir / "index", index)
+            self._stage(index)
+            return self._git("write-tree", index=index).strip()
 
     def _borrow_objects(self) -> None:
         """In a git repository: read the project's objects instead of storing a copy (never written to)."""
@@ -217,9 +227,8 @@ class Snapshots:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def _leave_out_large(self) -> list[str]:
-        """Files not in the snapshots yet that are larger than MAX_FILE_BYTES: excluded for good (see above).
-        Returns the nested git repositories not in the snapshots yet (listed as "name/")."""
+    def _stage(self, index: Path | None = None) -> None:
+        """Use the same file selection for undo and test runs. A probe never changes future exclusions."""
         big, nested = [], []
         for path in self._git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
             if path.endswith("/"):
@@ -230,11 +239,17 @@ class Snapshots:
                     big.append(path)
             except OSError:
                 continue
-        if big:
+        if big and index is None:
             with open(self.git_dir / "info" / "exclude", "a", encoding="utf-8") as f:
                 f.write("".join("/" + _literal(p) + "\n" for p in big))
-        self.left_out = getattr(self, "left_out", 0) + len(big)
-        return nested
+        if index is None:
+            self.left_out = getattr(self, "left_out", 0) + len(big)
+        # A nested repository with no commit yet cannot be a gitlink. Skip it until it has a commit.
+        skipped = [p for p in nested if not self._has_commit(p)]
+        if index is not None:
+            skipped.extend(big)
+        exclusions = (f":(exclude,literal){p.rstrip('/')}" for p in skipped)
+        self._git("add", "-A", "--", ".", *exclusions, index=index)
 
     def checkpoint_async(self, label: str, then: Any, lock: Any = None) -> threading.Event:
         """checkpoint() in a thread of its own, so a turn's first model call does not wait for it; *then* gets the
@@ -284,13 +299,15 @@ class Snapshots:
         self._save(entries)
         return commit
 
-    def finish(self, commit: str, end: str) -> None:
+    def finish(self, commit: str, end: str, checks: list[dict[str, Any]] | None = None) -> None:
         """Record the end of a turn, so undo cannot claim later edits as that turn's work."""
         with self._locked():
             entries = self.entries()
             for entry in entries:
                 if entry["commit"] == commit:
                     entry.update(end=end, end_time=time.time())
+                    if checks:
+                        entry["checks"] = checks
             self._save(entries)
 
     def plan(self, entries: list[dict[str, Any]]) -> tuple[str, list[tuple[str, str, Any, str]]] | None:

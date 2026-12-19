@@ -1,5 +1,7 @@
 //! Display-only summaries of familiar test tools. Never infer a passing suite from an exit code.
 use regex::Regex;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
 pub struct Check {
@@ -7,6 +9,7 @@ pub struct Check {
     pub label: String,
     pub failed: bool,
     pub skipped: bool,
+    pub snapshot: Option<(String, &'static str)>,
 }
 
 #[derive(Default)]
@@ -36,7 +39,25 @@ impl Check {
                 label: "正在测试".into(),
                 failed: false,
                 skipped: false,
+                snapshot: None,
             })
+    }
+
+    pub fn bind(&mut self, record: &Value) {
+        let Some(key) = record["id"].as_str() else { return };
+        if key.len() != 32
+            || !key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || record["digest"] != format!("{:x}", Sha256::digest(&self.command))
+        {
+            return;
+        }
+        let warning = match record["state"].as_str() {
+            Some("later") => "测试后又有修改",
+            Some("during") => "测试前后文件不同",
+            Some("same") => "",
+            _ => "未确认轮末版本",
+        };
+        self.snapshot = Some((key.to_owned(), warning));
     }
 
     pub fn finish(&mut self, output: &str, ok: Option<bool>) {

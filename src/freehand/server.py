@@ -1013,6 +1013,14 @@ class Handler(BaseHTTPRequestHandler):
                                            + urllib.parse.quote(path.name, safe=""),
                     "Content-Security-Policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
                 })
+        elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "check-changes":
+            key = query.get("id", "")
+            if not re.fullmatch("[0-9a-f]{32}", key):
+                raise ApiError(400, "Invalid test run.")
+            result = hub.controller(parts[2]).check_changes(key)
+            if result is None:
+                raise ApiError(404, "No snapshot for this test run in this session.")
+            self.json(result)
         elif len(parts) == 4 and parts[:2] == ["api", "sessions"] and parts[3] == "changes":
             c = hub.controller(parts[2])
             sha = re.compile(r"[0-9a-f]{7,64}")

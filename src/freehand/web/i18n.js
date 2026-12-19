@@ -1,6 +1,14 @@
 // UI chrome only. Messages, code, paths, terminal output and model/provider diagnostics are never translated.
 (() => {
   const zh = {
+    "Test": "测试", "Compare current files": "核对当前文件", "Edited after this test": "测试后又有修改",
+    "Files changed during the test": "测试前后文件不同", "Run the comparison again": "重新核对",
+    "Test start vs. current files": "测试开始时与当前文件", "No file differences found": "本次核对未发现文件差异",
+    "Files differ. Consider running the test again.": "当前文件有变化，建议复测",
+    "Files changed during the test. Run it again.": "测试前后文件不同，建议复测",
+    "Comparison unavailable": "暂时无法核对",
+    "Snapshot files only. Environment changes are excluded. This does not rerun the test.":
+      "仅比较快照覆盖的文件，忽略项和环境变化不在内。未重新执行测试。",
     "Saved connections": "已保存的连接", "Connection name": "连接名称", "Service preset": "服务预设",
     "Context window": "上下文窗口", "Output token limit": "输出 Token 上限",
     "Override model ID": "覆盖模型 ID", "Override reasoning_effort": "覆盖推理强度",

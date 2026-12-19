@@ -21,6 +21,7 @@ use std::path::Path;
 pub enum Page {
     Changes,
     Turn(usize, String, String),
+    Check(usize, String),
     Folder(String),
     Preview(String),
     Document(String),
@@ -37,6 +38,7 @@ impl Page {
     pub fn load(&self, api: &Api, id: &str) -> Reply {
         let session = ("session", id);
         match self {
+            Self::Check(_, key) => api.query(&format!("sessions/{id}/check-changes"), &[("id", key)]),
             Self::Turn(_, start, end) => {
                 api.query(&format!("sessions/{id}/changes"), &[("commit", start), ("to", end)])
             }
@@ -221,8 +223,24 @@ fn preview(ui: &mut Ui, path: &str, data: &Value) -> Option<ActionUi> {
 
 fn patch(ui: &mut Ui, page: &Page, data: &Value) -> Option<ActionUi> {
     let mut next = None;
-    if let Page::Turn(n, ..) = page {
-        ui.strong(format!("第 {n} 轮 · 文件变更"));
+    if let Page::Turn(n, ..) | Page::Check(n, ..) = page {
+        if matches!(page, Page::Check(..)) {
+            ui.strong(format!("第 {n} 轮 · 测试开始时与当前文件"));
+            let n = rows(&data["files"]).len();
+            let status = match text(&data["status"]) {
+                "same" if n == 0 => "本次核对未发现文件差异".into(),
+                "different" if n > 0 => format!("本次核对有 {n} 个文件不同，建议复测"),
+                "during" => "测试前后文件不同，无法确认测试所用版本，建议复测".into(),
+                _ => "无法确认文件状态".into(),
+            };
+            ui.label(status);
+            ui.small("仅比较快照覆盖的文件，忽略项和环境变化不在内。未重新执行测试，编辑后请刷新。");
+        } else {
+            ui.strong(format!("第 {n} 轮 · 文件变更"));
+        }
+        if rows(&data["files"]).is_empty() && matches!(page, Page::Check(..)) {
+            return None;
+        }
         ScrollArea::vertical()
             .max_height(110.)
             .id_salt("changed-files")
@@ -301,7 +319,7 @@ impl Workbench {
         if !self.open {
             self.open = true;
             if let Some((page, _)) = &self.result
-                && !matches!(page, Page::Turn(..))
+                && !matches!(page, Page::Turn(..) | Page::Check(..))
             {
                 self.visit(page.clone(), bridge);
             } else {
@@ -313,6 +331,11 @@ impl Workbench {
     pub fn show_turn(&mut self, n: usize, start: &str, end: &str, bridge: &mut Bridge) {
         self.open = true;
         self.visit(Page::Turn(n, start.to_owned(), end.to_owned()), bridge);
+    }
+
+    pub fn show_check(&mut self, n: usize, key: &str, bridge: &mut Bridge) {
+        self.open = true;
+        self.visit(Page::Check(n, key.to_owned()), bridge);
     }
 
     fn visit(&mut self, page: Page, bridge: &mut Bridge) {
@@ -419,7 +442,7 @@ impl Workbench {
         };
         let mut nav = None;
         ui.horizontal_wrapped(|ui| {
-            let changes = matches!(page, Page::Changes | Page::Turn(..));
+            let changes = matches!(page, Page::Changes | Page::Turn(..) | Page::Check(..));
             let git = matches!(page, Page::Git | Page::Diff { .. } | Page::Commit(_));
             for (active, name, dest) in [
                 (changes, "会话变更", Page::Changes),

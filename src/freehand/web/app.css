@@ -102,6 +102,9 @@ svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-widt
         border: 1px solid var(--hair); border-radius: 7px; background: var(--raised); white-space: nowrap;
         max-width: 100%; line-height: 1.5; }
 .chip:hover { background: var(--hover); color: var(--ink); }
+.chip.test-comparison { flex-wrap: wrap; white-space: normal; text-align: left; }
+.test-comparison .warning { color: var(--amber); }
+.test-comparison .compare { color: var(--accent); }
 .plus { color: var(--ok); } .minus { color: var(--red); }
 .pill { font-size: 12px; color: var(--muted); padding: 2px 8px; border: 1px solid var(--hair); border-radius: 999px;
         white-space: nowrap; }

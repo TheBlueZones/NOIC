@@ -1177,6 +1177,22 @@ function filesChip(ev) {
   return chip;
 }
 
+function testChips(items) {
+  const line = el("div", "note");
+  for (const [index, run] of items.entries()) {
+    if (!/^[a-f0-9]{32}$/.test(run?.id)) continue;
+    const button = el("button", "chip test-comparison");
+    button.type = "button";
+    button.append(icon("terminal"), el("span", "", "Test"), String(index + 1));
+    if (run.state === "later") button.append(el("span", "warning", "Edited after this test"));
+    if (run.state === "during") button.append(el("span", "warning", "Files changed during the test"));
+    button.append(el("span", "compare", "Compare current files"));
+    button.addEventListener("click", () => showChanges(null, null, false, run.id));
+    line.append(button);
+  }
+  if (line.childElementCount) add(line);
+}
+
 // Recognize the standalone references already stored in conversations, so old messages and other windows
 // render identically without changing the model transcript. Prose, commands and code blocks stay verbatim.
 function messageFile(token) {
@@ -1923,6 +1939,11 @@ function showEvent(ev) {
       closeBlocks();
       endGroup();
       if (ev.summary.trim()) add(sayNode(ev.summary, "say finish"));
+      break;
+    case "checks":
+      closeBlocks();
+      endGroup();
+      if (Array.isArray(ev.items)) testChips(ev.items);
       break;
     case "changes":
       closeBlocks();
@@ -5082,30 +5103,30 @@ const refreshChangedSoon = () => { clearTimeout(changedTimer); changedTimer = se
 
 const diffPreferences = { split: recall("noic.diffSplit", false), wrap: recall("noic.diffWrap", false) };
 let diffKey = "", diffData = null;
-const showChanges = guard(async (commit, to, background = false) => {
+const showChanges = guard(async (commit, to, background = false, testId = null) => {
   if (!view.session) { toast("no session yet"); return; }
   const load = sessionLoad;
   const query = commit ? `?commit=${encodeURIComponent(commit)}${to ? `&to=${encodeURIComponent(to)}` : ""}` : "";
-  const key = `${view.session}:${commit || ""}:${to || ""}`;
+  const key = `${view.session}:${commit || ""}:${to || ""}:${testId || ""}`;
   const same = view.drawer === "changes" && diffKey === key;
   if (!background && !same) {
-    view.drawerCommit = commit || null;
+    view.drawerCommit = commit || testId || null;
     openDrawer("changes", "Changes", [], [el("p", "lede", "Loading changes…")]);
   }
   const request = ++drawerRequest;
   let data;
-  try { data = await api(at("changes") + query); }
+  try { data = await api(testId ? at("check-changes") + "?id=" + testId : at("changes") + query); }
   catch (error) {
     if (load !== sessionLoad || request !== drawerRequest || view.drawer !== "changes") return;
     if (!background) {
       const retry = el("button", "btn", "Try again");
-      retry.addEventListener("click", () => showChanges(commit, to));
+      retry.addEventListener("click", () => showChanges(commit, to, false, testId));
       $("drawer-body").replaceChildren(el("p", "lede", error.message), retry);
     }
     return;
   }
   if (load !== sessionLoad || request !== drawerRequest || view.drawer !== "changes") return;
-  diffData = { data, commit, to, key };
+  diffData = { data, commit, to, key, testId };
   drawChanges(same);
 });
 async function revertFiles(paths) {
@@ -5119,7 +5140,8 @@ async function revertFiles(paths) {
 }
 
 function drawChanges(preserve = true) {
-  const { data, commit, key } = diffData;
+  const { data, commit, key, testId } = diffData;
+  const mutable = !commit && !testId && !(view.state && atWork(view.state));
   const pane = $("drawer-body"), scroll = preserve ? pane.scrollTop : 0;
   const folded = preserve ? new Set([...pane.querySelectorAll(".d-file:not([open])")].map((n) => n.dataset.path))
     : new Set();
@@ -5129,15 +5151,23 @@ function drawChanges(preserve = true) {
   const old = preserve && [...pane.querySelectorAll(".d-file")].find((n) => n.getBoundingClientRect().bottom > top);
   const anchor = old ? { path: old.dataset.path, y: old.getBoundingClientRect().top } : null;
   const body = [];
+  if (testId) {
+    const status = data.status === "during" ? "Files changed during the test. Run it again."
+      : data.status === "same" && !data.files.length ? "No file differences found"
+      : data.status === "different" ? "Files differ. Consider running the test again." : "Comparison unavailable";
+    body.push(el("strong", "test-state", status),
+      el("p", "lede", "Snapshot files only. Environment changes are excluded. This does not rerun the test."));
+  }
   if (data.off) body.push(panelEmpty("pencil", "Changes are not tracked here", data.off));
-  else if (!data.files.length) body.push(panelEmpty("pencil", commit ? "Nothing changed" : "No changes yet",
-    "No file has changed" + (commit ? " in that turn." : ` ${since(data.label)}. What the model edits shows up `
-      + "here, to review before you keep it.")));
-  else {
+  else if (!data.files.length) {
+    if (!testId) body.push(panelEmpty("pencil", commit ? "Nothing changed" : "No changes yet",
+      "No file has changed" + (commit ? " in that turn." : ` ${since(data.label)}. What the model edits shows up `
+        + "here, to review before you keep it.")));
+  } else {
     const added = data.files.reduce((n, f) => n + f.added, 0), deleted = data.files.reduce((n, f) => n + f.deleted, 0);
     const lede = el("p", "lede", `${plural(data.files.length, "file")} · `);
     lede.append(el("span", "plus", `+${added}`), " ", el("span", "minus", `−${deleted}`),
-                commit ? " in that turn" : ` ${since(data.label)}`);
+                testId ? "" : commit ? " in that turn" : ` ${since(data.label)}`);
     const list = el("div", "d-list");
     const diff = el("div", "diff" + (diffPreferences.wrap ? " wrap" : ""));
     diff.innerHTML = diffHtml(data.patch, diffPreferences.split);
@@ -5151,7 +5181,7 @@ function drawChanges(preserve = true) {
         tools.append(comment);
       }
       // one file back as it was before your message; the others stay (undo puts back all of them)
-      if (!commit && !(view.state && atWork(view.state))) {
+      if (mutable) {
         const back = el("button", "quiet danger", "Revert this file…");
         back.addEventListener("click", () => guard(revertFiles)([n.dataset.path]));
         tools.append(back);
@@ -5181,7 +5211,7 @@ function drawChanges(preserve = true) {
     // what changed, in one line, with the way to take all of it back beside it
     const summary = el("div", "d-summary");
     summary.append(lede);
-    if (!commit && !(view.state && atWork(view.state))) {
+    if (mutable) {
       const button = el("button", "btn undo-these", "Undo these");
       button.type = "button";
       button.title = `Put every file back as it was ${since(data.label)}`;
@@ -5208,8 +5238,19 @@ function drawChanges(preserve = true) {
     });
     if (data.files.length) tools.push(button);
   }
-  openDrawer("changes", commit ? "What that turn changed" : cap(`changes ${since(data.label)}`), tools, body);
-  view.drawerCommit = commit || null;
+  if (testId) {
+    const refresh = el("button", "icon refresh-test");
+    refresh.type = "button";
+    refresh.title = "Run the comparison again";
+    refresh.setAttribute("aria-label", refresh.title);
+    refresh.append(icon("refresh"));
+    refresh.addEventListener("click", () => showChanges(null, null, false, testId));
+    tools.push(refresh);
+  }
+  const title = testId ? "Test start vs. current files"
+    : commit ? "What that turn changed" : cap(`changes ${since(data.label)}`);
+  openDrawer("changes", title, tools, body);
+  view.drawerCommit = commit || testId || null;
   diffKey = key;
   pane.scrollTop = scroll;
   pane.querySelectorAll(".d-file").forEach((n) => {
