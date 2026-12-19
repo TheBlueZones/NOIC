@@ -71,6 +71,7 @@ enum Step {
     Progress,
     Type(&'static str),
     Press(Key),
+    Shortcut(Key),
     See(&'static str),
     Shot(&'static str, &'static str),
 }
@@ -200,7 +201,7 @@ const STEPS: &[Step] = &[
     Type("图表"),
     Press(Key::Enter),
     Shot("search", "没有匹配的会话"),
-    Click("搜索对话"),
+    Press(Key::Escape),
     Click("已归档"),
     // The modal re-centers on the frame after the loading spinner gives way to the list.
     See("暂无归档会话"),
@@ -330,6 +331,13 @@ const STEPS: &[Step] = &[
     Click("•••"),
     Click("归档"),
     See("0"),
+    Shortcut(Key::K),
+    Type("离线测试回复"),
+    See("这是一条离线测试回复。"),
+    Shot("search-archive", "搜索结果"),
+    Press(Key::Enter),
+    Shot("search-in-conversation", "1 / 1"),
+    Press(Key::Escape),
     Click("已归档"),
     Shot("restore", "打开后可从右上角「•••」菜单移出归档。"),
     Click("@close"),
@@ -629,6 +637,17 @@ impl App {
                         assert_eq!(clean_prompt(&user.text), format!("第 {} 轮问题", i + 1));
                         assert_eq!(reply, &format!("第 {} 轮回复", i + 1));
                     }
+                }
+            }
+            Shortcut(key) => {
+                for pressed in [true, false] {
+                    tour.events.push(Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::COMMAND,
+                    });
                 }
             }
             Press(key) => {

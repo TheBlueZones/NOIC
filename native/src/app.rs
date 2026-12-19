@@ -18,6 +18,8 @@ use attachment_ui::{Album, Preview};
 mod branch;
 #[path = "drafts.rs"]
 mod drafts;
+#[path = "library.rs"]
+mod library;
 #[path = "navigation.rs"]
 mod navigation;
 #[path = "queue.rs"]
@@ -158,8 +160,7 @@ pub struct App {
     album: Album,
     preview: Option<Preview>,
     refocus_chat: bool,
-    query: String,
-    results: Value,
+    library: library::Library,
     title: String,
     loading: bool,
     sending: bool,
@@ -168,7 +169,6 @@ pub struct App {
     disconnected: bool,
     error: String,
     sidebar: bool,
-    search_open: bool,
     markdown: CommonMarkCache,
     drawings: Drawings,
     cards: Cards,
@@ -231,8 +231,7 @@ impl App {
             album: Album::default(),
             preview: None,
             refocus_chat: false,
-            query: String::new(),
-            results: Value::Null,
+            library: Default::default(),
             title: String::new(),
             loading: true,
             sending: false,
@@ -241,7 +240,6 @@ impl App {
             disconnected: false,
             error,
             sidebar: true,
-            search_open: false,
             markdown: CommonMarkCache::default(),
             drawings: Drawings::new(ctx),
             cards: Cards::new(home.join("native-cards")),
@@ -275,6 +273,7 @@ impl App {
             self.move_draft();
         }
         self.disconnected = true;
+        self.library.close();
         self.error = err;
         self.sending = false;
         self.loading = false;
@@ -369,9 +368,7 @@ impl App {
         self.markdown = Default::default();
         self.title.clear();
         self.error.clear();
-        self.search_open = false;
-        self.query.clear();
-        self.results = Value::Null;
+        self.library.close();
         self.workbench = Workbench::default();
         self.show_archive = false;
         self.loading = true;
@@ -449,6 +446,7 @@ impl App {
                     if let Err(err) = self.history.observe(rows(&data["items"]), visible) {
                         self.error = err.into();
                     }
+                    self.library.refresh_recents(&data, &self.projects);
                     self.tasks = data;
                     self.task_error.clear();
                 }
@@ -539,10 +537,8 @@ impl App {
                 Update::Models(data) => self.models = data,
                 Update::Inspection(page, result) => self.workbench.loaded(page, result),
                 Update::Written(reply) => self.workbench.written(reply, &mut self.bridge),
-                Update::Search(q, data) => {
-                    if q == self.query {
-                        self.results = data;
-                    }
+                Update::Search(generation, reply) => {
+                    self.library.receive(generation, reply, &self.tasks, &self.projects)
                 }
                 Update::Branched(id) => self.open_branch(id),
                 Update::Withdrawn(entry, photos) => self.withdrawn(entry, photos),
@@ -1612,9 +1608,7 @@ impl eframe::App for App {
                 self.sidebar = !self.sidebar;
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
-                self.search_open = true;
-                self.sidebar = true;
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("search")));
+                self.library.begin(ctx, &self.tasks, &self.projects);
             }
         }
         self.poll_sessions(ctx);
@@ -1630,6 +1624,7 @@ impl eframe::App for App {
             self.content(ctx);
         }
         self.panels(ctx);
+        self.library_panel(ctx);
         self.local.tick(ctx, &self.draft.text);
         let input_id = egui::Id::new("input-message");
         self.paste
@@ -1964,8 +1959,7 @@ mod tests {
             album: Album::default(),
             preview: None,
             refocus_chat: false,
-            query: String::new(),
-            results: Value::Null,
+            library: Default::default(),
             title: String::new(),
             loading: false,
             sending: false,
@@ -1974,7 +1968,6 @@ mod tests {
             disconnected: false,
             error: String::new(),
             sidebar: true,
-            search_open: false,
             markdown: CommonMarkCache::default(),
             drawings: Drawings::new(ctx),
             cards: Cards::new(dir.path().join("native-cards")),

@@ -135,7 +135,7 @@ fn recent(tasks: &mut Vec<&Value>) {
 }
 
 // Keep the status in its own gutter so starting a task never moves the title.
-fn busy_dot(ui: &Ui, center: egui::Pos2) {
+pub(super) fn busy_dot(ui: &Ui, center: egui::Pos2) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(center, ripple::rgb(0xff4d8d));
     for i in 0..16 {
@@ -342,24 +342,6 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
         row.on_hover_text("在此项目中新建会话");
     }
     (clicked, expanded)
-}
-
-fn session_link(ui: &mut Ui, row: &Value, state: &Value) -> bool {
-    ui.push_id(text(&row["id"]), |ui| {
-        let status = if row["busy"] == true {
-            Status::Running
-        } else {
-            Status::Idle
-        };
-        tree_row(
-            ui,
-            Entry::Session(row, status, None, false, None),
-            row["id"] == state["id"],
-            None::<fn(&mut Ui)>,
-        )
-        .0
-    })
-    .inner
 }
 
 fn section(ui: &mut Ui, title: &str, collapsed: &mut bool, items: &[(&Value, Status)]) -> bool {
@@ -582,34 +564,8 @@ impl App {
                     egui::StrokeKind::Inside,
                 );
                 new_here = ripple::nav(ui, "new", "新建对话", new, false);
-                let toggle_search = ripple::nav(ui, "search", "搜索对话", search, self.search_open);
-                if toggle_search {
-                    self.search_open = !self.search_open;
-                    self.results = Value::Null;
-                    self.query.clear();
-                }
-                if self.search_open {
-                    let search = ui.add(
-                        TextEdit::singleline(&mut self.query)
-                            .id(egui::Id::new("search"))
-                            .margin(egui::Margin::symmetric(10, 8))
-                            .hint_text("输入关键词，回车查找")
-                            .desired_width(f32::INFINITY),
-                    );
-                    if toggle_search {
-                        search.request_focus();
-                    }
-                    if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.query.is_empty() {
-                        request = Some(Action::Search(self.query.clone()));
-                    }
-                    if search.changed() {
-                        self.results = Value::Null;
-                    }
-                    if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.query.clear();
-                        self.results = Value::Null;
-                        self.search_open = false;
-                    }
+                if ripple::nav(ui, "search", "搜索对话", search, self.library.open) {
+                    self.library.begin(ctx, &self.tasks, &self.projects);
                 }
                 ui.columns(2, |cols| {
                     if ripple::nav(&mut cols[0], "flow", "图表", "", false) {
@@ -629,29 +585,17 @@ impl App {
                     ui.weak(&self.task_error);
                 }
                 ScrollArea::vertical()
-                    .id_salt(("session-list", &self.query))
+                    .id_salt("session-list")
                     .max_height((ui.available_height() - 50.).max(1.))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if !self.results.is_null() {
-                            ui.weak("搜索结果");
-                            for row in rows(&self.results["hits"]) {
-                                if session_link(ui, row, &self.chat.state) {
-                                    open = Some((text(&row["id"]).to_owned(), None));
-                                }
-                            }
-                            if rows(&self.results["hits"]).is_empty() {
-                                ui.label("没有匹配的会话");
-                            }
-                            return;
-                        }
                         // A pinned item can also occur in recent sessions and the project tree.
                         let mut highlighted = false;
                         let (reveal, jump) = if self.loading
                             || self.sending
                             || self.cards.editing()
                             || self.workbench.is_open()
-                            || self.search_open
+                            || self.library.open
                             || self.disconnected
                         {
                             (false, None)
@@ -1024,7 +968,13 @@ mod tests {
             egui::CentralPanel::default().show(ctx, |ui| {
                 for busy in [false, true] {
                     let row = json!({"id":busy.to_string(),"title":"long ".repeat(50),"busy":busy,"pinned":true});
-                    session_link(ui, &row, &Value::Null);
+                    let status = if busy { Status::Running } else { Status::Idle };
+                    tree_row(
+                        ui,
+                        Entry::Session(&row, status, None, false, None),
+                        false,
+                        None::<fn(&mut Ui)>,
+                    );
                 }
             });
         });

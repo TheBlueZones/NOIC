@@ -63,6 +63,25 @@ pub(super) struct Search {
     cursor: usize,
 }
 
+pub(super) fn snippet(line: &str, matcher: Option<&Regex>) -> String {
+    use pulldown_cmark::{Event, Parser};
+    if line.is_empty() {
+        return String::new();
+    }
+    let mut plain = String::new();
+    for event in Parser::new(line) {
+        if let Event::Text(value) | Event::Code(value) = event {
+            plain.push_str(&value);
+        }
+    }
+    // An exact search for a URL, code delimiter or markup must still have a visible match.
+    if matcher.is_some_and(|pattern| pattern.is_match(&plain)) {
+        plain
+    } else {
+        line.into()
+    }
+}
+
 fn excerpt(text: &str, range: std::ops::Range<usize>) -> String {
     let before = &text[..range.start];
     let start = before.char_indices().rev().nth(23).map_or(0, |(i, _)| i);
@@ -183,12 +202,24 @@ impl Search {
             if field == group.field
                 && let Some(m) = pattern.find_iter(text).nth(within)
             {
+                let preview = excerpt(text, m.range());
+                let markdown = match (&chat.messages[group.row], field) {
+                    (Message::Assistant(_, parts), Field::Part(i)) => {
+                        matches!(parts.get(i), Some(Part::Markdown(_)))
+                    }
+                    (Message::Assistant(..), Field::Body) => true,
+                    _ => false,
+                };
                 self.selected = Some(Hit {
                     row: group.row,
                     field,
                     start: m.start(),
                     end: m.end(),
-                    preview: excerpt(text, m.range()),
+                    preview: if markdown {
+                        snippet(&preview, Some(pattern))
+                    } else {
+                        preview
+                    },
                 });
             }
         });

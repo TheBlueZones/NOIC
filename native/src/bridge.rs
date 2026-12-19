@@ -24,7 +24,7 @@ pub enum Action {
     Session(&'static str, Value),
     Flag(String, &'static str, bool),
     Global(&'static str, Value),
-    Search(String),
+    Search(u64, String),
     Archived,
     Tasks,
     #[cfg(feature = "window-test")]
@@ -46,7 +46,7 @@ pub enum Update {
     Models(Value),
     Inspection(Page, Reply),
     Written(Reply),
-    Search(String, Value),
+    Search(u64, Reply),
     Archived(Value),
     Tasks(Reply),
     Sent,
@@ -103,7 +103,6 @@ enum SlowJob {
 enum BackgroundJob {
     Tasks,
     Archived,
-    Search(String),
     Picture(String),
 }
 
@@ -140,6 +139,22 @@ fn spawn_slow_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Si
     });
 }
 
+// A cold library can take longer than a keystroke. Drop superseded searches before disk I/O,
+// and leave the task list, pictures and message controls responsive during the first scan.
+fn spawn_search_worker(api: Api, current: Arc<AtomicU64>, jobs: mpsc::Receiver<(Sink, u64, String)>) {
+    std::thread::spawn(move || {
+        while let Ok(mut job) = jobs.recv() {
+            for newer in jobs.try_iter() {
+                job = newer;
+            }
+            let (sink, generation, query) = job;
+            if sink.view == current.load(Ordering::Acquire) {
+                sink.send(Update::Search(generation, api.query("search", &[("q", &query)])));
+            }
+        }
+    });
+}
+
 fn spawn_background_worker(
     api: Api,
     current: Arc<AtomicU64>,
@@ -160,10 +175,6 @@ fn spawn_background_worker(
                             .collect();
                         sink.send(Update::Archived(json!({"hits":hits})));
                     }
-                    Err(e) => sink.send(Update::Error(e)),
-                },
-                BackgroundJob::Search(q) => match api.query("search", &[("q", &q)]) {
-                    Ok(results) => sink.send(Update::Search(q, results)),
                     Err(e) => sink.send(Update::Error(e)),
                 },
                 BackgroundJob::Picture(name) => {
@@ -198,6 +209,8 @@ impl Bridge {
             };
             let (slow_tx, slow_rx) = mpsc::channel();
             let (bg_tx, bg_rx) = mpsc::channel();
+            let (search_tx, search_rx) = mpsc::channel();
+            spawn_search_worker(api.clone(), shared_view.clone(), search_rx);
             spawn_slow_worker(api.clone(), shared_view.clone(), slow_rx);
             spawn_background_worker(api.clone(), shared_view, bg_rx);
             let mut worker = Worker {
@@ -208,6 +221,7 @@ impl Bridge {
                 sink: sink.clone(),
                 slow: slow_tx,
                 background: bg_tx,
+                search: search_tx,
             };
             loop {
                 match requests.recv_timeout(Duration::from_secs(45)) {
@@ -283,6 +297,7 @@ struct Worker {
     sink: Sink,
     slow: mpsc::Sender<(Sink, Option<String>, SlowJob)>,
     background: mpsc::Sender<(Sink, Option<String>, BackgroundJob)>,
+    search: mpsc::Sender<(Sink, u64, String)>,
 }
 
 fn should_skip_event(event: &Value, snapshot_seq: u64) -> bool {
@@ -427,10 +442,10 @@ impl Worker {
                     .background
                     .send((self.sink.clone(), self.id.clone(), BackgroundJob::Archived));
             }
-            Action::Search(q) => {
-                let _ = self
-                    .background
-                    .send((self.sink.clone(), self.id.clone(), BackgroundJob::Search(q)));
+            Action::Search(generation, query) => {
+                if self.search.send((self.sink.clone(), generation, query)).is_err() {
+                    self.sink.send(Update::Search(generation, Err("搜索服务不可用".into())));
+                }
             }
             #[cfg(feature = "window-test")]
             Action::Settings => self.sink.send(Update::Settings(self.api.get("settings?no_project=1")?)),
@@ -544,6 +559,7 @@ mod tests {
             },
             slow: slow_tx,
             background: bg_tx,
+            search: mpsc::channel().0,
         };
         let started = std::time::Instant::now();
         worker.handle(Action::Models).unwrap();

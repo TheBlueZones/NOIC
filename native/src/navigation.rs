@@ -34,6 +34,14 @@ pub(super) fn question(user: &UserMessage) -> &str {
 }
 
 impl Navigation {
+    pub(super) fn find(&mut self, term: String) {
+        self.open = true;
+        self.focus = true;
+        self.query = term;
+        self.previous_focus = Some(egui::Id::new("input-message"));
+        self.search.clear();
+    }
+
     fn close_find(&mut self, ctx: &Context) {
         self.open = false;
         self.search.clear();
