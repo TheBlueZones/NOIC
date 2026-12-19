@@ -298,6 +298,9 @@ class Hub:
         self.html_previews = HTMLPreviews()
         self._search_cache = SearchCache()
         self._session_index = session.SessionIndex()
+        self._lifecycle = threading.RLock()
+        self._stopping = False
+        self._writes = 0
         self.on_shutdown: Any = None                 # a background server: how /api/shutdown stops it
 
     def issue_ticket(self, scope: str, held: str = "") -> str:
@@ -327,10 +330,35 @@ class Hub:
             return path[len(scope):].split("/", 1)[0] in TICKET_ROUTES
         return False
 
+    @contextmanager
+    def changing(self) -> Iterator[None]:
+        # Fence admission, not execution: an interrupt must run concurrently with the command it stops.
+        with self._lifecycle:
+            if self._stopping:
+                raise ApiError(503, "The local service is stopping. Reconnect before retrying.")
+            self._writes += 1
+        try:
+            yield
+        finally:
+            with self._lifecycle:
+                self._writes -= 1
+
+    def begin_shutdown(self, idle: float | None = None) -> bool:
+        # No POST can start between the last busy check and the end of the HTTP serve loop.
+        with self._lifecycle:
+            ready = not self.busy() if idle is None else self.idle_for() >= idle
+            if self._stopping or not ready:
+                return False
+            self._stopping = True
+            return True
+
     def busy(self) -> bool:
-        """A build replacement must not interrupt a turn, a terminal or a browser sign-in."""
+        """A build replacement must not interrupt a write, turn, command, terminal or browser sign-in."""
+        with self._lifecycle:
+            if self._writes:
+                return True
         with self.lock:
-            running = any(c.busy for c in self.controllers.values())
+            running = any(c.busy or c.shell_proc is not None for c in self.controllers.values())
         return running or self.workbench.terminals_running() or self._signing_in()
 
     def idle_for(self) -> float:
@@ -1279,7 +1307,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "shutdown"]:
                 self.shutdown()
             else:
-                self.json(self.post(parts, body))
+                with self.hub.changing():
+                    self.json(self.post(parts, body))
         except ApiError as exc:
             if exc.status in (400, 413):              # perhaps refused before the body was read: as above
                 self.close_connection = True
@@ -1295,7 +1324,7 @@ class Handler(BaseHTTPRequestHandler):
         stop = self.hub.on_shutdown
         if stop is None:
             raise ApiError(404, "Not found.")
-        if self.hub.busy():
+        if not self.hub.begin_shutdown():
             raise ApiError(409, "Something is running here.")
         # The request thread is daemonic. Once the main loop exits it may never write the response.
         self.close_connection = True

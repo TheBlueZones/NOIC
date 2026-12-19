@@ -23,7 +23,7 @@ from typing import Any
 from freehand.runtime import auth
 
 # a server with nothing running and no page open this long ends (NOIC_WEB_IDLE_S: for tests)
-IDLE_S = float(os.environ.get("NOIC_WEB_IDLE_S") or 600)
+IDLE_S = max(0.1, float(os.environ.get("NOIC_WEB_IDLE_S") or 600))
 START_TIMEOUT_S = 45.0
 
 
@@ -174,7 +174,7 @@ def serve(cwd: Path) -> int:
     def watch() -> None:
         while True:
             time.sleep(min(30.0, IDLE_S / 4))
-            if hub.idle_for() >= IDLE_S:
+            if hub.begin_shutdown(idle=IDLE_S):
                 httpd.shutdown()
                 return
     threading.Thread(target=watch, name="freehand-idle", daemon=True).start()

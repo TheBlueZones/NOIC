@@ -1157,9 +1157,13 @@ def test_the_persons_own_command_is_stopped_by_an_interrupt(tmp_path):
     worker = threading.Thread(target=lambda: done.update(c.shell("sleep 30; echo never", share=False)))
     t0 = time.time()
     worker.start()
-    wait_until(lambda: c.shell_proc, what="the command")
-    c.interrupt()
-    worker.join(10)
+    try:
+        wait_until(lambda: c.shell_proc, what="the command")
+        assert hub.busy() and hub.idle_for() == 0
+    finally:
+        c.interrupt()
+        worker.join(10)
+    assert not hub.busy()
     assert time.time() - t0 < 8 and done["output"].endswith("[stopped]") and "never" not in done["output"]
 
 
@@ -1565,6 +1569,54 @@ def test_shutdown_replies_before_releasing_the_background_service(client, monkey
     assert client.request("/api/shutdown", {}) == (200, {"ok": True})
     assert finished.wait(3)
     assert phases == ["reply", "stop"]
+    assert client.request("/api/sessions", {"project": None})[0] == 503
+    assert client.request("/api/shutdown", {})[0] == 409
+    assert phases.count("stop") == 1
+
+
+def test_a_busy_service_gets_a_full_idle_period_after_the_last_write(tmp_path):
+    hub = server.Hub(tmp_path)
+    hub.active -= 3600
+    with hub.changing():
+        assert not hub.begin_shutdown(idle=60)
+    assert not hub.begin_shutdown(idle=60)
+    hub.active -= 3600
+    assert hub.begin_shutdown(idle=60)
+    with pytest.raises(server.ApiError) as error, hub.changing():
+        pytest.fail("the write started during shutdown")
+    assert error.value.status == 503
+
+
+def test_an_update_cannot_stop_the_service_during_a_write(client, monkeypatch):
+    entered, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    client.hub.on_shutdown = stopped.set
+    original = server.Handler.post
+    result = []
+
+    def writing(self, parts, data):
+        if parts == ["api", "sessions"]:
+            entered.set()
+            assert release.wait(8)
+        return original(self, parts, data)
+
+    monkeypatch.setattr(server.Handler, "post", writing)
+    worker = threading.Thread(target=lambda: result.append(client.request("/api/sessions", {"project": None})[0]))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert client.request("/api/ping")[1]["busy"] is True
+        assert client.hub.idle_for() == 0
+        assert client.request("/api/shutdown", {})[0] == 409
+        assert not stopped.is_set()
+        # Independent writes must remain concurrent, e.g. Esc can still interrupt a shell command.
+        assert client.request("/api/unknown", {})[0] == 404
+    finally:
+        release.set()
+        worker.join(8)
+    assert result == [200]
+    assert client.request("/api/ping")[1]["busy"] is False
+    assert client.request("/api/shutdown", {})[0] == 200
+    assert stopped.wait(3)
 
 
 @pytest.mark.parametrize("activity", ["terminal", "sign-in"])
