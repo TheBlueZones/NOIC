@@ -265,3 +265,25 @@ def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_
     assert "--verify-tag --draft --prerelease" in draft and "--clobber" not in draft
     cargo = (ROOT / "native/Cargo.toml").read_text()
     assert re.search(rf'(?m)^version = "{re.escape(__version__)}"$', cargo)
+
+
+def test_mac_archive_is_extracted_verified_and_run_from_an_empty_profile_before_upload():
+    workflow = (WORKFLOWS / "noic-macos.yml").read_text()
+    build = job(workflow, "package")
+    steps = [
+        "test_trash_confirmation_also_checks_the_history_and_stops_for_live_shells",
+        "test_rewind_rechecks_the_shown_history_and_respects_a_terminal_writer",
+        "test_ignored_file_created_after_a_tracked_deletion_is_not_overwritten",
+        "python native/bundle.py",
+        'ditto -c -k --keepParent build/NOIC.app "$PACKAGE"',
+        'ditto -x -k "$PACKAGE" "$folder"',
+        'app="$folder/NOIC.app"',
+        'codesign --verify --deep --strict "$app"',
+        'env -i PATH=/usr/bin:/bin HOME="$profile" NOIC_HOME="$profile"',
+        '"$app/Contents/MacOS/noic-desktop" --check-install',
+        "actions/upload-artifact",
+    ]
+    cursor = 0
+    for token in steps:
+        cursor = build.index(token, cursor) + len(token)
+    assert 'profile=$(mktemp -d' in build and 'folder="$stage/安装 检查"' in build
