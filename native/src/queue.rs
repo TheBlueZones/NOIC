@@ -148,7 +148,7 @@ impl App {
         } else {
             std::slice::from_ref(&entry["text"])
         };
-        self.return_to_composer(text, files);
+        self.return_to_composer(text, files, std::slice::from_ref(&entry["reply_bytes"]));
         self.pending = None;
         self.queue_open = false;
         self.focus_chat();

@@ -6,8 +6,7 @@ use std::collections::VecDeque;
 
 type Reply = (String, String);
 
-// A queued message is plain Markdown. Remember answer boundaries in this process, without storing
-// a second copy of the quoted text, so a multi-paragraph answer can be edited again after withdrawal.
+// Older local services only return Markdown. Keep a bounded fallback for those sessions.
 #[derive(Default)]
 pub(super) struct ReplyHistory(VecDeque<([u8; 32], Vec<usize>)>);
 
@@ -44,13 +43,21 @@ fn split_answers<'a>(mut message: &'a str, lengths: &[usize]) -> Option<(Vec<Rep
     Some((replies, message))
 }
 
+fn reply_lengths(value: &Value) -> Option<Vec<usize>> {
+    let sizes = value.as_array().filter(|sizes| sizes.len() <= 1024)?;
+    sizes
+        .iter()
+        .map(|n| usize::try_from(n.as_u64()?).ok().filter(|&n| n > 0))
+        .collect()
+}
+
 impl ReplyHistory {
     fn remember(&mut self, session: &str, draft: &Draft) {
         if draft.replies.is_empty() && !draft.text.trim_start().starts_with("> ") {
             return;
         }
         if let Ok(message) = draft.message_text() {
-            let sizes = draft.replies.iter().map(|(_, answer)| answer.trim().len()).collect();
+            let sizes = draft.reply_bytes();
             self.0.push_back((fingerprint(session, &message), sizes));
             if self.0.len() > 128 {
                 self.0.pop_front();
@@ -58,16 +65,24 @@ impl ReplyHistory {
         }
     }
 
-    fn restore<'a>(&mut self, session: &str, body: &'a str) -> (Vec<Reply>, &'a str) {
+    fn restore<'a>(&mut self, session: &str, body: &'a str, recorded: &Value) -> (Vec<Reply>, &'a str) {
         let key = fingerprint(session, body);
-        if let Some(i) = self.0.iter().position(|(id, _)| *id == key)
-            && let Some((_, lengths)) = self.0.remove(i)
+        if recorded.is_null() {
+            if let Some(i) = self.0.iter().position(|(id, _)| *id == key)
+                && let Some((_, lengths)) = self.0.remove(i)
+                && let Some(parts) = split_answers(body, &lengths)
+            {
+                return parts;
+            }
+        } else if let Some(lengths) = reply_lengths(recorded)
             && let Some(parts) = split_answers(body, &lengths)
         {
+            if let Some(i) = self.0.iter().position(|(id, sizes)| *id == key && *sizes == lengths) {
+                self.0.remove(i);
+            }
             return parts;
         }
-        // Another window has no record of the boundaries. Keep everything after the first quote as
-        // a single answer: it round-trips exactly and private quoted content stays out of autosave.
+        // Missing or malformed boundaries must not put private answer text into the plain draft file.
         if let Some((quote, answer)) = split_quote(body)
             && !answer.trim().is_empty()
         {
@@ -86,6 +101,7 @@ pub(super) enum Pending {
 pub(super) struct Returned {
     texts: Value,
     images: Value,
+    reply_bytes: Value,
 }
 
 impl App {
@@ -144,13 +160,15 @@ impl App {
         }
         // The event stream and the POST reply use separate connections. The draft still displays
         // the outgoing message until the POST completes; keep incoming returns out of that buffer.
+        let returned = Returned {
+            texts: event[texts].take(),
+            images: event[images].take(),
+            reply_bytes: event["reply_bytes_by_message"].take(),
+        };
         if let Some(Pending::Message(waiting)) = &mut self.pending {
-            waiting.push(Returned {
-                texts: event[texts].take(),
-                images: event[images].take(),
-            });
+            waiting.push(returned);
         } else {
-            self.restore_returned(rows(&event[texts]), rows(&event[images]));
+            self.restore_returned(returned);
         }
     }
 
@@ -180,12 +198,13 @@ impl App {
     fn release_pending(&mut self) {
         if let Some(Pending::Message(waiting)) = self.pending.take() {
             for returned in waiting {
-                self.restore_returned(rows(&returned.texts), rows(&returned.images));
+                self.restore_returned(returned);
             }
         }
     }
 
-    fn restore_returned(&mut self, texts: &[Value], images: &[Value]) {
+    fn restore_returned(&mut self, returned: Returned) {
+        let images = rows(&returned.images);
         let budget = self.image_budget();
         let mut photos = Vec::with_capacity(images.len());
         for img in images {
@@ -212,19 +231,21 @@ impl App {
             };
             photos.push(photo);
         }
-        self.return_to_composer(texts, photos);
+        self.return_to_composer(rows(&returned.texts), photos, rows(&returned.reply_bytes));
     }
 
-    pub(super) fn return_to_composer(&mut self, texts: &[Value], photos: Vec<Attachment>) {
+    pub(super) fn return_to_composer(&mut self, texts: &[Value], photos: Vec<Attachment>, sizes: &[Value]) {
         let mut parts = Vec::new();
         let mut files = Vec::new();
-        for message in texts.iter().filter_map(Value::as_str) {
+        for (i, item) in texts.iter().enumerate() {
+            let Some(message) = item.as_str() else { continue };
             // Split before trimming: trailing whitespace belongs to the last length-delimited file.
             let clean = clean_prompt(message);
             let (body, documents) = attachments::split_text(clean);
             let mut body = body.trim();
             if clean.len() != message.len() && body.starts_with("> ") {
-                let (replies, text) = self.reply_history.restore(&self.draft_key(), body);
+                let recorded = sizes.get(i).unwrap_or(&Value::Null);
+                let (replies, text) = self.reply_history.restore(&self.draft_key(), body, recorded);
                 self.draft.replies.extend(replies);
                 body = text;
             }
@@ -322,6 +343,92 @@ mod tests {
     }
 
     #[test]
+    fn another_window_can_withdraw_an_exact_structured_or_typed_markdown_twin() {
+        let ctx = Context::default();
+        let pairs = vec![
+            ("第一句\n下一行".to_owned(), "回答一\n\n第二段 📎".to_owned()),
+            ("问题二".to_owned(), "回答二".to_owned()),
+        ];
+        let draft = Draft {
+            replies: pairs.clone(),
+            text: "补充说明".into(),
+            ..Default::default()
+        };
+        let typed = Draft {
+            text: draft.message_text().unwrap(),
+            ..Default::default()
+        };
+        let first = draft.payload(true, true).unwrap();
+        let second = typed.payload(true, true).unwrap();
+        assert_eq!(first["text"], second["text"]);
+        assert_eq!(first["reply_bytes"], json!([pairs[0].1.len(), pairs[1].1.len()]));
+        assert_eq!(second["reply_bytes"], json!([]));
+
+        for (body, expected, other) in [(first, &draft, &typed), (second, &typed, &draft)] {
+            let (mut app, _rx, tx, _dir) = test_app(&ctx);
+            app.chat.state = json!({"id":"one","busy":true});
+            app.restore_draft();
+            // A local entry with identical text is less specific than this queue ID.
+            app.reply_history.remember(&app.draft_key(), other);
+            app.pending = Some(Pending::Withdraw);
+            tx.send((0, Update::Withdrawn(body.clone(), vec![]))).unwrap();
+            app.updates(&ctx);
+            assert_eq!(app.draft.replies, expected.replies);
+            assert_eq!(app.draft.text, expected.text);
+            assert_eq!(app.draft.payload(true, true).unwrap(), body);
+        }
+    }
+
+    #[test]
+    fn an_early_stop_keeps_quote_boundaries_aligned_across_image_only_items() {
+        let ctx = Context::default();
+        let (mut app, _rx, tx, _dir) = test_app(&ctx);
+        app.chat.state = json!({"id":"one"});
+        app.restore_draft();
+        app.pending = Some(Pending::Message(Vec::new()));
+        let returned = format!("> 先确认\n\n已确认\n\n> 还有吗\n\n没有\n\n另外核对\n\n{RESTATE}");
+        let typed = format!("> plain\n\nbody\n\n{RESTATE}");
+        tx.send((
+            0,
+            Update::Event(json!({
+                "type":"turn_end","status":"interrupted","summary":"",
+                "give_back":["(see the image)",returned,typed],
+                "reply_bytes_by_message":[null,[9,6],[]],"image_only_indices":[0],
+                "returned_images":[{"name":"picture.png","data":"!"}]
+            })),
+        ))
+        .unwrap();
+        tx.send((0, Update::Sent)).unwrap();
+        app.updates(&ctx);
+        assert_eq!(
+            app.draft.replies,
+            vec![("先确认".into(), "已确认".into()), ("还有吗".into(), "没有".into())]
+        );
+        assert_eq!(app.draft.text, "另外核对\n\n> plain\n\nbody");
+        assert_eq!(app.draft.attachments.len(), 1);
+    }
+
+    #[test]
+    fn a_malformed_remote_reply_boundary_cannot_lose_text_or_autosave_private_answers() {
+        let ctx = Context::default();
+        for invalid in [json!([0]), json!([1]), json!([99999]), json!(["oops"])] {
+            let (mut app, _rx, tx, _dir) = test_app(&ctx);
+            app.chat.state = json!({"id":"one"});
+            let prompt = format!("> 引用\n\n整个回答\n\n下一段\n\n{RESTATE}");
+            tx.send((
+                0,
+                Update::Event(json!({"type":"returned","texts":[prompt],
+                                           "reply_bytes_by_message":[invalid]})),
+            ))
+            .unwrap();
+            app.updates(&ctx);
+            assert_eq!(app.draft.replies, vec![("引用".into(), "整个回答\n\n下一段".into())]);
+            assert!(app.draft.text.is_empty());
+            assert_eq!(app.draft.payload(false, true).unwrap()["text"], prompt);
+        }
+    }
+
+    #[test]
     fn reply_boundaries_are_limited_to_this_session_and_do_not_reclassify_typed_markdown() {
         let mut history = ReplyHistory::default();
         let markdown = "> reference\n\nnotes\n\nparagraph";
@@ -330,10 +437,10 @@ mod tests {
             ..Default::default()
         };
         history.remember("one", &draft);
-        let (replies, body) = history.restore("two", markdown);
+        let (replies, body) = history.restore("two", markdown, &Value::Null);
         assert_eq!(replies.len(), 1);
         assert!(body.is_empty());
-        assert_eq!(history.restore("one", markdown), (Vec::new(), markdown));
+        assert_eq!(history.restore("one", markdown, &Value::Null), (Vec::new(), markdown));
     }
 
     #[test]
@@ -341,13 +448,13 @@ mod tests {
         let ctx = Context::default();
         let (mut app, _rx, _tx, _dir) = test_app(&ctx);
         let prompt = format!("> quoted\n> second line\n\nsome thoughts\n\nmore thoughts\n\n{RESTATE}");
-        app.return_to_composer(&[json!(prompt)], Vec::new());
+        app.return_to_composer(&[json!(prompt)], Vec::new(), &[]);
         assert_eq!(app.draft.replies.len(), 1);
         assert!(app.draft.text.is_empty());
         assert_eq!(app.draft.payload(false, true).unwrap()["text"], prompt);
         // Ordinary Markdown from another client is kept verbatim.
         let plain = "> ordinary markdown\n\nan answer";
-        app.return_to_composer(&[json!(plain)], Vec::new());
+        app.return_to_composer(&[json!(plain)], Vec::new(), &[]);
         assert_eq!(app.draft.text, plain);
     }
 

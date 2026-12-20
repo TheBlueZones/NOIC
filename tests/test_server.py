@@ -2057,3 +2057,93 @@ def test_sidebar_and_skills_use_one_project_location_and_settings_snapshot_per_r
     state = hub.overview(None)
     assert (state["project"], state["trust"], state["git"]) == (None, None, False)
     assert not roots and reads == [True]
+
+
+def test_identical_markdown_followups_keep_distinct_reply_boundaries_for_other_windows(project, monkeypatch):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    path = f"/api/sessions/{sid}"
+    text = "> 图一\n\n回答\n\n补充\n\n> 图二\n\n确定\n\n尾注"
+    boundary = [len("回答\n\n补充".encode()), len("确定".encode())]
+    c.busy = True
+    seen = []
+    c.listeners.append(seen.append)
+    monkeypatch.setattr(c, "turn", lambda text, images: False)
+    try:
+        for mode, layout in (("queue", boundary), ("queue", []), ("steer", boundary)):
+            assert project.request(path + "/message", {"text": text, "mode": mode, "reply_bytes": layout}) == (
+                200, {"result": "queued"})
+        assert project.request(path + "/message", {"text": "ordinary", "mode": "queue"})[0] == 200
+        entries = project.request(path)[1]["state"]["queued_messages"]
+        assert [entry.get("reply_bytes") for entry in entries] == [boundary, [], boundary, None]
+        assert c.deferred == [(text, []), (text, []), ("ordinary", [])]
+        assert project.request(path + "/unqueue", {"queue_id": entries[0]["id"]})[0] == 200
+        c.work("current", [])
+        returned = next(e for e in seen if e["type"] == "returned")
+        assert returned["texts"] == [text, text, "ordinary"]
+        assert returned["reply_bytes_by_message"] == [[], boundary, None]
+        assert not c.waiting and not c.deferred
+    finally:
+        c.busy = False
+
+
+def test_reply_boundaries_follow_unsent_active_text_and_queued_photos_on_stop(project, monkeypatch):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    seen = []
+    c.listeners.append(seen.append)
+    original = c.work
+
+    def stop_before_submit(text, images):
+        c.send("", [("photo.png", b"image")], "queue")
+        c.send("> 引用\n\nother", mode="steer", reply_bytes=[5])
+        c.agent.cancel()
+        original(text, images)
+
+    monkeypatch.setattr(c, "work", stop_before_submit)
+    monkeypatch.setattr(session, "credentials_problem", lambda cfg: None)
+    assert c.send("> 引用\n\n好", reply_bytes=[3]) == "started"
+    c.worker.join(timeout=10)
+    assert not c.worker.is_alive()
+    stopped = next(e for e in seen if e["type"] == "turn_end")
+    assert stopped["give_back"] == ["> 引用\n\n好", "(see the image)", "> 引用\n\nother"]
+    assert stopped["image_only_indices"] == [1]
+    assert stopped["reply_bytes_by_message"] == [[3], None, [5]]
+    assert not c.asked() and not c.waiting
+
+
+def test_invalid_reply_lengths_do_not_enter_the_queue(project):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    c.busy = True
+    try:
+        for lengths in ("3", [0], [True], [-1], [1.5], [20], [3, 9], [1] * 1025, [[]], {}):
+            response = project.request(f"/api/sessions/{sid}/message", {"text": "> a\n\nabc", "reply_bytes": lengths})
+            assert response[0] == 400
+        assert not c.waiting and not c.agent.take_pending()
+    finally:
+        c.busy = False
+
+
+def test_reply_boundaries_are_local_to_the_pending_queue_and_never_reach_the_provider(project):
+    model = FakeResponses([[say("Done.")]])
+    try:
+        session.save_setting("api_base", model.url)
+        session.set_trust(project.hub.cwd, True)
+        sid = project.request("/api/sessions", {})[1]["id"]
+        c = project.hub.controller(sid)
+        prompt = "> 原文\n\n答复\n\n备注"
+        arg = {"text": prompt, "reply_bytes": [6]}
+        assert project.request(f"/api/sessions/{sid}/message", arg) == (200, {"result": "started"})
+        c.worker.join(timeout=10)
+        assert not c.worker.is_alive() and len(model.requests) == 1
+        request = model.requests[0]
+        assert request["input"][-1]["content"][-1]["text"].endswith(prompt)
+        assert "reply_bytes" not in json.dumps(request)
+        assert c._active_reply_bytes is None
+        assert not any(b"reply_bytes" in p.read_bytes() for p in c.dir.rglob("*.json*"))
+    finally:
+        model.close()

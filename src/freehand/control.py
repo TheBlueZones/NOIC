@@ -219,6 +219,8 @@ class Controller:
         self.worker: threading.Thread | None = None
         self.waiting: list[dict[str, Any]] = []
         self._waiting_images: dict[str, bytes] = {}
+        # Keep editing boundaries with the pending message only, outside the model input and session files.
+        self._active_reply_bytes: list[int] | None = None
         self._steering: dict[str, PendingMessage] = {}
         # The native preview route expects numeric names. Avoid reusing stale URLs when a session reopens.
         self._picture_serial = 100_000_000_000 + uuid.uuid4().int % 800_000_000_000
@@ -622,7 +624,8 @@ class Controller:
         for image in entry["images"]:
             self._waiting_images.pop(image["picture"], None)
 
-    def send(self, text: str, images: list[tuple[str, bytes]] | None = None, mode: str = "steer") -> str:
+    def send(self, text: str, images: list[tuple[str, bytes]] | None = None, mode: str = "steer", *,
+             reply_bytes: list[int] | None = None) -> str:
         """Start a turn, steer the running one, or defer a separate turn until it finishes.
         Returns "started" or "queued". Raises ControlError when there is nothing to sign a request with."""
         if mode not in ("steer", "queue"):
@@ -641,7 +644,8 @@ class Controller:
                     self._waiting_images[picture] = data
                     attachments.append({"name": name, "picture": picture})
                 queue_id = uuid.uuid4().hex
-                self.waiting.append({"id": queue_id, "text": text, "mode": mode, "images": attachments})
+                self.waiting.append({"id": queue_id, "text": text, "mode": mode, "images": attachments,
+                                     **({"reply_bytes": reply_bytes} if reply_bytes is not None else {})})
                 if mode == "queue":
                     self.deferred.append((text, list(images or [])))
                 else:
@@ -659,6 +663,7 @@ class Controller:
             self.invalidate_suggestion()
             self.agent.reset_cancel()
             self.stopping = False
+            self._active_reply_bytes = reply_bytes
             self.busy = True
             self.asked_at = time.time()
         self.emit({"type": "user", "text": text, "images": len(images or []), "n": len(self.asked())})
@@ -728,6 +733,7 @@ class Controller:
                         parts = [part for _, data in images if (part := image_part(data))]
                     else:
                         break
+                    self._active_reply_bytes = entry.get("reply_bytes") if entry else None
                     self.emit({"type": "user", "text": message, "images": len(images),
                                "queue_id": entry.get("id") if entry else None,
                                "pics": [p["image_url"] for p in parts], "n": len(self.asked()),
@@ -742,7 +748,10 @@ class Controller:
                 # Capture the whole visible queue once, including anything typed during stop cleanup.
                 pending = self.agent.take_pending()
                 stopped, self._interrupted_event = self._interrupted_event, None
+                self._active_reply_bytes = None
                 texts = self.queued
+                sizes = [e.get("reply_bytes") for e in self.waiting]
+                has_sizes = any(item is not None for item in sizes)
                 photos = [returned_image(image["name"], self._waiting_images[image["picture"]])
                           for entry in self.waiting for image in entry["images"]]
                 # A batch flattens pictures. Preserve which messages were image-only so another question with
@@ -750,8 +759,10 @@ class Controller:
                 empty = [i for i, entry in enumerate(self.waiting)
                          if entry["images"] and entry["text"] == "(see the image)"]
                 if stopped is not None:
+                    offset = len(stopped.get("give_back", []))
+                    if has_sizes or "reply_bytes_by_message" in stopped:
+                        stopped.setdefault("reply_bytes_by_message", [None] * offset).extend(sizes)
                     if photos:
-                        offset = len(stopped.get("give_back", []))
                         stopped.setdefault("image_only_indices", []).extend(i + offset for i in empty)
                     # Shared shell output belongs in the receipt, never in the person's draft.
                     user_messages = {id(message) for message in self._steering.values()}
@@ -761,6 +772,7 @@ class Controller:
                     stopped.setdefault("returned_images", []).extend(photos)
                 elif texts or photos:
                     self.emit({"type": "returned", "texts": texts, "images": photos,
+                               **({"reply_bytes_by_message": sizes} if has_sizes else {}),
                                **({"image_only_indices": empty} if photos else {})})
                 self.waiting.clear()
                 self._waiting_images.clear()
@@ -805,7 +817,9 @@ class Controller:
             if accepted:
                 return {}
             returned = [returned_image(name, data) for name, data in images]
+            sizes = self._active_reply_bytes
             return {"not_sent": [asked], "give_back": [asked], "returned_images": returned,
+                    **({"reply_bytes_by_message": [sizes]} if sizes is not None else {}),
                     **({"image_only_indices": [0] if asked == "(see the image)" else []} if returned else {})}
 
         def submitted() -> None:

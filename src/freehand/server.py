@@ -1509,7 +1509,14 @@ class Handler(BaseHTTPRequestHandler):
                 mode = data.get("mode", "steer")
                 if mode not in ("steer", "queue"):
                     raise ApiError(400, "Message mode must be steer or queue.")
-                return {"result": c.send(hub.expand(c, str(data.get("text") or "")), images, mode=mode)}
+                message = hub.expand(c, str(data.get("text") or ""))
+                sizes = data.get("reply_bytes")
+                if sizes is not None and (
+                    not isinstance(sizes, list) or len(sizes) > 1024 or not message.startswith("> ")
+                    or not all(type(n) is int and n > 0 for n in sizes) or sum(sizes) > len(message.encode("utf-8"))
+                ):
+                    raise ApiError(400, "Invalid quoted reply lengths.")
+                return {"result": c.send(message, images, mode=mode, reply_bytes=sizes)}
             if action == "shell":
                 return c.shell(str(data.get("command") or ""), share=data.get("share") is not False)
             review = None

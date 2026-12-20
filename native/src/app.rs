@@ -114,6 +114,10 @@ impl Draft {
         Ok(parts.join("\n\n"))
     }
 
+    fn reply_bytes(&self) -> Vec<usize> {
+        self.replies.iter().map(|(_, answer)| answer.trim().len()).collect()
+    }
+
     fn payload(&self, auto: bool, queue: bool) -> Result<Value, String> {
         self.check()?;
         let mut prompt = self.message_text()?;
@@ -132,10 +136,13 @@ impl Draft {
             prompt.push_str("\n\n");
             prompt.push_str(RESTATE);
         }
-        Ok(
-            json!({"text":diagram::compose(&prompt,auto && !prompt.is_empty()),"images":files,
-            "mode":if queue{"queue"}else{"steer"}}),
-        )
+        let mut body = json!({"text":diagram::compose(&prompt,auto && !prompt.is_empty()),"images":files,
+                              "mode":if queue{"queue"}else{"steer"}});
+        // An empty list distinguishes typed Markdown from a structured reply with identical text.
+        if prompt.starts_with("> ") && self.replies.len() <= 1024 {
+            body["reply_bytes"] = json!(self.reply_bytes());
+        }
+        Ok(body)
     }
 }
 
