@@ -23,7 +23,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Built from the source on GitHub; --build-arg NOIC_SPEC=<path or URL> picks another
-ARG NOIC_SPEC=git+https://github.com/TheBlueZones/NOIC.git@noic-v0.2.0
+ARG NOIC_SPEC=git+https://github.com/TheBlueZones/NOIC.git@noic-v0.3.0
 RUN pip install --no-cache-dir "$NOIC_SPEC"
 
 # NOIC's own home (sign-in, sessions, settings) lives in a volume, not in your home directory.

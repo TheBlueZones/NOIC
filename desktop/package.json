@@ -1,7 +1,7 @@
 {
   "name": "noic-desktop",
   "productName": "NOIC Desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A local-first AI workbench with a bundled NOIC CLI.",
   "homepage": "https://github.com/TheBlueZones/NOIC",
   "license": "MIT",

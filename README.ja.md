@@ -12,7 +12,7 @@ macOS または Linux で [uv](https://docs.astral.sh/uv/)、Git、Bash を用�
 初回は Python と依存パッケージをダウンロードします。デモは定義済みの応答を使い、通信はローカルで完結します。
 
 ```sh
-git clone --branch noic-v0.2.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
+git clone --branch noic-v0.3.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
 cd NOIC
 uv run --locked --python 3.12 python scripts/try_noic.py
 ```

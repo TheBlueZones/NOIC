@@ -35,7 +35,7 @@ NOIC 是一款面向 macOS 和 Linux 的编程助手。终端和桌面可以接�
 **想实际运行测试？** 在 macOS 或 Linux 上准备好 [uv](https://docs.astral.sh/uv/)、Git 和 Bash。首次运行会下载 Python 和依赖。
 
 ```sh
-git clone --branch noic-v0.2.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
+git clone --branch noic-v0.3.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
 cd NOIC
 uv run --locked --python 3.12 python scripts/try_noic.py
 ```
