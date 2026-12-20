@@ -88,7 +88,9 @@ impl Preview {
         let height = (ctx.content_rect().height() - 190.).clamp(100., 780.);
         ripple::dialog(ctx, "paperclip", "附件预览", 960., |ui| match self {
             Self::Loading(_) => {
-                ui.spinner();
+                // Reserve both the zoom bar and canvas before decoding moves work off the UI thread.
+                ui.add_sized(vec2(ui.available_width(), 28.), egui::Spinner::new());
+                ui.allocate_space(vec2(ui.available_width(), height));
             }
             Self::Error(e) => {
                 ui.label(*e);
@@ -110,7 +112,7 @@ impl Preview {
                         *zoom = (*zoom / 1.3).max(0.25);
                     }
                     if ui
-                        .small_button(format!("{:.0}%", *zoom * 100.))
+                        .add(Button::new(format!("{:.0}%", *zoom * 100.)).min_size(vec2(65., 28.)))
                         .on_hover_text("适应窗口")
                         .clicked()
                     {
@@ -122,9 +124,18 @@ impl Preview {
                 });
                 let size = tex.size_vec2();
                 let fit = (ui.available_width() / size.x).min(height / size.y).min(1.);
-                ScrollArea::both().max_height(height).show(ui, |ui| {
-                    ui.image((tex.id(), size * (fit * *zoom)));
-                });
+                let image = size * (fit * *zoom);
+                let viewport = vec2(ui.available_width(), height);
+                ScrollArea::both()
+                    .id_salt(("preview", tex.id()))
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(height)
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(viewport.max(image), egui::Sense::hover());
+                        let bounds = egui::Rect::from_center_size(rect.center(), image);
+                        ui.put(bounds, egui::Image::new((tex.id(), image)).alt_text("图片附件"));
+                    });
             }
         })
     }

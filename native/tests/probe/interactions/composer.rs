@@ -193,3 +193,47 @@ fn remove_last_named_attachment(size: egui::Vec2) {
     assert!(app.draft.attachments[2].name.contains("文件3"));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn picture_loading_and_zoom_leave_the_preview_controls_stationary() {
+    for size in [vec2(800., 530.), vec2(1144., 780.)] {
+        let ctx = Context::default();
+        let (mut app, rx, _tx, _dir) = test_app(&ctx);
+        app.home = json!({"ready":true});
+        app.draft.text = "Keep this text".into();
+        let draw = |app: &mut App| frame_at(&ctx, app, vec![], size);
+        let (send, recv) = std::sync::mpsc::channel();
+        app.preview = Some(attachment_ui::Preview::Loading(recv));
+        for _ in 0..4 {
+            draw(&mut app);
+        }
+        let before = draw(&mut app).get("附件预览");
+        let texture = ctx.load_texture(
+            "test-preview",
+            egui::ColorImage::filled([320, 180], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        send.send(Ok(texture)).unwrap();
+        let plus = |view: &View| view.0.iter().rfind(|(s, _)| s == "@plus").unwrap().1;
+        let ready = draw(&mut app);
+        let pos = plus(&ready);
+        for _ in 0..4 {
+            let next = draw(&mut app);
+            assert_eq!(next.get("附件预览"), before);
+            assert_eq!(plus(&next), pos);
+        }
+        click_at(&ctx, &mut app, pos.center(), size);
+        for _ in 0..4 {
+            let zoomed = draw(&mut app);
+            assert!(zoomed.has("130%"));
+            assert_eq!(plus(&zoomed), pos);
+        }
+        let reset_button = draw(&mut app).get("130%").center();
+        click_at(&ctx, &mut app, reset_button, size);
+        let reset = draw(&mut app);
+        assert!(reset.has("100%"));
+        assert_eq!(plus(&reset), pos);
+        assert_eq!(app.draft.text, "Keep this text");
+        assert!(rx.try_recv().is_err());
+    }
+}
