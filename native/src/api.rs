@@ -497,8 +497,11 @@ mod tests {
             assert!(hits["hits"].as_array().unwrap().is_empty());
         }
         use crate::workbench::Page;
-        let project = home.path().join("project");
-        std::fs::create_dir(&project).unwrap();
+        // Temp paths on macOS can traverse /var -> /private/var. Exercise an alias on every runner.
+        let actual = home.path().join("project");
+        std::fs::create_dir(&actual).unwrap();
+        let project = home.path().join("linked project");
+        std::os::unix::fs::symlink(&actual, &project).unwrap();
         assert!(
             Command::new("git")
                 .arg("init")
@@ -532,7 +535,8 @@ mod tests {
         assert_eq!(patch["patch"], "+NOIC local example");
         let preview = || api.get(&format!("sessions/{sid}/removal")).unwrap();
         let reviewed = preview();
-        assert_eq!(reviewed["project"], project.to_string_lossy().as_ref());
+        let reported = std::path::Path::new(reviewed["project"].as_str().unwrap());
+        assert_eq!(reported, actual.canonicalize().unwrap());
         let remove = |item: &Value| {
             api.post(
                 &format!("sessions/{sid}/delete"),
