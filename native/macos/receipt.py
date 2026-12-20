@@ -78,7 +78,7 @@ CAPTURES = ("home chat studio editor git confirm reply split canvas renamed code
 
 def expected_desktop() -> dict:
     return {"appkitAccessibility": ["composer", "openSearch", "searchField", "closeSearch", "returnToComposer",
-                                    "replyStatus"],
+                                    "replyStatus", "quote", "replyFocus", "removeQuote"],
             "terminalHandoff": "bidirectional", "terminalClient": "bundled", **{theme: {
         "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
         "drafts": {"writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True, "messages": 0},
@@ -98,6 +98,7 @@ def desktop_results(temp: Path, build: Path) -> dict:
     require("AppKit accessibility: composer, open search, search field, close search, return OK" in window,
             "Missing AppKit accessibility round trip")
     require("AppKit accessibility: reply status and value OK" in window, "Missing AppKit reply status")
+    require("AppKit accessibility: quote, focused reply, remove OK" in window, "Missing AppKit quote interaction")
     require("Private AppKit pasteboard" in paste, "Missing isolated macOS pasteboard")
     for theme in ("dark", "light"):
         require(f"{theme}: working copies, split, canvas, code, composer and replay OK" in window,
@@ -151,8 +152,8 @@ def collect(package: Path) -> None:
     package.with_suffix(".checks.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     message = (f"Python {py['passed']} passed, Rust {rust['passed']} passed "
                f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64. "
-               f"Verified Safari {report['safari']['version']}, AppKit controls, terminal, pasteboard, "
-               f"six concurrent writers and "
+               f"Verified Safari {report['safari']['version']}, AppKit controls and quote focus, terminal, "
+               f"pasteboard, six concurrent writers and "
                f"{2 * len(CAPTURES)} window captures.")
     print(f"::notice title=NOIC tests::{message}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -266,7 +267,7 @@ def annotations(folder: Path) -> list[str]:
                 stages = re.findall(r"^(ready|written|review|copied): 6 windows$", log, re.M)
                 if stages:
                     notes.add(f"multiwindow after {stages[-1]}")
-            controls = re.findall(r"^NOIC (accessibility step [12])$", log, re.M)
+            controls = re.findall(r"^NOIC (accessibility step [1-4])$", log, re.M)
             if controls:
                 notes.add(controls[-1])
             for panel in ("window", "card"):

@@ -104,6 +104,8 @@ def main():
                               flush=True)
                         assert (home / "appkit-status").read_bytes() == b"ok"
                         print("AppKit accessibility: reply status and value OK", flush=True)
+                        assert (home / "appkit-quote").read_bytes() == b"ok"
+                        print("AppKit accessibility: quote, focused reply, remove OK", flush=True)
                 for name in ("home", "chat", "studio", "editor", "git", "confirm"):
                     file = home / f"{name}.png"
                     assert file.stat().st_size > 12000

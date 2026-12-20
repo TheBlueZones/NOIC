@@ -14,8 +14,9 @@ or later. Its installation check starts and stops a local service in a fresh pro
 offline diagrams. Only the disposable GitHub-hosted build runner enables Safari WebDriver. It opens the
 bundled service in an isolated automation window and checks the sign-in tile, multilingual input, actual
 keystrokes and clearing the composer. The test never signs in or submits a message. Keep this job separate
-from the signing runner. AppKit checks use accessibility actions and status values. A person using VoiceOver
-can also check speech timing and pronunciation on their own setup.
+from the signing runner. AppKit opens and closes search, reads the completion status, quotes an answer,
+checks the reply field has focus and removes the quote using accessibility actions. A person using
+VoiceOver can also check speech timing and pronunciation on their own setup.
 
 A second Mac checks the candidate against its receipt, signs it when configured, unpacks the final archive
 outside the checkout, verifies its binaries and launches the actual app in three fresh profiles. The receipt's

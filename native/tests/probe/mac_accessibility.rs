@@ -11,6 +11,9 @@ pub(super) enum Stage {
     Search,
     Return,
     Watching,
+    Answered,
+    Quoted,
+    Removing,
     Done,
 }
 
@@ -18,6 +21,9 @@ pub(super) enum Stage {
 struct Controls {
     composer: bool,
     reply_status: bool,
+    quote: Option<Retained<NSObject>>,
+    remove: Option<Retained<NSObject>>,
+    reply_focus: Option<bool>,
     query: bool,
     open: Option<Retained<NSObject>>,
     close: Option<Retained<NSObject>>,
@@ -35,6 +41,13 @@ impl Controls {
                     ("AXTextArea" | "AXTextField", "输入消息") => self.composer = true,
                     ("AXTextField", "搜索标题、项目或对话内容") => self.query = true,
                     ("AXButton", "搜索对话") => self.open = Some(node.retain()),
+                    ("AXButton", "引用全文") => self.quote = Some(node.retain()),
+                    ("AXButton", "移除引用 1") => self.remove = Some(node.retain()),
+                    ("AXTextArea" | "AXTextField", "回复引用 1") => {
+                        assert!(node.respondsToSelector(sel!(isAccessibilityFocused)));
+                        // Query the focus flag of our own field, never its contents.
+                        self.reply_focus = Some(unsafe { msg_send![node, isAccessibilityFocused] });
+                    }
                     ("AXGroup", "回复已完成") => {
                         assert!(node.respondsToSelector(sel!(accessibilityValue)));
                         // Only the generated status can use this role and label in our scripted conversation.
@@ -81,8 +94,34 @@ impl Stage {
         // The live region is present in the platform tree for one frame, even during a pending send.
         if matches!(self, Self::Watching) && inspect().is_some_and(|controls| controls.reply_status) {
             std::fs::write(std::path::Path::new(dir).join("appkit-status"), b"ok").unwrap();
-            *self = Self::Done;
+            *self = Self::Answered;
         }
+    }
+
+    pub(super) fn check_quote(&mut self, dir: &str) -> bool {
+        if matches!(self, Self::Done) {
+            return true;
+        }
+        let Some(controls) = inspect() else { return false };
+        match self {
+            Self::Answered if controls.quote.is_some() => {
+                press(controls.quote.as_deref().unwrap());
+                eprintln!("NOIC accessibility step 3");
+                *self = Self::Quoted;
+            }
+            Self::Quoted if controls.reply_focus == Some(true) && controls.remove.is_some() => {
+                press(controls.remove.as_deref().unwrap());
+                eprintln!("NOIC accessibility step 4");
+                *self = Self::Removing;
+            }
+            Self::Removing if controls.composer && controls.reply_focus.is_none() && controls.remove.is_none() => {
+                std::fs::write(std::path::Path::new(dir).join("appkit-quote"), b"ok").unwrap();
+                *self = Self::Done;
+                return true;
+            }
+            _ => {}
+        }
+        false
     }
 
     pub(super) fn complete(&mut self, dir: &str) -> bool {

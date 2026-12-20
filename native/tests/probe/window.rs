@@ -97,6 +97,13 @@ impl App {
         if self.probe.step == 2 && !drawing.is_some_and(|d| self.drawings.ready(d)) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        if self.probe.step == 2 && std::env::var_os("NOIC_APPKIT_CONTROLS").is_some() {
+            if !self.probe.accessibility.check_quote(&dir) {
+                return;
+            }
+            assert!(self.draft.replies.is_empty() && self.draft.text.is_empty());
+        }
         if self.probe.step == 2 && std::env::var_os("NOIC_WINDOW_PEER").is_some() {
             let signal = std::path::Path::new(&dir).join("peer-session");
             if !signal.exists() {
