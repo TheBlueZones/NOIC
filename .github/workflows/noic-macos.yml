@@ -48,6 +48,7 @@ jobs:
         id: version
         run: |
           test "$(uname -m)" = arm64
+          xcrun swiftc -swift-version 5 -parse-as-library -typecheck native/macos/verify_window.swift
           # The project version is dynamic. A cached non-editable wheel can predate the checked-out sources.
           uv sync --locked --extra dev --reinstall-package noic-ai --refresh-package noic-ai
           version=$(uv run --no-sync python -c 'from freehand import __version__; print(__version__)')
@@ -211,7 +212,8 @@ jobs:
           profile=$(mktemp -d "$RUNNER_TEMP/noic-final.XXXXXX")
           (cd "$profile" && env -i PATH=/usr/bin:/bin HOME="$profile" NOIC_HOME="$profile" \
             "$app/Contents/MacOS/noic-desktop" --check-install)
-          if ! xcrun swiftc -swift-version 5 native/macos/verify_window.swift -o "$RUNNER_TEMP/window-check" \
+          if ! xcrun swiftc -swift-version 5 -parse-as-library native/macos/verify_window.swift \
+              -o "$RUNNER_TEMP/window-check" \
               2>&1 | tee "$RUNNER_TEMP/build-window-check.txt"; then
             grep -E '^native/macos/verify_window\.swift:[0-9]+:[0-9]+: error:' "$RUNNER_TEMP/build-window-check.txt" \
               | head -n 8 | while IFS= read -r line; do

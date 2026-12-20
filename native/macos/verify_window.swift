@@ -10,6 +10,7 @@ enum Failure: String, Error {
     case page = "The WebKit landing page and composer did not become usable"
 }
 
+@MainActor
 func waitUntil(_ seconds: TimeInterval, _ ready: () -> Bool) -> Bool {
     let end = Date(timeIntervalSinceNow: seconds)
     while Date() < end {
@@ -127,19 +128,25 @@ func checkInstalledApp(_ app: URL, script: String) throws -> String {
     return version
 }
 
-do {
-    let args = CommandLine.arguments
-    guard args.count == 4 else { throw Failure.launch }
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-    app.finishLaunching()
-    let script = try String(contentsOfFile: args[2], encoding: .utf8)
-    let version = try checkInstalledApp(URL(fileURLWithPath: args[1], isDirectory: true), script: script)
-    let proof: [String: Any] = ["version": version, "profile": "empty", "appKit": true, "webKit": true]
-    try JSONSerialization.data(withJSONObject: proof).write(to: URL(fileURLWithPath: args[3]), options: .atomic)
-    print("Installed app window and WebKit composer passed in an empty profile.")
-} catch {
-    let safe = (error as? Failure)?.rawValue ?? "Failed to run the installed app check"
-    print("::error title=NOIC macOS window::\(safe)")
-    exit(1)
+@main
+struct InstalledWindowCheck {
+    @MainActor
+    static func main() {
+        do {
+            let args = CommandLine.arguments
+            guard args.count == 4 else { throw Failure.launch }
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            app.finishLaunching()
+            let script = try String(contentsOfFile: args[2], encoding: .utf8)
+            let version = try checkInstalledApp(URL(fileURLWithPath: args[1], isDirectory: true), script: script)
+            let proof: [String: Any] = ["version": version, "profile": "empty", "appKit": true, "webKit": true]
+            try JSONSerialization.data(withJSONObject: proof).write(to: URL(fileURLWithPath: args[3]), options: .atomic)
+            print("Installed app window and WebKit composer passed in an empty profile.")
+        } catch {
+            let safe = (error as? Failure)?.rawValue ?? "Failed to run the installed app check"
+            print("::error title=NOIC macOS window::\(safe)")
+            exit(1)
+        }
+    }
 }

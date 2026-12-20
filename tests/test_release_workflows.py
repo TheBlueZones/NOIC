@@ -391,3 +391,14 @@ def test_only_a_tag_can_sign_in_the_clean_second_job():
     assert after.index("ditto -x") < after.index("--check-install") < after.index("receipt.py finalize")
     assert after.index("verify_window.swift") < after.index("native/macos/landing.js") < after.index("receipt.py finalize")
     assert after.index("receipt.py finalize") < after.index("actions/upload-artifact")
+
+
+def test_mac_window_check_typechecks_on_the_main_actor_before_the_long_build():
+    flow = (WORKFLOWS / "noic-macos.yml").read_text()
+    package = job(flow, "package")
+    check = "xcrun swiftc -swift-version 5 -parse-as-library"
+    assert package.index(check + " -typecheck native/macos/verify_window.swift") < package.index("uv sync --locked")
+    assert check + " native/macos/verify_window.swift" in job(flow, "distribution")
+    swift = (ROOT / "native/macos/verify_window.swift").read_text()
+    assert "@main" in swift and "@MainActor\n    static func main()" in swift
+    assert swift.index("static func main()") < swift.index("try checkInstalledApp(")
