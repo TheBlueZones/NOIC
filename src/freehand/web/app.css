@@ -1169,7 +1169,7 @@ body.resizing { cursor: col-resize; user-select: none; }
           -webkit-app-region: no-drag; }
 #splash .logo { width: min(56vw, 480px); transform-origin: 0 0; }
 #splash img, .welcome-brand img { width: 100%; height: auto; }
-.splashing #side .logo { visibility: hidden; }
+.splashing #side .logo, .splashing .welcome-brand { visibility: hidden; }
 
 /* ---- how it feels: one clock and one curve for everything that moves, so nothing appears or leaves abruptly ----
    Quick for a control answering the pointer, swift for what opens beside it, calm for a panel. Things arrive

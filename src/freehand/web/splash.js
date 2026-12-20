@@ -4,13 +4,13 @@
   const root = document.documentElement;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   const duration = 1100;
-  function rise(brand) {
+  function rise(brand, ms = duration) {
     // A shallow wave crosses the letters without changing the gradients or the water inside the O.
     return brand.animate([
       { clipPath: "ellipse(90% 110% at 15% 210%)", opacity: 0, transform: "translateY(6%)" },
       { clipPath: "ellipse(90% 110% at 40% 163%)", opacity: 1, transform: "translateY(2%)", offset: .45 },
       { clipPath: "ellipse(100% 145% at 60% 108%)", opacity: 1, transform: "translateY(0)" },
-    ], { duration, easing: "ease-in-out" });
+    ], { duration: ms, easing: "ease-in-out" });
   }
 
   let started = -Infinity;
@@ -37,7 +37,7 @@
   document.body.prepend(overlay);
   root.classList.add("splashing");
 
-  const reveal = rise(brand);
+  const reveal = rise(brand, 740);
   const skip = () => reveal.finish();
   overlay.addEventListener("pointerdown", skip, { once: true });
   window.addEventListener("keydown", skip, { once: true });
@@ -58,8 +58,10 @@
     const landing = visible ? {
       transform: `translate(${to.left - from.left}px, ${to.top - from.top}px) scale(${to.width / from.width})`,
     } : { opacity: 0, transform: "scale(.96)" };
-    const flight = { duration: 680, easing: "ease-in-out", fill: "forwards" };
-    overlay.animate([{ backgroundColor: getComputedStyle(overlay).backgroundColor },
+    const flight = { duration: 460, easing: "ease-in-out", fill: "forwards" };
+    // Keep the logo clear of the sign-in buttons while it still occupies the center of the page.
+    const backgroundColor = getComputedStyle(overlay).backgroundColor;
+    overlay.animate([{ backgroundColor }, { backgroundColor, offset: .5 },
       { backgroundColor: "transparent" }], flight);
     return brand.animate([{}, landing], flight).finished;
   }).catch(() => {}).finally(() => {

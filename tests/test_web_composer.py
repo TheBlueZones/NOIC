@@ -73,7 +73,11 @@ def test_a_new_session_continues_the_ripple_on_redraw_and_leaves_the_still_logo(
     assert page.eval(f"{brand}.querySelector('.on-dark').offsetWidth") > 0
     # Settings refreshes, startup and reduced motion should all use the still images.
     page.eval("log.replaceChildren(welcome(true)); document.documentElement.classList.add('splashing'); "
-              "log.append(welcome()); document.documentElement.classList.remove('splashing')")
+              "log.append(welcome())")
+    assert page.eval("[...log.querySelectorAll('.welcome-brand')].every(b => "
+                     "getComputedStyle(b).visibility === 'hidden')")
+    page.eval("document.documentElement.classList.remove('splashing')")
+    assert page.eval(f"getComputedStyle({brand}).visibility") == "visible"
     page.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
     page.eval("log.append(welcome())")
     assert page.eval("[...log.querySelectorAll('.welcome-brand')].every(b => !b.getAnimations().length)")

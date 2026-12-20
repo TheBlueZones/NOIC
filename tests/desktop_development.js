@@ -186,6 +186,15 @@ async function check() {
     assert.equal(smoke.checkImage(shot), false, "a stale frame with only a centered logo is not a screenshot");
     pixels[73] = 200;
     assert.equal(smoke.checkImage(shot), true);
+    const area = [0, 0, .4, .25];
+    for (const scale of [1, 2]) {
+      const frame = Buffer.alloc(5 * 4 * scale * scale * 4, 17);
+      const page = { ...shot, toBitmap: () => frame, getSize: () => ({ width: 5, height: 4 }) };
+      frame[frame.length - 3] = 210;
+      assert.equal(smoke.checkImage(page, area), false, "controls behind a moving logo are not a settled frame");
+      frame[5] = 210;
+      assert.equal(smoke.checkImage(page, area), true, "the sidebar logo and composer have both painted");
+    }
     assert.equal(smoke.statePath(), path.join(smoke.userDataPath, "desktop-state.json"));
     assert.equal(smoke.recoveryPath(), path.join(smoke.userDataPath, "draft-recovery.json"));
     smoke.remember({ session: "#smoke" });

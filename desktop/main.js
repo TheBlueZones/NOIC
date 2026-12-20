@@ -239,18 +239,39 @@ async function renderedPage() {
     && document.getElementById("input")?.clientHeight > 0 && document.fonts.status === "loaded";
   while (!ready() && performance.now() - started < 10000) await new Promise(resolve => setTimeout(resolve, 50));
   if (ready()) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  return { title: document.title, page: Boolean(document.getElementById("app")),
+  const logo = [...document.querySelectorAll("#side .logo img, .welcome-brand img")]
+    .map(img => img.getBoundingClientRect()).find(r => r.width > 5 && r.height > 5
+      && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight);
+  const brandArea = logo ? [logo.left / innerWidth, logo.top / innerHeight,
+    logo.right / innerWidth, logo.bottom / innerHeight] : null;
+  return { title: document.title, page: Boolean(document.getElementById("app")), brandArea,
     bridge: typeof window.freehandDesktop?.pickFolder, about: document.getElementById("about")?.textContent,
     headerButtons: document.querySelectorAll(".head-tools > button").length,
     workspaceOverview: Boolean(document.querySelector(".workspace-menu.icon")), ready: Boolean(ready()),
     signedIn: !location.search.includes("token=") };
 }
 
-function hasContent(image) {
+function hasContent(image, brandArea) {
   if (image.isEmpty()) return false;
   const pixels = image.toBitmap();
-  // A hidden window may still hand us its last composited splash frame after the DOM has settled.
-  // Only the loaded app has text and controls in the bottom fifth of this first screen.
+  // A hidden compositor can show the input before the flying logo has reached its destination.
+  if (brandArea) {
+    const size = image.getSize();
+    const scale = Math.sqrt(pixels.length / (4 * size.width * size.height));
+    const width = Math.round(size.width * scale), height = Math.round(size.height * scale);
+    if (!width || !height || width * height * 4 !== pixels.length) return false;
+    const [left, top, right, bottom] = brandArea.map((n, i) => Math.round(n * (i % 2 ? height : width)));
+    if (left >= right || top >= bottom) return false;
+    const base = pixels.readUInt32LE(4 * (top * width + left));
+    let painted = false;
+    for (let y = top; y < bottom && !painted; y++) {
+      for (let x = left; x < right; x++) {
+        if (pixels.readUInt32LE(4 * (y * width + x)) !== base) { painted = true; break; }
+      }
+    }
+    if (!painted) return false;
+  }
+  // A splash with only a centered wordmark still has a blank bottom fifth.
   const first = Math.floor(pixels.length / 5) * 4;
   for (let i = first + 4; i + 4 <= pixels.length; i += 4) {
     if (pixels.readUInt32LE(i) !== pixels.readUInt32LE(first)) return true;
@@ -258,14 +279,17 @@ function hasContent(image) {
   return false;
 }
 
-async function captureWindow() {
+async function captureWindow(brandArea) {
+  let previous;
   for (let attempt = 0; attempt < 20; attempt++) {
     win.webContents.invalidate();
     const image = await win.webContents.capturePage();
-    if (hasContent(image)) return image;
+    const frame = hasContent(image, brandArea) ? image.toBitmap() : null;
+    if (frame && previous?.equals(frame)) return image;
+    previous = frame;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  throw new Error("The composer was not painted");
+  throw new Error("The welcome screen did not settle");
 }
 
 async function checkWindow(loading) {
@@ -277,7 +301,7 @@ async function checkWindow(loading) {
     })]);
     passed = report.page && report.ready && report.bridge === "function" && report.signedIn;
     if (passed && process.env.NOIC_DESKTOP_SHOT) {
-      const image = await captureWindow();
+      const image = await captureWindow(report.brandArea);
       fs.writeFileSync(process.env.NOIC_DESKTOP_SHOT, image.toPNG());
     }
     console.log(JSON.stringify(report));
