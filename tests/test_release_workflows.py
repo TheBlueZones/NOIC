@@ -405,3 +405,15 @@ def test_mac_window_check_typechecks_on_the_main_actor_before_the_long_build():
     swift = (ROOT / "native/macos/verify_window.swift").read_text()
     assert "@main" in swift and "@MainActor\n    static func main()" in swift
     assert swift.index("static func main()") < swift.index("try checkInstalledApp(")
+
+
+def test_bundler_is_locked_without_shipping_the_build_backend():
+    # An unpinned packager can silently change runtime hooks and therefore the contents of the signed app.
+    bundle = (ROOT / "desktop/scripts/bundle-cli.sh").read_text()
+    assert "uv run --locked --group bundle pyinstaller" in bundle
+    assert "--exclude-module setuptools" in bundle
+    lock = (ROOT / "uv.lock").read_text()
+    for name in ("pyinstaller", "pyinstaller-hooks-contrib"):
+        assert f'\nname = "{name}"\n' in lock
+    # The lightweight version check alone cannot tell whether CLI dependencies made it into the bundle.
+    assert 'NOIC_HOME="$profile" desktop/runtime/noic/noic --help' in bundle

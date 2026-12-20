@@ -45,6 +45,9 @@ dev = ["pytest>=8", "pyflakes>=3"]
 copilot = ["microsoft-copilot-sdk==2.0.6; python_version >= '3.11'"]
 vertex = ["google-auth[requests]>=2,<3"]
 
+[dependency-groups]
+bundle = ["pyinstaller==6.22.3", "pyinstaller-hooks-contrib==2026.11"]
+
 [tool.setuptools.dynamic]
 version = { attr = "freehand.__version__" }
 

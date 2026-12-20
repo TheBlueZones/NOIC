@@ -111,7 +111,9 @@ npm run app                 # bundle CLI, then unpacked Electron app
 npm run dist                # bundle CLI, then installers
 ```
 
-`bundle:cli` uses PyInstaller and collects only package code/resources, never a user's home or credentials.
+The `bundle` group in `uv.lock` pins PyInstaller and its hooks for both desktop clients. `bundle:cli` collects
+only package code and resources, verifies the packaged version and checks that the command parser loads.
+The build backend stays out of the shipped CLI.
 `npm run app` supplies development-only signing flags via `scripts/dev-app.js`. `npm run dist` does not use them:
 release installers keep hardened runtime and notarization enabled. Do not distribute a development build as a release.
 
