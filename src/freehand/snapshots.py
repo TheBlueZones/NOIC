@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from freehand import git_output
+from freehand import git_output, local_storage
 
 TIMEOUT_S = 30
 # Left out of snapshots: a file larger than this (data, media, archives: rarely what a turn edits, and copying them
@@ -361,7 +361,9 @@ class Snapshots:
                 (self.git_dir / "info").mkdir(exist_ok=True)
                 with open(self.git_dir / "info" / "exclude", "a", encoding="utf-8") as f:
                     f.write("\n".join(ALWAYS_LEFT_OUT) + "\n")
-                (self.git_dir / "workdir").write_text(str(self.workdir.resolve()) + "\n", encoding="utf-8")
+                folder = self.workdir.resolve()
+                (self.git_dir / "workdir").write_text(str(folder) + "\n", encoding="utf-8")
+                local_storage.record_parent(self.git_dir, folder)
                 self._borrow_objects()
             self._stage()
             self._git("commit", "-q", "--allow-empty", "--no-verify", "-m", message)

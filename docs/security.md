@@ -92,7 +92,14 @@ objects, command logs or independent backups. A match alone does not establish t
 Keep profiles outside project roots. If a sensitive value could have been shared, revoke or rotate it with
 the provider. Do not post your profile or raw snapshot store in a bug report.
 
-To review ordinary maintenance, start with `noic gc --dry-run` and check the retention period. Attach any
-removable drives containing workspaces first. A missing drive can look like an old deleted project. Running
+To review ordinary maintenance, start with `noic gc --dry-run` and check the retention period. Running
 `noic gc` can permanently remove old trash, orphaned traces, outputs, logs and stale stores for missing projects.
-It is not a way to purge selected secrets from a live project's Git history.
+This operation leaves the history of live projects in place.
+
+Attach drives containing workspaces first. Cleanup skips a missing project if its parent is unavailable, the
+path is a dangling link, or no mount can be confirmed under `/Volumes`, `/media`, `/mnt` or `/run/media`.
+It checks the directory identity and project marker again after measuring the store.
+
+New stores record the parent directory's device and inode. A different parent, a project at the root of
+a separate drive or an unreadable marker keeps the store out of cleanup. For older stores without this
+marker, a custom mount point that remains visible while disconnected can still look like a deleted folder.

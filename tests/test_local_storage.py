@@ -177,3 +177,90 @@ def test_active_snapshot_maintenance_ignores_ambient_git_routing_and_unsafe_stor
     (repo.git_dir / "objects/test-link").symlink_to(tmp_path, target_is_directory=True)
     assert cli.main(["gc"]) == 0
     assert len(calls) == 1
+
+
+def old_store(home, folder):
+    repo = home / "snapshots" / "old"
+    repo.mkdir(parents=True)
+    (repo / "workdir").write_text(str(folder) + "\n")
+    age(repo)
+    return repo
+
+
+@pytest.mark.parametrize("why", ["missing-parent", "offline-volume", "dangling-link"])
+def test_cleanup_only_treats_a_missing_project_on_an_available_drive_as_deleted(
+        tmp_path, isolated_home, capsys, monkeypatch, why):
+    from freehand import local_storage
+
+    drive = tmp_path / "Volumes" / "Travel"
+    folder = drive / "Notes"
+    if why != "missing-parent":
+        drive.mkdir(parents=True)
+    if why == "offline-volume":
+        monkeypatch.setattr(local_storage, "VOLUME_ROOTS", (drive.parent,))
+    if why == "dangling-link":
+        folder.symlink_to(tmp_path / "not-here", target_is_directory=True)
+    repo = old_store(isolated_home, folder)
+    assert cli.main(["gc", "--dry-run"]) == 0
+    assert "would remove" not in capsys.readouterr().out
+    assert cli.main(["gc"]) == 0
+    assert (repo / "workdir").is_file()
+    if why == "offline-volume":
+        monkeypatch.setattr(type(drive), "is_mount", lambda path: path == drive)
+        assert cli.main(["gc"]) == 0
+        assert not repo.exists()
+
+
+@pytest.mark.parametrize("change", ["restored", "remounted", "reassigned"])
+def test_cleanup_rechecks_a_missing_project_after_measuring_an_old_store(
+        tmp_path, isolated_home, monkeypatch, change):
+    from freehand import local_storage
+
+    drive = tmp_path / "Travel"
+    drive.mkdir()
+    folder = drive / "Notes"
+    repo = old_store(isolated_home, folder)
+    measure = local_storage.size
+    changes = []
+
+    def during_measurement(path):
+        size = measure(path)
+        if path == repo:
+            changes.append(change)
+            if change == "restored":
+                folder.mkdir()
+            elif change == "remounted":
+                drive.rename(tmp_path / "detached")
+                drive.mkdir()
+            else:
+                (repo / "workdir").write_text(str(drive / "Another") + "\n")
+        return size
+
+    monkeypatch.setattr(local_storage, "size", during_measurement)
+    assert cli.main(["gc"]) == 0
+    assert changes == [change]
+    assert (repo / "workdir").is_file()
+
+
+@pytest.mark.parametrize("change", ["replaced-volume", "unreadable", "same-drive"])
+def test_new_snapshot_stores_remember_the_mount_even_outside_standard_locations(tmp_path, isolated_home, change):
+    from freehand import snapshots
+
+    drive = tmp_path / "accounts"
+    project = drive / "receipts"
+    project.mkdir(parents=True)
+    session_dir = isolated_home / "sessions" / "one"
+    session_dir.mkdir(parents=True)
+    store = snapshots.Snapshots(session_dir, project)
+    assert store.checkpoint("saved")
+    repo = store.git_dir
+    if change == "replaced-volume":
+        drive.rename(tmp_path / "detached")
+        drive.mkdir()
+    else:
+        project.rmdir()
+        if change == "unreadable":
+            (repo / "workdir.parent").write_bytes(b"\xff")
+    age(repo)
+    assert cli.main(["gc"]) == 0
+    assert repo.is_dir() == (change != "same-drive")

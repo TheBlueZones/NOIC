@@ -11,7 +11,7 @@ import tempfile
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from freehand import DISPLAY_NAME, __version__
 from freehand.runtime import agent as runtime
@@ -1148,13 +1148,15 @@ def cmd_gc(args: argparse.Namespace) -> int:
 
     failed = False
 
-    def remove(path: Path, label: str) -> bool:
+    def remove(path: Path, label: str, *, unchanged: Callable[[], bool] | None = None) -> bool:
         nonlocal freed, failed
         if not storage.inside(path):
             return False
         try:
             selected = path.lstat()
             size = storage.size(path)
+            if unchanged and not unchanged():
+                return False
             if not dry and not storage.remove(path, selected):
                 return False
         except OSError as exc:
@@ -1219,6 +1221,7 @@ def cmd_gc(args: argparse.Namespace) -> int:
                     continue
     # 4. A missing drive looks like a deleted project. Keep recent stores and unreadable or ambiguous markers.
     snaps = home / "snapshots"
+    unavailable = 0
     if storage.directory(snaps):
         for repo in sorted(snaps.iterdir()):
             if not storage.directory(repo):
@@ -1232,8 +1235,20 @@ def cmd_gc(args: argparse.Namespace) -> int:
                 try:
                     target.stat()
                 except FileNotFoundError:
-                    if repo.stat().st_mtime < cutoff:
-                        remove(repo, f"snapshots/{repo.name} (missing workdir)")
+                    if repo.stat().st_mtime >= cutoff:
+                        continue
+                    parent = storage.missing_project_parent(repo, target)
+                    if parent is None:
+                        unavailable += 1
+                        continue
+
+                    def still_missing() -> bool:
+                        return (storage.workdir(repo) == target
+                                and storage.missing_project_parent(repo, target) == parent
+                                and repo.stat().st_mtime < cutoff)
+
+                    if not remove(repo, f"snapshots/{repo.name} (missing workdir)", unchanged=still_missing):
+                        unavailable += 1
                 except OSError:
                     continue
                 else:
@@ -1244,6 +1259,8 @@ def cmd_gc(args: argparse.Namespace) -> int:
         if old_log.name.removeprefix("web.log.").isdecimal() and storage.regular(old_log):
             remove(old_log, old_log.name)
 
+    if unavailable:
+        print(f"Skipped {unavailable} snapshot store(s). Check the project location and reconnect offline drives.")
     if actions:
         print("\n".join(actions))
         print(f"{'Would free' if dry else 'Freed'} {_fmt_bytes(freed)}.")
@@ -1430,7 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_doctor)
     p = sub.add_parser("gc", help="reclaim disk space under ~/.noic (old trash, orphan traces, snapshots)")
     p.add_argument("--days", type=float, default=30,
-                   help="clean trash and outputs older than this many days (default 30)")
+                   help="clean trash, outputs and eligible snapshots older than this many days (default 30)")
     p.add_argument("--dry-run", action="store_true", help="show what would be removed without deleting anything")
     p.set_defaults(func=cmd_gc)
     p = sub.add_parser("update", help=f"upgrade {DISPLAY_NAME} with the tool that installed it (uv, pipx or pip)")

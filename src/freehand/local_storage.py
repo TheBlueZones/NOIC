@@ -9,6 +9,57 @@ from typing import Iterator
 
 from freehand.runtime import auth
 
+VOLUME_ROOTS = tuple(map(Path, ("/Volumes", "/media", "/mnt", "/run/media"))) if os.name == "posix" else ()
+
+
+def _parent_stamp(parent: os.stat_result) -> bytes:
+    return f"{parent.st_dev}:{parent.st_ino}\n".encode("ascii")
+
+
+def record_parent(repo: Path, folder: Path) -> None:
+    """A mount can be replaced by an empty directory, even outside the standard mount locations."""
+    try:
+        with (repo / "workdir.parent").open("xb") as marker:
+            parent = folder.parent.stat()
+            if folder.stat().st_dev == parent.st_dev:
+                marker.write(_parent_stamp(parent))
+            # An empty marker conservatively preserves a project that is itself the root of a drive.
+    except OSError:
+        pass  # A missing cleanup hint must not prevent undo.
+
+
+def missing_project_parent(repo: Path, folder: Path) -> bytes | None:
+    """Identify the containing directory only when a single project entry is missing on an available volume."""
+    try:
+        folder.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return None
+    else:
+        return None
+    if ".." in folder.parts or not directory(folder.parent):
+        return None
+    try:
+        for root in VOLUME_ROOTS:
+            if folder.is_relative_to(root):
+                if not any(p.is_mount() for p in folder.parents if p != root and p.is_relative_to(root)):
+                    return None
+        info = folder.parent.lstat()
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+        current = _parent_stamp(info)
+        marker = repo / "workdir.parent"
+        try:
+            marker.lstat()
+        except FileNotFoundError:
+            return current  # Older stores have no hint.
+        if regular(marker) and _read_marker(marker, 128) == current:
+            return current
+    except OSError:
+        pass
+    return None
+
 
 def directory(path: Path) -> bool:
     """Check one level at a time so no child is reached via a link."""
@@ -70,19 +121,22 @@ def drafts(home: Path) -> tuple[int, int]:
     return counts[".txt"], counts[".copy"]
 
 
+def _read_marker(marker: Path, limit: int) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(marker, flags), "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return b""
+        raw = f.read(limit + 1)
+        return raw if len(raw) <= limit else b""
+
+
 def workdir(repo: Path) -> Path | None:
     marker = repo / "workdir"
     if not regular(marker):
         return None
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(os.open(marker, flags), "rb") as f:
-            info = os.fstat(f.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                return None
-            raw = f.read(8193)
-        if len(raw) > 8192:
-            return None
+        raw = _read_marker(marker, 8192)
         # The marker has one trailing newline. A space at the end of a project name is significant.
         value = raw.decode("utf-8").removesuffix(os.linesep)
         if any(c in value for c in "\n\r\0"):

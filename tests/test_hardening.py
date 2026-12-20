@@ -369,7 +369,7 @@ def test_gc_retention_starts_when_session_moves_to_trash(web, tmp_path, isolated
     assert not dest.exists()
 
 
-def test_gc_keeps_a_recent_snapshot_of_a_missing_workdir_and_the_trace_of_a_trashed_session(tmp_path, isolated_home):
+def test_gc_preserves_unmounted_snapshots_and_trashed_traces(tmp_path, isolated_home):
     unmounted = isolated_home / "snapshots" / "usb-1234"          # a project on a drive that is not plugged in
     unmounted.mkdir(parents=True)
     (unmounted / "workdir").write_text(str(tmp_path / "Volumes" / "usb" / "project") + "\n")
@@ -387,7 +387,12 @@ def test_gc_keeps_a_recent_snapshot_of_a_missing_workdir_and_the_trace_of_a_tras
     old_ts = time.time() - 45 * 86400
     os.utime(unmounted, (old_ts, old_ts))
     assert cli.main(["gc"]) == 0
-    assert not unmounted.exists()
+    assert unmounted.is_dir() and trace.is_dir() and clash.is_dir()
+
+    # The drive returns and its parent is visible. Only now can we establish that the project was removed.
+    (tmp_path / "Volumes" / "usb").mkdir(parents=True)
+    assert cli.main(["gc"]) == 0
+    assert not unmounted.exists() and trace.is_dir() and clash.is_dir()
 
 
 @pytest.mark.parametrize("has_lock_file", [True, False], ids=["ran", "never-ran"])
