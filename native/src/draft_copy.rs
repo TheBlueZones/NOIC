@@ -41,6 +41,7 @@ enum Part {
 pub(super) struct Capture {
     header: Header,
     name: String,
+    characters: usize,
     text: String,
     replies: Vec<(String, String)>,
     files: Vec<(String, Content)>,
@@ -129,6 +130,7 @@ impl Capture {
                 target: digest(key),
                 base: None,
             },
+            characters: draft.text.chars().count(),
             text: draft.text.clone(),
             replies: draft.replies.clone(),
             files,
@@ -146,6 +148,7 @@ impl Capture {
                 target: digest(path),
                 base: Some(digest(base)),
             },
+            characters: body.chars().count(),
             text: body.to_owned(),
             replies: vec![],
             files: vec![],

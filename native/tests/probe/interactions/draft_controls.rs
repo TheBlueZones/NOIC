@@ -314,6 +314,13 @@ fn a_complete_copy_survives_restart_but_never_replaces_work_or_sends_itself() {
     draft_action(&ctx, &mut app, "完整副本");
     let confirm = draft_action(&ctx, &mut app, "保存当前草稿…");
     assert!(confirm.has("明文") && confirm.has("1 个附件") && confirm.has("1 条引用"));
+    assert!(confirm.has("核对内容") && !confirm.has("file data"));
+    assert!(confirm.has("正文 4 个字符"));
+    let preview = draft_action(&ctx, &mut app, "核对内容");
+    assert!(preview.has("file data") && preview.has("原文") && preview.has("答复"));
+    assert!(!preview.has("确认保存") && count() == 0);
+    let confirm = draft_action(&ctx, &mut app, "返回保存确认");
+    assert!(confirm.has("确认保存") && !confirm.has("file data"));
     draft_action(&ctx, &mut app, "取消");
     assert_eq!(count(), 0);
     draft_action(&ctx, &mut app, "保存当前草稿…");
@@ -410,6 +417,10 @@ fn a_file_copy_only_returns_to_the_matching_editor_and_requires_an_explicit_disk
     );
     assert_eq!(app.workbench.local_copy().unwrap().1, "edit");
     draft_action(&ctx, &mut app, "保存到草稿…");
+    let preview = draft_action(&ctx, &mut app, "核对内容");
+    assert!(preview.has("notes.md") && preview.has("edit") && !preview.has("确认保存"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "start");
+    draft_action(&ctx, &mut app, "返回保存确认");
     draft_action(&ctx, &mut app, "确认保存");
     draft_control(&ctx, &mut app, "文件 · notes.md");
     frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);

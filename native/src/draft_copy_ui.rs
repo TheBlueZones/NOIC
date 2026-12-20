@@ -20,6 +20,7 @@ pub(in crate::app::drafts) struct Panel {
     editing: u64,
     selected: Option<Box<Saved>>,
     captures: Vec<Capture>,
+    checking: Option<usize>,
     deleting: bool,
     error: Option<&'static str>,
     notice: Option<&'static str>,
@@ -82,24 +83,41 @@ impl Saved {
         } else {
             ui.weak("填入输入框后可继续编辑，不会自动发送。");
         }
-        review::preview(ui, &self.draft.text);
-        for (quoted, answer) in &self.draft.replies {
-            ui.separator();
-            ui.weak("引用");
-            review::preview(ui, quoted);
-            ui.weak("回复");
-            review::preview(ui, answer);
-        }
-        for file in &self.draft.attachments {
-            ui.separator();
-            ui.strong(if file.name.is_empty() { "图片" } else { &file.name });
-            match &file.result {
-                Some(Ok(Content::Image(photo))) => {
-                    ui.image(&photo.thumb);
-                }
-                Some(Ok(Content::Text(text))) => review::preview(ui, text),
-                _ => {}
+        let draft = &self.draft;
+        preview_contents(
+            ui,
+            &draft.text,
+            &draft.replies,
+            draft
+                .attachments
+                .iter()
+                .filter_map(|file| Some((file.name.as_str(), file.result.as_ref()?.as_ref().ok()?))),
+        );
+    }
+}
+
+fn preview_contents<'a>(
+    ui: &mut Ui,
+    text: &str,
+    replies: &[(String, String)],
+    files: impl Iterator<Item = (&'a str, &'a Content)>,
+) {
+    review::preview(ui, text);
+    for (index, (quoted, answer)) in replies.iter().enumerate() {
+        ui.separator();
+        ui.weak(format!("引用 {}", index + 1));
+        review::preview(ui, quoted);
+        ui.weak("回复");
+        review::preview(ui, answer);
+    }
+    for (name, content) in files {
+        ui.separator();
+        ui.strong(if name.is_empty() { "图片" } else { name });
+        match content {
+            Content::Image(photo) => {
+                ui.image(&photo.thumb);
             }
+            Content::Text(text) => review::preview(ui, text),
         }
     }
 }
@@ -183,13 +201,26 @@ impl Panel {
     }
 
     fn confirm(&mut self, ui: &mut Ui, folder: PathBuf) {
+        // Inspect the frozen copy that will be written. The active chat or file may change in the meantime.
+        if let Some(copy) = self.checking.and_then(|i| self.captures.get(i)) {
+            if ui.button("返回保存确认").clicked() {
+                self.checking = None;
+                return;
+            }
+            let name = copy.name.trim();
+            ui.strong(if name.is_empty() { &copy.header.title } else { name });
+            let files = copy.files.iter().map(|(name, content)| (name.as_str(), content));
+            preview_contents(ui, &copy.text, &copy.replies, files);
+            return;
+        }
         ui.strong("保存到本机？");
         let document = self.captures.iter().any(|c| c.header.base.is_some());
         if document {
             ui.label("将未保存的编辑以明文保存在本机，直到手动删除。不会修改原文件。");
         } else {
-            ui.label("副本以明文保存在本机，包含下列正文、附件和引用。发送原稿后副本仍会保留，直到手动删除。");
+            ui.label("正文、附件和引用将以明文保存在本机。发送原稿后副本仍会保留，直到手动删除。");
         }
+        let multiple = self.captures.len() > 1;
         for (index, capture) in self.captures.iter_mut().enumerate() {
             ui.separator();
             ui.horizontal(|ui| {
@@ -204,18 +235,25 @@ impl Panel {
                 .labelled_by(label.id)
                 .on_hover_text("留空使用原名。不会更改会话标题或文件名。");
             });
-            if document {
-                ui.weak(format!(
-                    "{} 字节 · 可在「设置 → 草稿 → 完整副本」取回",
-                    capture.text.len()
-                ));
-            } else {
-                ui.weak(format!(
-                    "{} 个附件 · {} 条引用",
-                    capture.files.len(),
-                    capture.replies.len()
-                ));
-            }
+            ui.horizontal_wrapped(|ui| {
+                let button = ui.small_button("核对内容");
+                if multiple {
+                    ripple::name_control(&button, &format!("核对第 {} 份副本内容", index + 1));
+                }
+                if button.clicked() {
+                    self.checking = Some(index);
+                }
+                if document {
+                    ui.weak(format!("{} 个字符 · 恢复后仍需手动保存文件", capture.characters));
+                } else {
+                    ui.weak(format!(
+                        "正文 {} 个字符 · {} 个附件 · {} 条引用",
+                        capture.characters,
+                        capture.files.len(),
+                        capture.replies.len()
+                    ));
+                }
+            });
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button("取消").clicked() {
@@ -435,12 +473,14 @@ impl Panel {
         }
         let page = (self.selected.is_some(), self.deleting, !self.captures.is_empty());
         ScrollArea::vertical()
-            .id_salt(("complete-copies", page))
+            .id_salt(("complete-copies", page, self.checking))
             .max_height(height.max(54.))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if !self.captures.is_empty() {
-                    self.confirm(ui, app.local.folder.clone());
+                    ui.push_id((self.editing, self.checking), |ui| {
+                        self.confirm(ui, app.local.folder.clone());
+                    });
                 } else if self.selected.is_some() {
                     self.inspect(ui, app);
                 }

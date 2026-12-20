@@ -24,7 +24,7 @@ pub(super) fn preview(ui: &mut Ui, text: &str) {
         let end = text.char_indices().nth(4800).map_or(text.len(), |(end, _)| end);
         ui.add(egui::Label::new(&text[..end]).selectable(true).wrap());
         if end < text.len() {
-            ui.weak("预览到此为止，复制使用全文。");
+            ui.weak("这里只显示前 4,800 个字符，完整内容仍保留。");
         }
     }
 }
