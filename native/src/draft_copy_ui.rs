@@ -15,6 +15,9 @@ pub(in crate::app::drafts) struct Panel {
     job: Option<mpsc::Receiver<Result<Finished>>>,
     writing: bool,
     items: Vec<Item>,
+    filtered: Vec<usize>,
+    query: String,
+    editing: u64,
     selected: Option<Box<Saved>>,
     captures: Vec<Capture>,
     deleting: bool,
@@ -122,6 +125,7 @@ impl Panel {
     fn refresh(&mut self, ctx: &Context, folder: PathBuf) {
         self.selected = None;
         self.items.clear();
+        self.filtered.clear();
         self.start(ctx, false, move || list(&folder).map(Finished::Listed));
     }
 
@@ -138,7 +142,10 @@ impl Panel {
             return;
         }
         match result {
-            Ok(Finished::Listed(items)) => self.items = items,
+            Ok(Finished::Listed(items)) => {
+                self.items = items;
+                self.filter();
+            }
             Ok(Finished::Changed(message)) => {
                 self.notice = Some(message);
                 self.refresh(ctx, app.local.folder.clone());
@@ -183,9 +190,20 @@ impl Panel {
         } else {
             ui.label("副本以明文保存在本机，包含下列正文、附件和引用。发送原稿后副本仍会保留，直到手动删除。");
         }
-        for capture in &self.captures {
+        for (index, capture) in self.captures.iter_mut().enumerate() {
             ui.separator();
-            ui.label(&capture.header.title);
+            ui.horizontal(|ui| {
+                let label = ui.label("副本名称");
+                ui.add(
+                    TextEdit::singleline(&mut capture.name)
+                        .id_salt(("copy-name", self.editing, index))
+                        .desired_width(f32::INFINITY)
+                        .char_limit(100)
+                        .hint_text(&capture.header.title),
+                )
+                .labelled_by(label.id)
+                .on_hover_text("留空使用原名。不会更改会话标题或文件名。");
+            });
             if document {
                 ui.weak(format!(
                     "{} 字节 · 可在「设置 → 草稿 → 完整副本」取回",
@@ -206,6 +224,7 @@ impl Panel {
                 self.refresh(ui.ctx(), folder);
             } else if ripple::primary(ui, "确认保存", true) {
                 let copies = std::mem::take(&mut self.captures);
+                self.query.clear();
                 self.start(ui.ctx(), true, move || {
                     for (index, copy) in copies.into_iter().enumerate() {
                         if let Err(e) = copy.save(&folder) {
@@ -274,7 +293,18 @@ impl Panel {
         }
     }
 
-    fn browse(&mut self, ui: &mut Ui, app: &App) {
+    fn filter(&mut self) {
+        let query = self.query.trim().to_lowercase();
+        self.filtered.clear();
+        for (i, item) in self.items.iter().enumerate() {
+            if query.is_empty() || item.title.to_lowercase().contains(&query) {
+                self.filtered.push(i);
+            }
+        }
+    }
+
+    fn browse(&mut self, ui: &mut Ui, app: &App, height: f32) {
+        let top = ui.cursor().top();
         let mut capture = None;
         ui.horizontal_wrapped(|ui| {
             if ui.button("返回文字草稿").clicked() {
@@ -305,37 +335,78 @@ impl Panel {
             self.error = None;
             self.notice = None;
             match capture {
-                Ok(copy) => self.captures.push(copy),
+                Ok(copy) => {
+                    self.editing = ui.ctx().cumulative_frame_nr();
+                    self.captures.push(copy);
+                }
                 Err(error) => self.error = Some(error),
             }
         }
         if !self.open || self.job.is_some() {
             return;
         }
-        ui.weak("手动保存的副本可在重启后取回。选择一份查看、恢复或删除。");
         if self.items.is_empty() {
             ui.label("还没有手动保存的副本。");
+            return;
         }
-        for item in &self.items {
-            let kind = if item.document { "文件" } else { "对话" };
-            let age = sidebar::age_minutes(item.modified.elapsed().unwrap_or_default().as_secs() / 60);
-            let row = Button::new((
-                format!("{kind} · {}", item.title),
-                egui::Atom::grow(),
-                RichText::new(age).weak(),
-            ))
-            .truncate()
-            .frame_when_inactive(false);
-            if ui.add_sized([ui.available_width(), 30.], row).clicked() {
-                let folder = app.local.folder.clone();
-                let path = item.path.clone();
-                let ctx = ui.ctx().clone();
-                self.notice = None;
-                self.start(ui.ctx(), false, move || {
-                    load(&folder, &path, &ctx).map(|saved| Finished::Selected(Box::new(saved)))
-                });
-                break;
+        ui.horizontal(|ui| {
+            let label = ui.weak(format!("筛选 · {} 份", self.filtered.len()));
+            let edited = ui
+                .add(
+                    TextEdit::singleline(&mut self.query)
+                        .id_salt(("copy-filter", self.editing))
+                        .desired_width((ui.available_width() - 95.).max(80.))
+                        .hint_text("按副本名称筛选")
+                        .char_limit(100),
+                )
+                .labelled_by(label.id)
+                .changed();
+            let clear = !self.query.is_empty() && ui.small_button("清空筛选").clicked();
+            if clear {
+                self.query.clear();
             }
+            if edited || clear {
+                self.filter();
+            }
+        });
+        if self.filtered.is_empty() {
+            ui.weak("没有匹配的副本。");
+            return;
+        }
+        let mut selected = None;
+        let remaining = height - (ui.cursor().top() - top);
+        ScrollArea::vertical()
+            .id_salt("copy-results")
+            .auto_shrink([false, false])
+            .max_height(remaining.max(54.))
+            .show_rows(ui, 30., self.filtered.len(), |ui, rows| {
+                for i in rows {
+                    let item = &self.items[self.filtered[i]];
+                    let kind = if item.document { "文件" } else { "对话" };
+                    let age = sidebar::age_minutes(item.modified.elapsed().unwrap_or_default().as_secs() / 60);
+                    let detail = match item.ordinal {
+                        Some(n) => format!("第 {n} 份 · {age}"),
+                        None => age,
+                    };
+                    let row = Button::new((
+                        format!("{kind} · {}", item.title),
+                        egui::Atom::grow(),
+                        RichText::new(detail).weak(),
+                    ))
+                    .truncate()
+                    .frame_when_inactive(false);
+                    if ui.add_sized([ui.available_width(), 30.], row).clicked() {
+                        selected = Some(item.path.clone());
+                    }
+                }
+            });
+        if let Some(path) = selected {
+            let folder = app.local.folder.clone();
+            let ctx = ui.ctx().clone();
+            self.notice = None;
+            self.start(ui.ctx(), false, move || {
+                load(&folder, &path, &ctx).map(|saved| Finished::Selected(Box::new(saved)))
+            });
         }
     }
 
@@ -351,23 +422,27 @@ impl Panel {
             });
             return;
         }
+        let top = ui.cursor().top();
+        if let Some(error) = self.error {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        } else if let Some(message) = self.notice {
+            ui.weak(message);
+        }
+        let height = height - (ui.cursor().top() - top);
+        if self.selected.is_none() && self.captures.is_empty() {
+            self.browse(ui, app, height);
+            return;
+        }
         let page = (self.selected.is_some(), self.deleting, !self.captures.is_empty());
         ScrollArea::vertical()
             .id_salt(("complete-copies", page))
-            .max_height(height)
+            .max_height(height.max(54.))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if let Some(error) = self.error {
-                    ui.colored_label(ui.visuals().warn_fg_color, error);
-                } else if let Some(message) = self.notice {
-                    ui.weak(message);
-                }
                 if !self.captures.is_empty() {
                     self.confirm(ui, app.local.folder.clone());
                 } else if self.selected.is_some() {
                     self.inspect(ui, app);
-                } else {
-                    self.browse(ui, app);
                 }
             });
     }
@@ -384,7 +459,10 @@ impl App {
         let panel = &mut self.local.copies;
         panel.open = true;
         match captures {
-            Ok(items) => panel.captures = items,
+            Ok(items) => {
+                panel.editing = ctx.cumulative_frame_nr();
+                panel.captures = items;
+            }
             Err(e) => panel.error = Some(e),
         }
         ctx.request_repaint();
@@ -448,6 +526,7 @@ impl App {
 
     pub(in crate::app::drafts) fn open_copies(&mut self, ctx: &Context) {
         self.local.copies.open = true;
+        self.local.copies.editing = ctx.cumulative_frame_nr();
         self.local.copies.refresh(ctx, self.local.folder.clone());
     }
 

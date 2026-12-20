@@ -500,3 +500,102 @@ fn a_copy_checked_in_the_background_cannot_follow_a_change_of_destination() {
     }
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn copy_names_and_filters_are_local_and_do_not_change_the_destination_or_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"saved"});
+    app.title = "周报".into();
+    app.restore_draft();
+    app.draft.text = "内部资料".into();
+    app.draft.replies.push(("第一轮".into(), "思路".into()));
+    app.review_window_copies(&ctx);
+    draft_control(&ctx, &mut app, "副本名称");
+    let view = frame(&ctx, &mut app, vec![]);
+    let (_, name) = view.0.iter().rev().find(|(text, _)| text == "周报").unwrap();
+    click(&ctx, &mut app, name.center());
+    frame(
+        &ctx,
+        &mut app,
+        vec![key(Key::A, Modifiers::COMMAND), Event::Text("  Release 分支  ".into())],
+    );
+    draft_action(&ctx, &mut app, "确认保存");
+    draft_control(&ctx, &mut app, "对话 · Release 分支");
+    assert_eq!(app.title, "周报");
+    // An identical save is idempotent. Different snapshots of the same conversation get distinct rows.
+    for reply in ["初稿", "初稿", "二稿"] {
+        app.draft.replies[0].1 = reply.into();
+        app.review_window_copies(&ctx);
+        draft_action(&ctx, &mut app, "确认保存");
+        draft_control(&ctx, &mut app, "对话 · 周报");
+    }
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("第 2 份") && view.has("第 1 份") && !view.has("第 3 份"));
+    draft_action(&ctx, &mut app, "按副本名称筛选");
+    frame(&ctx, &mut app, vec![Event::Text("内部资料".into())]);
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("对话 · ") && view.has("没有匹配的副本"));
+    frame(
+        &ctx,
+        &mut app,
+        vec![key(Key::A, Modifiers::COMMAND), Event::Text("release ".into())],
+    );
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("对话 · 周报") && view.has("对话 · Release 分支"));
+    draft_action(&ctx, &mut app, "对话 · Release 分支");
+    draft_control(&ctx, &mut app, "第一轮");
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("来自其他对话"));
+    draft_action(&ctx, &mut app, "返回列表");
+    draft_action(&ctx, &mut app, "清空筛选");
+    draft_control(&ctx, &mut app, "对话 · 周报");
+    assert_eq!(app.draft.text, "内部资料");
+    assert_eq!(app.draft.replies[0].0, "第一轮");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn many_copies_draw_only_visible_rows_and_filter_an_old_copy_even_in_a_small_window() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"saved"});
+    app.restore_draft();
+    app.draft.replies.push(("摘要".into(), "内容".into()));
+    for n in 0..20 {
+        app.title = format!("文档 {n:02}");
+        app.review_window_copies(&ctx);
+        draft_action(&ctx, &mut app, "确认保存");
+        draft_control(&ctx, &mut app, &format!("筛选 · {} 份", n + 1));
+    }
+    let rows = |view: &View| view.0.iter().filter(|(s, _)| s.starts_with("对话 · ")).count();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!((5..20).contains(&rows(&view)));
+    let size = egui::vec2(800., 530.);
+    let compact = |app: &mut App, events| frame_at(&ctx, app, events, size);
+    for _ in 0..3 {
+        compact(&mut app, vec![]);
+    }
+    let view = compact(&mut app, vec![]);
+    assert!((1..20).contains(&rows(&view)));
+    let pos = view.get("按副本名称筛选").center();
+    for pressed in [true, false] {
+        compact(
+            &mut app,
+            vec![Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+    }
+    compact(&mut app, vec![Event::Text("文档 00".into())]);
+    let view = compact(&mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert_eq!(rows(&view), 1);
+    assert!(view.has("对话 · 文档 00"));
+    assert_eq!(app.draft.replies.len(), 1);
+    assert!(rx.try_recv().is_err());
+}

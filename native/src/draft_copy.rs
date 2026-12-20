@@ -40,6 +40,7 @@ enum Part {
 
 pub(super) struct Capture {
     header: Header,
+    name: String,
     text: String,
     replies: Vec<(String, String)>,
     files: Vec<(String, Content)>,
@@ -50,6 +51,7 @@ pub(super) struct Item {
     pub(super) title: String,
     pub(super) document: bool,
     pub(super) modified: SystemTime,
+    ordinal: Option<usize>,
 }
 
 pub(super) struct Saved {
@@ -120,6 +122,7 @@ impl Capture {
             files.push((file.name.clone(), content.clone()));
         }
         Ok(Self {
+            name: String::new(),
             header: Header {
                 version: 1,
                 title: title(name),
@@ -136,6 +139,7 @@ impl Capture {
         check_size(body, &[])?;
         let name = Path::new(path).file_name().and_then(|s| s.to_str()).unwrap_or("文件");
         Ok(Self {
+            name: String::new(),
             header: Header {
                 version: 1,
                 title: title(name),
@@ -148,8 +152,12 @@ impl Capture {
         })
     }
 
-    pub(super) fn save(self, folder: &Path) -> Result<PathBuf> {
+    pub(super) fn save(mut self, folder: &Path) -> Result<PathBuf> {
         enabled(folder)?;
+        let name = title(self.name.trim());
+        if !name.trim().is_empty() {
+            self.header.title = name;
+        }
         let mut bytes = serde_json::to_vec(&self.header).map_err(|_| UNAVAILABLE)?;
         bytes.push(b'\n');
         let attachments = self
@@ -228,10 +236,25 @@ pub(super) fn list(folder: &Path) -> Result<Vec<Item>> {
             title: info.title,
             modified,
             document: info.base.is_some(),
+            ordinal: None,
         });
     }
     enabled(folder)?;
-    items.sort_by_key(|item| std::cmp::Reverse(item.modified));
+    items.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
+    // Several windows can save under the same name in the same minute. Number those rows in creation order.
+    let mut groups = std::collections::HashMap::new();
+    for (i, item) in items.iter().enumerate() {
+        groups
+            .entry((item.document, item.title.as_str()))
+            .or_insert_with(Vec::new)
+            .push(i);
+    }
+    let duplicates: Vec<_> = groups.into_values().filter(|group| group.len() > 1).collect();
+    for group in duplicates {
+        for (n, index) in group.into_iter().rev().enumerate() {
+            items[index].ordinal = Some(n + 1);
+        }
+    }
     Ok(items)
 }
 
