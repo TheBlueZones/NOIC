@@ -198,6 +198,15 @@ impl Service {
             .env("HOME", dir.path())
             .env("TMPDIR", dir.path())
             .env("PATH", "/usr/bin:/bin")
+            // Java uses the native locale for executable and jar paths even when file.encoding is UTF-8.
+            .env(
+                "LANG",
+                if cfg!(target_os = "macos") {
+                    "en_US.UTF-8"
+                } else {
+                    "C.UTF-8"
+                },
+            )
             .env("NOIC_KROKI", &root)
             .env("KROKI_LISTEN", format!("unix://{}", socket.display()))
             .env("KROKI_SAFE_MODE", "secure")
@@ -368,7 +377,15 @@ mod tests {
     #[test]
     #[ignore = "requires the bundled JRE, Kroki, PlantUML and D2"]
     fn real_offline_gallery_and_cleanup() {
-        let mut service = Some(Service::launch(&crate::resources().join("kroki")).unwrap());
+        // Exercise every executable and jar through a path like an unpacked app on a Chinese desktop.
+        let install = tempfile::tempdir().unwrap();
+        let root = install.path().join("应用 程序");
+        std::fs::create_dir(&root).unwrap();
+        for file in std::fs::read_dir(crate::resources().join("kroki")).unwrap() {
+            let file = file.unwrap();
+            std::os::unix::fs::symlink(file.path().canonicalize().unwrap(), root.join(file.file_name())).unwrap();
+        }
+        let mut service = Some(Service::launch(&root).unwrap());
         let dir = service.as_ref().unwrap()._dir.path().to_owned();
         assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
         for &(_, engine, source) in crate::drawings::SAMPLES {
