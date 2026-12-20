@@ -373,7 +373,10 @@ def test_file_links_in_saved_and_streaming_replies(chrome_page, tmp_path, launch
                                                   "windowsVirtualKeyCode": 13, "text": "\r"})
         chrome_page.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter",
                                                   "windowsVirtualKeyCode": 13})
-        chrome_page.wait_for("view.drawer === 'files' && !$('drawer').hidden")
+        # Wait for the app's own drawer while Chromium replaces the PDF preview's document.
+        chrome_page.wait_for(f"typeof view !== 'undefined' && view.session === {c.dir.name!r} && "
+                             "view.drawer === 'files' && !$('drawer').hidden && "
+                             "Boolean(document.querySelector('#drawer .preview-pdf'))")
         assert len(launches) == before
         chrome_page.eval("view.text = null; window.beforeReload = true")
         chrome_page.call("Page.reload")
