@@ -65,15 +65,43 @@ class SnapshotConflict(SnapshotError):
                          "places. Nothing was restored, so those changes are kept.")
 
 
-def store_for(workdir: Path) -> Path:
-    """The folder's snapshot repository, shared by every session that works in it."""
+def _profile() -> Path:
     try:
         from freehand.runtime.auth import home
-        root = home()
+        return home()
     except ImportError:                              # pragma: no cover  (the runtime copied without its package)
-        root = Path.home() / ".noic"
-    key = hashlib.sha256(str(workdir.resolve()).encode("utf-8")).hexdigest()[:16]
-    return root / "snapshots" / f"{workdir.resolve().name or 'root'}-{key}"
+        return Path.home() / ".noic"
+
+
+def store_for(workdir: Path) -> Path:
+    """The folder's snapshot repository, shared by every session that works in it."""
+    folder = workdir.resolve()
+    key = hashlib.sha256(str(folder).encode("utf-8")).hexdigest()[:16]
+    return _profile() / "snapshots" / f"{folder.name or 'root'}-{key}"
+
+
+def _private_paths(workdir: Path, store: Path) -> tuple[str, ...]:
+    # A portable profile may be in the project. Cover the link and its destination, including legacy stores.
+    root, profile = workdir.resolve(), _profile()
+    paths = set()
+    lexical = Path(os.path.abspath(workdir)), Path(os.path.abspath(profile))
+    for base, path in (lexical, (root, profile.resolve()), (root, store.resolve())):
+        if not path.is_relative_to(base):
+            # A case-insensitive volume can give the same project more than one spelling.
+            prefix = Path(*path.parts[:len(base.parts)])
+            try:
+                if not prefix.samefile(base):
+                    continue
+            except OSError:
+                continue
+            base = prefix
+        # Git refuses to address a path below a symlink. Protect the link itself as well as the resolved profile.
+        for parent in reversed(path.parents):
+            if parent != base and parent.is_relative_to(base) and parent.is_symlink():
+                path = parent
+                break
+        paths.add(path.relative_to(base))
+    return tuple(sorted(p.as_posix() for p in paths if paths.isdisjoint(p.parents)))
 
 
 def ignores_case(folder: Path) -> bool:
@@ -101,10 +129,11 @@ def ignores_case(folder: Path) -> bool:
 
 class Snapshots:
     def __init__(self, session_dir: Path, workdir: Path) -> None:
-        own = session_dir / "snapshots.git"          # a session from before the shared store keeps its own
-        self.git_dir = own if (own / "HEAD").exists() else store_for(workdir)
-        self.index = session_dir / "snapshots.json"
-        self.workdir = workdir
+        # A relative NOIC_HOME belongs to the launcher. Git runs in the project, which can be elsewhere.
+        own = session_dir.absolute() / "snapshots.git"
+        self.git_dir = own if (own / "HEAD").exists() else store_for(workdir).absolute()
+        self.index = session_dir.absolute() / "snapshots.json"
+        self.workdir = workdir.absolute()
         self.disabled: str | None = None
         self._permanent_disabled = False
         self._consecutive_timeouts = 0
@@ -113,10 +142,25 @@ class Snapshots:
         self._held = 0                               # how deep this process is inside the file lock
         self._flocked = False
         self._ignore_case: bool | None = None
+        self._private = _private_paths(workdir, self.git_dir)
         home = Path.home().resolve()
-        if workdir.resolve() in (home, Path("/")):
+        if workdir.resolve() in (home, Path("/")) or "." in self._private:
             self.disabled = f"undo is off when working directly in {workdir}"
             self._permanent_disabled = True
+
+    def _private_specs(self, exclude: bool) -> list[str]:
+        if not self._private:
+            return []
+        if "." in self._private:
+            raise SnapshotError("Snapshots are unavailable at the profile root.")
+        if self._ignore_case is None:
+            self._ignore_case = ignores_case(self.workdir)
+        flags = ("exclude," if exclude else "") + ("icase," if self._ignore_case else "")
+        return [f":({flags}literal){p}" for p in self._private]
+
+    def _selection(self, *paths: str) -> tuple[str, ...]:
+        # Exclude at the Git boundary, before producing patches or finding paths to restore from older snapshots.
+        return ("--", *paths, *self._private_specs(True)) if paths or self._private else ()
 
     def _clear_stale_index_lock(self) -> None:
         try:
@@ -360,7 +404,11 @@ class Snapshots:
     def _stage(self, index: Path | None = None) -> None:
         """Use the same file selection for undo and test runs. A probe never changes future exclusions."""
         big, nested = [], []
-        for path in self._git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if self._private:
+            # An older private index can already track the profile. Drop only its index entries, never the files.
+            self._git("rm", "-qr", "--cached", "--ignore-unmatch", "-f", "--", *self._private_specs(False), index=index)
+        others = self._git("ls-files", "--others", "--exclude-standard", "-z", *self._selection(), index=index)
+        for path in others.split("\0"):
             if path.endswith("/"):
                 nested.append(path)
                 continue
@@ -379,7 +427,7 @@ class Snapshots:
         if index is not None:
             skipped.extend(big)
         exclusions = (f":(exclude,literal){p.rstrip('/')}" for p in skipped)
-        self._git("add", "-A", "--", ".", *exclusions, index=index)
+        self._git("add", "-A", *self._selection(".", *exclusions), index=index)
 
     def checkpoint_async(self, label: str, then: Any, lock: Any = None) -> threading.Event:
         """checkpoint() in a thread of its own, so a turn's first model call does not wait for it; *then* gets the
@@ -456,7 +504,7 @@ class Snapshots:
         self._check_peer_sessions(entries)
         now = self._commit("before safe restore")
         owned = sorted({p for e in entries for _, p in self._pairs(self._git(
-            "diff", "--name-status", "--no-renames", "-z", e["commit"], e["end"]))})
+            "diff", "--name-status", "--no-renames", "-z", e["commit"], e["end"], *self._selection()))})
         trees = {c: self._tree(c, owned) for c in {now, *(e[k] for e in entries for k in ("commit", "end"))}}
         out = []
         for path in owned:
@@ -529,7 +577,7 @@ class Snapshots:
 
     def review_changes(self, commit: str) -> tuple[str, list[tuple[str, str]]]:
         now = self._commit("now")
-        out = self._git("diff", "--name-status", "--no-renames", "-z", commit, now)
+        out = self._git("diff", "--name-status", "--no-renames", "-z", commit, now, *self._selection())
         return now, self._pairs(out)
 
     def _verify_review(self, review: tuple[str, str], now: str, paths: list[str] | None = None) -> None:
@@ -539,14 +587,15 @@ class Snapshots:
         # Check every selected path before the first write. Unrelated files may have changed in the meantime.
         for i in range(0, len(paths) if paths else 1, 200):
             args = [f":(literal){p}" for p in paths[i:i + 200]] if paths else []
-            if self._git("diff", "--name-only", "--no-renames", "-z", review[1], now, "--", *args, limit=1):
+            spec = self._selection(*args)
+            if self._git("diff", "--name-only", "--no-renames", "-z", review[1], now, *spec, limit=1):
                 raise SnapshotError(CHANGED)
 
     def diff(self, commit: str, to: str | None = None, max_chars: int = git_output.PATCH_CHARS,
              path: str = "", paths: list[str] | None = None) -> dict[str, Any]:
         """What changed between *commit* and *to* (the files now when None): each file with its status and line
         counts, and the unified diff (cut at *max_chars*). *path* narrows it to a file or a folder."""
-        spec = ["--", path] if path else ["--", *(f":(literal){p}" for p in paths)] if paths else []
+        spec = self._selection(path) if path else self._selection(*(f":(literal){p}" for p in paths or []))
         with self._locked():
             to = to or self._commit("now")
             status = dict(reversed(pair) for pair in self._pairs(

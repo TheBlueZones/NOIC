@@ -37,7 +37,8 @@ The feature never reruns a command or sends a diff to a model.
 
 Snapshots use the same file selection as undo. This excludes ignored files, dependency caches, large new
 files over 1 MiB and the contents of nested Git repositories. A comparison does not decide who changed a
-file. Use separate Git worktrees for independent edits.
+file. Use separate Git worktrees for independent edits. Keep the [profile](security.md) outside the project.
+If nested, the active profile is excluded from new snapshots, comparison results and restores.
 
 The service writes Git objects in the private snapshot store under `$NOIC_HOME` (default `~/.noic`).
 A temporary index keeps both the project's staging area and the undo index intact. Run records reference
@@ -51,6 +52,8 @@ There is no extra undo step or project commit. A long patch can be truncated in 
 - **测试前后文件不同** 表示执行期间发生了变化。**测试后又有修改** 表示同一轮结束时已和测试时不同。
 - 只比较快照覆盖的文件。忽略文件、新增的大文件、依赖、环境变量和外部服务都可能影响实际结果。
   旧记录、复合命令和快照丢失时可能无法核对。界面不会自动重跑测试。
+- 建议把 `NOIC_HOME` 放在项目外。若放在项目里，新快照、差异对比和恢复会跳过当前配置目录。
+  旧的快照对象和日志仍会保留，项目自身的 Git 和命令仍可读取这些文件。
 
 [Implementation](../src/freehand/checks.py) · [Integration tests](../tests/test_check_snapshots.py) ·
 [Snapshot and undo code](../src/freehand/snapshots.py)

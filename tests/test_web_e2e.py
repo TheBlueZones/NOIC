@@ -1001,6 +1001,8 @@ def test_web_e2e_find_in_the_conversation_opens_folded_work_and_the_sidebar_sear
         _press(chrome_page, "Enter", 13)
         chrome_page.wait_for("view.state && !view.state.busy && document.body.innerText.includes('All done')",
                              timeout=20)
+        # Echo only writes to stdout. The profile under this project must never appear as a turn's file edits.
+        assert not chrome_page.eval("Boolean(document.querySelector('#log .chip.files'))")
         # the turn is folded (the runs inside it stand open, for the one click that opens it)
         assert chrome_page.eval("[...document.querySelectorAll('#log > details')].every((d) => !d.open)")
         assert not chrome_page.eval("[...document.querySelectorAll('#log .step')].some((d) => d.checkVisibility())")

@@ -37,6 +37,9 @@ boundary around NOIC, and inside it every decision is the model's.
   `~/.noic/native-drafts/`. Disabling this setting stops future reads and writes and leaves prior files in place.
   Attachments and quotes in native drafts stay in memory. The private snapshot store can contain file content
   from multiple sessions. [Test comparisons](test-review.md) follow the same exclusions as undo.
+  Keep `NOIC_HOME` outside your project. If it is nested inside, new snapshots exclude the active profile,
+  and comparisons and restores skip its paths even for older snapshots. Existing objects and logs remain on
+  disk. Project Git settings are unchanged, and commands can still read those files.
 - **ChatGPT sign-in.** Desktop sign-in opens the OpenAI authorization page in the system browser on request.
   The local service receives the callback on loopback. Windows using that service share the pending sign-in.
   Dismissing the dialog keeps it running. Cancelling stops the wait but cannot undo a completed sign-in or
