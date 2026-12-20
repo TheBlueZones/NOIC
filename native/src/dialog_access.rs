@@ -33,14 +33,19 @@ impl egui::Plugin for Scope {
         let Some(tree) = &mut output.platform_output.accesskit_update else {
             return;
         };
-        if !tree.nodes.iter().any(|(_, node)| node.is_modal()) {
-            return;
-        }
-        // egui emits a complete tree each pass. Retain the top dialog and any menus it
-        // opened above it, without sending hidden transcripts to a screen reader.
         let Some(root) = tree.tree.as_ref().map(|t| t.root) else {
             return;
         };
+        // A field can disappear between a focus request and layout. AccessKit rejects an
+        // entire window update if the focus points outside egui's complete tree.
+        if tree.focus != root && !tree.nodes.iter().any(|(id, _)| *id == tree.focus) {
+            tree.focus = root;
+        }
+        if !tree.nodes.iter().any(|(_, node)| node.is_modal()) {
+            return;
+        }
+        // Retain the top dialog and any menus it opened above it, without sending
+        // hidden transcripts to a screen reader.
         let nodes: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
         let Some(window) = nodes.get(&root) else { return };
         let Some(first) = window

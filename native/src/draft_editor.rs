@@ -130,7 +130,8 @@ impl App {
                 ..begin(Page::Replies)
             });
         } else {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new(("quote-reply", index))));
+            // The transcript runs after the composer. The new field joins the system tree on the next frame.
+            self.restore_focus(egui::Id::new(("quote-reply", index)));
         }
         ctx.request_repaint();
     }

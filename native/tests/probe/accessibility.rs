@@ -13,14 +13,20 @@ fn render(ctx: &Context, app: &mut App, events: Vec<Event>, focused: bool) -> Tr
         events,
         ..Default::default()
     };
-    ctx.run(input, |ctx| {
-        app.updates(ctx);
-        app.preference_keys(ctx);
-        app.workspace(ctx);
-    })
-    .platform_output
-    .accesskit_update
-    .expect("requested platform tree")
+    let tree = ctx
+        .run(input, |ctx| {
+            app.updates(ctx);
+            app.preference_keys(ctx);
+            app.workspace(ctx);
+        })
+        .platform_output
+        .accesskit_update
+        .expect("requested platform tree");
+    assert!(
+        tree.nodes.iter().any(|(id, _)| *id == tree.focus),
+        "system focus must name a current node"
+    );
+    tree
 }
 
 fn activate(target: NodeId) -> Event {
@@ -69,8 +75,30 @@ fn icon_controls_have_meaningful_names_and_support_system_actions() {
     let quote = button(&tree, "引用全文");
     draw(&ctx, &mut app, vec![activate(quote)]);
     assert_eq!(app.draft.replies[0].0, "The illustration is ready.");
+    let editing = draw(&ctx, &mut app, vec![Event::Text("Reply".into())]);
+    assert!(
+        editing
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == editing.focus && n.label() == Some("回复引用 1"))
+    );
+    assert_eq!(app.draft.replies[0].1, "Reply");
     assert_eq!(app.draft.text, "Do not submit");
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_hidden_control_cannot_leave_a_dangling_system_focus() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    let main = draw(&ctx, &mut app, vec![]);
+    button(&main, "搜索对话");
+    // A requested field can disappear on a resize or navigation before the next paint.
+    app.restore_focus(egui::Id::new(("quote-reply", 0usize)));
+    let tree = draw(&ctx, &mut app, vec![]);
+    assert_eq!(tree.focus, tree.tree.unwrap().root);
 }
 
 #[test]
