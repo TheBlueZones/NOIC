@@ -161,7 +161,13 @@ def test_folder_view_handles_broken_looping_and_internal_links(client, tmp_path)
     assert [f["symlink"] for f in data["items"]] == [True, False, True]
     assert get(client, "files", sid, path="nested")[1]["items"][0]["name"] == "file.txt"
     assert get(client, "files", sid, path="bad")[0] in (403, 404)
-    assert get(client, "document", sid, path="bad")[0] in (403, 404)
+    for loop in ("bad", "bad/sub.txt"):
+        assert get(client, "document", sid, path=loop)[0] == 403
+        assert post(client, "document", sid, path=loop, text="draft", create=True)[0] == 403
+    assert (root / "bad").is_symlink()
+    assert get(client, "document", sid, path="removed.txt")[0] == 409
+    assert post(client, "document", sid, path="notes/new.txt", text="draft", create=True)[0] == 200
+    assert (root / "notes" / "new.txt").read_text() == "draft"
 
 
 def test_edit_text_keeps_encoding_mode_and_refuses_previous_revision(client):

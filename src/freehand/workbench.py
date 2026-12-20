@@ -49,7 +49,11 @@ def inside(root: Path, raw: str = ".", exists: bool = True) -> Path:
     require(isinstance(raw, str) and not any(ord(c) < 32 for c in raw), "Invalid path.")
     root = root.resolve()
     try:
-        path = (root / raw).resolve()
+        # Python 3.13+ leaves loops unresolved in non-strict mode. Only a missing path can name a new file.
+        try:
+            path = (root / raw).resolve(strict=True)
+        except FileNotFoundError:
+            path = (root / raw).resolve()
     except (OSError, RuntimeError) as e:
         raise WorkbenchError("That path could not be resolved.", 403) from e
     require(path == root or root in path.parents, "That path is outside this working folder.", 403)
