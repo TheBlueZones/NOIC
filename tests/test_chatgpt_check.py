@@ -210,3 +210,43 @@ def test_model_check_does_not_read_a_login_for_an_unconfigured_account(client, a
 
     monkeypatch.setattr(client.hub.chatgpt_check, "offer", never)
     assert offer(client) is None
+
+
+def test_a_slow_unterminated_event_obeys_the_deadline_between_socket_reads(monkeypatch):
+    class Drip(io.RawIOBase):
+        reads = 0
+
+        def readable(self):
+            return True
+
+        def readinto(self, b):
+            self.reads += 1
+            if self.reads > 20:
+                return 0
+            b[0] = 32
+            return 1
+
+    raw = Drip()
+    monkeypatch.setattr(chatgpt_check, "time", SimpleNamespace(monotonic=lambda: raw.reads))
+    with io.BufferedReader(raw) as stream, pytest.raises(TimeoutError):
+        list(chatgpt_check._lines(stream, 3.5))
+    assert raw.reads == 4
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 43, 1024])
+def test_read_events_across_utf8_line_and_record_boundaries(size):
+    class Fragments(io.BytesIO):
+        def read1(self, limit):
+            return super().read1(min(limit, size))
+
+    content = ": 检查\r\nevent: test\ndata: 第一行\ndata: 第二行\n\ndata: 尾行".encode()
+    with Fragments(content) as stream:
+        assert list(chatgpt_check._lines(stream, float("inf"))) == content.splitlines(keepends=True)
+
+
+def test_do_not_parse_a_line_truncated_at_the_response_size_limit(client, account):
+    answer = answered().read().rstrip(b"\n")
+    padding = b":" + b"x" * (1024 * 1024 - len(answer) - 2) + b"\n"
+    account.response = lambda: io.BytesIO(padding + answer + b" invalid\n\n")
+    assert client.request(ROUTE, offer(client))[1] == {"status": "unexpected"}
+    assert len(account.calls) == 1

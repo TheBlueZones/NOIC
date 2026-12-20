@@ -27,16 +27,27 @@ def open_response(request: urllib.request.Request, *, timeout: float):
 
 
 def _lines(response, end: float) -> Iterable[bytes]:
-    # A trickle of SSE keepalives should not keep the check or a service upgrade waiting indefinitely.
+    # readline() can keep reading forever if bytes arrive regularly without a newline.
     remaining = 1024 * 1024
-    while remaining > 0:
-        line = response.readline(remaining)
+    partial = bytearray()
+    while remaining:
+        chunk = response.read1(min(16384, remaining))
         if time.monotonic() > end:
             raise TimeoutError
-        if not line:
+        if not chunk:
+            if partial:
+                yield bytes(partial)
             return
-        remaining -= len(line)
-        yield line
+        remaining -= len(chunk)
+        start = 0
+        while (newline := chunk.find(b"\n", start)) >= 0:
+            partial.extend(chunk[start:newline + 1])
+            yield bytes(partial)
+            partial.clear()
+            start = newline + 1
+        partial.extend(chunk[start:])
+    # Artificial EOF could turn the prefix of an oversized event into a valid completed response.
+    raise providers.StreamInterrupted("connection check exceeded the response limit")
 
 
 def _reply(model: str, token: str) -> bool:
