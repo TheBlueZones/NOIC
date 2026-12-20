@@ -1035,24 +1035,6 @@ def cmd_web(args: argparse.Namespace) -> int:
     return 0
 
 
-def _dir_bytes(path: Path) -> int:
-    total = 0
-    if not path.exists():
-        return 0
-    if path.is_file():
-        try:
-            return path.stat().st_size
-        except OSError:
-            return 0
-    for root, _, files in os.walk(path):
-        for name in files:
-            try:
-                total += (Path(root) / name).stat().st_size
-            except OSError:
-                pass
-    return total
-
-
 def _fmt_bytes(n: int) -> str:
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -1118,20 +1100,29 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     clip = ("osascript" if sys.platform == "darwin" else shutil.which("wl-paste") or shutil.which("xclip") or "none")
     row(True, "tools", f"editor={editor}, clipboard={clip}, node={'yes' if shutil.which('node') else 'no'}")
     # 5. Disk usage under ~/.noic
-    sizes = {name: _dir_bytes(home / name) for name in ("sessions", "trace", "snapshots", "trash", "web.log")}
+    from freehand import local_storage as storage
+    names = ("sessions", "trace", "snapshots", "trash", "web.log", "native-drafts")
+    sizes = {name: storage.size(home / name) for name in names}
     total = sum(sizes.values())
     parts = ", ".join(f"{k} {_fmt_bytes(v)}" for k, v in sizes.items() if v)
     detail = f"{_fmt_bytes(total)} ({parts})" if parts else "0 B (empty)"
-    row(None if total > 1_000_000_000 else True, "disk", detail + (" — run `noic gc`" if total > 1e9 else ""))
+    row(None if total > 1_000_000_000 else True, "disk", detail + (" — try `noic gc --dry-run`" if total > 1e9 else ""))
+    text_count, copies = storage.drafts(home)
+    if text_count or copies:
+        row(True, "local drafts", f"{text_count} text, {copies} complete — manage in desktop Settings → Drafts")
     return 0 if ok else 1
 
 
 def cmd_gc(args: argparse.Namespace) -> int:
     """Reclaim disk space under ~/.noic (old trash, orphan traces, stale snapshots, rotated logs, old outputs)."""
+    import math
     from contextlib import nullcontext
-    from freehand import session
+    from freehand import local_storage as storage, session
     home = auth.home()
-    cutoff = time.time() - max(0.0, float(args.days)) * 86400.0
+    if not math.isfinite(args.days) or args.days < 0:
+        print("--days must be a finite, non-negative number.", file=sys.stderr)
+        return 2
+    cutoff = time.time() - args.days * 86400.0
     dry = bool(args.dry_run)
     freed = 0
     actions: list[str] = []
@@ -1140,17 +1131,17 @@ def cmd_gc(args: argparse.Namespace) -> int:
 
     def remove(path: Path, label: str) -> bool:
         nonlocal freed, failed
-        size = path.lstat().st_size if path.is_symlink() else _dir_bytes(path)
-        if not dry:
-            try:
-                if path.is_dir() and not path.is_symlink():
-                    shutil.rmtree(path)
-                else:
-                    path.unlink(missing_ok=True)
-            except OSError as exc:
-                print(f"Could not remove {label}: {exc.strerror or type(exc).__name__}", file=sys.stderr)
-                failed = True
+        if not storage.inside(path):
+            return False
+        try:
+            selected = path.lstat()
+            size = storage.size(path)
+            if not dry and not storage.remove(path, selected):
                 return False
+        except OSError as exc:
+            print(f"Could not remove {label}: {exc.strerror or type(exc).__name__}", file=sys.stderr)
+            failed = True
+            return False
         freed += size
         actions.append(f"  {'would remove' if dry else 'removed'} {label} ({_fmt_bytes(size)})")
         return True
@@ -1159,8 +1150,11 @@ def cmd_gc(args: argparse.Namespace) -> int:
     trash = home / "trash"
     trashed_ids: set[str] = set()
     with nullcontext() if dry else session.trash_lock():
-        if trash.is_dir() and not trash.is_symlink():
+        if storage.directory(trash):
             for entry in sorted(trash.iterdir()):
+                if not storage.directory(entry):
+                    trashed_ids.add(entry.name)
+                    continue
                 try:
                     try:
                         trashed_at = (entry / session.TRASHED_AT).lstat().st_mtime
@@ -1178,45 +1172,58 @@ def cmd_gc(args: argparse.Namespace) -> int:
                     trashed_ids.add(head)
         # 2. Orphaned traces (session deleted)
         sess_dir = session.sessions_dir()
-        known_ids = {d.name for d in sess_dir.iterdir() if d.is_dir()} if sess_dir.is_dir() else set()
+        known_ids = {d.name for d in sess_dir.iterdir()} if storage.directory(sess_dir) else set()
         known_ids |= trashed_ids
         trace_root = home / "trace"
-        if trace_root.is_dir() and not trace_root.is_symlink() and not trash.is_symlink():
+        if storage.directory(trace_root) and not trash.is_symlink() and not sess_dir.is_symlink():
             for entry in sorted(trace_root.iterdir()):
-                if entry.is_dir() and entry.name not in known_ids:
+                if storage.directory(entry) and entry.name not in known_ids:
                     remove(entry, f"trace/{entry.name} (orphaned)")
     # 3. Large tool outputs in sessions older than --days
-    if sess_dir.is_dir():
+    if storage.directory(sess_dir):
         for entry in sorted(sess_dir.iterdir()):
             out_dir = entry / "log" / "outputs"
-            if not out_dir.is_dir():
+            state = entry / ".state"
+            if not storage.inside(out_dir) or not storage.directory(out_dir) or state.is_symlink():
                 continue
-            try:
-                mtime = (entry / ".state" / "meta.json").stat().st_mtime if (
-                    entry / ".state" / "meta.json").exists() else entry.stat().st_mtime
-            except OSError:
-                continue
-            if mtime < cutoff and any(out_dir.iterdir()):
-                remove(out_dir, f"sessions/{entry.name}/log/outputs")
-    # 4. Stale snapshot repos (workdir gone) + git gc --auto on active ones
-    snaps = home / "snapshots"
-    if snaps.is_dir():
-        for repo in sorted(snaps.iterdir()):
-            if not repo.is_dir():
-                continue
-            wf = repo / "workdir"
-            if wf.is_file():
-                target = Path(wf.read_text(encoding="utf-8", errors="replace").strip())
-                # An unmounted drive looks like a deleted project, so the repo also has to be old.
-                if not target.exists() and repo.stat().st_mtime < cutoff:
-                    remove(repo, f"snapshots/{repo.name} (missing workdir)")
+            with storage.idle(state / "session.lock") as idle:
+                if not idle:
                     continue
-            if not dry and shutil.which("git") and (repo / "HEAD").exists():
-                subprocess.run(["git", f"--git-dir={repo}", "gc", "--auto", "--quiet"],
-                               capture_output=True, timeout=60)
-    # 5. Rotated web.log.*
+                try:
+                    meta = state / "meta.json"
+                    if meta.is_symlink():
+                        continue
+                    mtime = (meta if storage.regular(meta) else entry).stat().st_mtime
+                    if mtime < cutoff and any(out_dir.iterdir()):
+                        remove(out_dir, f"sessions/{entry.name}/log/outputs")
+                except OSError:
+                    continue
+    # 4. A missing drive looks like a deleted project. Keep recent stores and unreadable or ambiguous markers.
+    snaps = home / "snapshots"
+    if storage.directory(snaps):
+        for repo in sorted(snaps.iterdir()):
+            if not storage.directory(repo):
+                continue
+            with storage.idle(repo / "freehand.lock") as idle:
+                if not idle:
+                    continue
+                target = storage.workdir(repo)
+                if target is None:
+                    continue
+                try:
+                    target.stat()
+                except FileNotFoundError:
+                    if repo.stat().st_mtime < cutoff:
+                        remove(repo, f"snapshots/{repo.name} (missing workdir)")
+                except OSError:
+                    continue
+                else:
+                    if not dry:
+                        storage.maintain(repo, target)
+    # 5. Only numbered rotations belong to the daemon. Never remove a directory or an unrelated web.log.* file.
     for old_log in sorted(home.glob("web.log.*")):
-        remove(old_log, old_log.name)
+        if old_log.name.removeprefix("web.log.").isdecimal() and storage.regular(old_log):
+            remove(old_log, old_log.name)
 
     if actions:
         print("\n".join(actions))

@@ -662,16 +662,15 @@ def test_failed_trash_cleanup_preserves_its_trace_and_does_not_report_freed_spac
     trace = isolated_home / "trace" / folder.name
     trace.mkdir(parents=True)
     (trace / "turns").write_text("keep")
-    real = shutil.rmtree
+    from freehand import local_storage
+    real = local_storage.remove
 
     def denied(path, *args, **kwargs):
         if path == trashed:
-            if kwargs.get("ignore_errors"):
-                return
             raise PermissionError("read only")
         return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(shutil, "rmtree", denied)
+    monkeypatch.setattr(local_storage, "remove", denied)
     assert cli.main(["gc", "--days", "0"]) == 1
     out = capsys.readouterr()
     assert (trace / "turns").read_text() == "keep"
