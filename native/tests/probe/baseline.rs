@@ -43,9 +43,40 @@ impl App {
                 self.probe.step = 3;
                 println!("NOICBENCHOK");
                 io::stdout().flush().unwrap();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             _ => {}
+        }
+        // SSE can beat the POST response. Measure the first reply immediately, but let the send
+        // settle before closing so that the real unsaved-draft guard never intercepts the probe.
+        if self.probe.step == 3 && self.pending.is_none() {
+            self.probe.step = 4;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}
+
+#[test]
+fn measured_reply_and_permission_to_close_are_separate() {
+    fn step(ctx: &egui::Context, app: &mut App) -> bool {
+        let out = ctx.run(Default::default(), |ctx| app.baseline(ctx));
+        out.viewport_output
+            .values()
+            .any(|v| v.commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::Close)))
+    }
+
+    for late_ack in [true, false] {
+        let ctx = egui::Context::default();
+        let (mut app, _requests, _updates, _dir) = crate::app::tests::test_app(&ctx);
+        app.probe.step = 2;
+        app.pending = late_ack.then(|| Pending::Message(Vec::new()));
+        assert!(!step(&ctx, &mut app));
+        app.chat.messages.push(Message::Assistant("NOICBENCHOK".into(), vec![]));
+        assert_eq!(step(&ctx, &mut app), !late_ack);
+        if late_ack {
+            assert_eq!(app.probe.step, 3);
+            assert!(!step(&ctx, &mut app));
+            app.pending = None;
+            assert!(step(&ctx, &mut app));
         }
     }
 }
