@@ -840,6 +840,7 @@ impl App {
                 }
             });
         }
+        let login = self.home["ready"] == false && self.chat.state.is_null();
         let keys = if self.loading {
             if self.home.is_null() {
                 "正在连接本地服务…"
@@ -856,6 +857,14 @@ impl App {
             }
         } else if self.recovering {
             "正在恢复连接，可继续编辑草稿"
+        } else if needs_trust {
+            "请先选择是否加载项目指令"
+        } else if login {
+            if matches!(text(&self.home["login_method"]), "" | "chatgpt") {
+                "登录后可发送 · Shift+Enter 换行"
+            } else {
+                "连接模型后可发送 · Shift+Enter 换行"
+            }
         } else if self.chat.busy() {
             if cfg!(target_os = "macos") {
                 "Enter 补充 · ⌘Enter 排队 · Shift+Enter 换行"
@@ -931,7 +940,6 @@ impl App {
                     ui.ctx().request_repaint();
                 }
                 shortcut = composer_enter(ui.ctx(), input_id, focused).or(shortcut);
-                let login = self.home["ready"] == false && self.chat.state.is_null();
                 let editable = self.pending.is_none() && !self.loading && self.editor.is_none();
                 let busy = self.chat.state["busy"] == true;
                 let hint = if busy {
@@ -990,7 +998,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if busy {
                             let enabled = editable && !self.disconnected && self.chat.state["stopping"] != true;
-                            if composer_button(ui, enabled, true)
+                            if composer_button(ui, enabled, ComposerAction::Stop)
                                 .on_hover_text("停止当前任务")
                                 .clicked()
                             {
@@ -998,8 +1006,12 @@ impl App {
                             }
                         }
                         if !busy || has_content {
-                            let label = if login { "登录后发送" } else { keys };
-                            if composer_button(ui, can_send, false).on_hover_text(label).clicked() {
+                            let action = if login {
+                                ComposerAction::ConnectionHelp
+                            } else {
+                                ComposerAction::Send
+                            };
+                            if composer_button(ui, can_send, action).on_hover_text(keys).clicked() {
                                 shortcut = Some(Submit::Steer);
                             }
                         }
@@ -1033,7 +1045,7 @@ impl App {
         let window = state["context_window"].as_u64().unwrap_or_default();
         ui.horizontal(|ui| {
             let info = used > 0 && window > 0;
-            let trial = self.home["ready"] == false && self.chat.state.is_null() && !self.loading;
+            let trial = login && !self.loading;
             let width = (ui.available_width() - if info || trial { 98. } else { 0. }).max(1.);
             ui.allocate_ui(vec2(width, 15.), |ui| {
                 if self
@@ -1430,10 +1442,20 @@ fn composer_enter(ctx: &Context, input: egui::Id, focused: bool) -> Option<Submi
     })
 }
 
-fn composer_button(ui: &mut Ui, enabled: bool, stop: bool) -> egui::Response {
+enum ComposerAction {
+    Send,
+    Stop,
+    ConnectionHelp,
+}
+
+fn composer_button(ui: &mut Ui, enabled: bool, action: ComposerAction) -> egui::Response {
     let p = ripple::palette(ui);
-    // A release over the newly swapped control must not trigger the opposite action.
-    let label = if stop { "停止" } else { "发送" };
+    // An assistive action or pointer release meant for connection help must never send a draft.
+    let label = match action {
+        ComposerAction::Send => "发送",
+        ComposerAction::Stop => "停止",
+        ComposerAction::ConnectionHelp => "查看连接提示",
+    };
     let response = ui
         .push_id(label, |ui| {
             ui.add_enabled(
@@ -1453,7 +1475,7 @@ fn composer_button(ui: &mut Ui, enabled: bool, stop: bool) -> egui::Response {
     };
     ui.painter().rect_filled(response.rect, 9, fill);
     let center = response.rect.center();
-    if stop {
+    if matches!(action, ComposerAction::Stop) {
         ui.painter()
             .rect_filled(egui::Rect::from_center_size(center, vec2(8., 8.)), 1, ink);
     } else {

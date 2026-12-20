@@ -230,3 +230,24 @@ fn shortcuts_follow_whether_the_composer_can_send_during_startup_and_reconnectio
     assert_eq!(app.draft.text, "还没收到回执");
     assert_eq!(rx.try_iter().filter(|(_, a)| matches!(a, Action::Send(..))).count(), 1);
 }
+
+#[test]
+fn a_first_draft_explains_what_blocks_sending_until_the_connection_is_ready() {
+    for (method, hint) in [("chatgpt", "登录后可发送"), ("openai", "连接模型后可发送")] {
+        let ctx = Context::default();
+        let (mut app, rx, tx, _dir) = test_app(&ctx);
+        app.home = json!({"ready":false, "login_method":method});
+        app.draft.text = "still private".into();
+        frame(&ctx, &mut app, vec![]);
+        let view = frame(&ctx, &mut app, vec![]);
+        assert!(view.has(hint) && view.has("Shift+Enter 换行") && !view.has("Enter 发送"));
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
+        frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(app.error, LOGIN_HINT);
+        tx.send((0, Update::Overview(json!({"ready":true})))).unwrap();
+        let ready = frame(&ctx, &mut app, vec![]);
+        assert!(ready.has("Enter 发送") && !ready.has(hint));
+        assert_eq!(app.draft.text, "still private");
+        assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
+    }
+}

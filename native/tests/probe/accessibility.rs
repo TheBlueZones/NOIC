@@ -318,3 +318,20 @@ fn a_result_can_arrive_before_the_send_receipt_or_from_a_shared_terminal() {
     tx.send((0, Update::Event(shared(true)))).unwrap();
     assert_eq!(announcements(&draw(&ctx, &mut app, vec![])), ["其他窗口的任务已结束"]);
 }
+
+#[test]
+fn switching_from_connection_help_to_send_invalidates_an_old_assistive_click() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":false,"login_method":"chatgpt"});
+    app.draft.text = "still editing".into();
+    draw(&ctx, &mut app, vec![]);
+    let tree = draw(&ctx, &mut app, vec![]);
+    let hint = button(&tree, "查看连接提示");
+    app.home = json!({"ready":true});
+    let connected = draw(&ctx, &mut app, vec![activate(hint)]);
+    assert_ne!(button(&connected, "发送"), hint);
+    assert!(app.pending.is_none() && rx.try_recv().is_err());
+    assert_eq!(app.draft.text, "still editing");
+}

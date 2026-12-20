@@ -114,7 +114,8 @@ fn compact_trust_and_the_entire_composer_fit_together_and_use_disambiguated_name
     let size = vec2(533., 353.);
     frame_at(&ctx, &mut app, vec![], size);
     let view = frame_at(&ctx, &mut app, vec![], size);
-    let hint = view.get("Enter 发送 · Shift+Enter 换行");
+    assert!(!view.has("Enter 发送"));
+    let hint = view.get("请先选择是否加载项目指令");
     assert!(hint.bottom() < size.y, "{hint:?}");
     assert!(view.get("信任并加载").top() > 0.);
     assert!(view.has("work/海棠"));
