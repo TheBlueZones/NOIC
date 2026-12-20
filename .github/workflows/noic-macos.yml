@@ -110,8 +110,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c NOIC-*.zip.sha256
-          gh release create "$GITHUB_REF_NAME" NOIC-*.zip NOIC-*.zip.sha256 \
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#noic-v}
+          package="NOIC-${version%%+*}-macos-arm64.zip"
+          digest=$(sha256sum "$package")
+          test "$digest" = "$(cat "$package.sha256")"
+          sha256sum -c "$package.sha256"
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          notes="$RUNNER_TEMP/noic-preview.md"
+          {
+            echo 'Apple 芯片 Mac 测试版。内置 D2 需要 macOS 13 或更高版本。使用临时签名，未经 Apple 公证。'
+            echo
+            echo '1. 升级前先保存编辑，等待运行中的任务结束，再退出旧版本。'
+            echo '2. 将 ZIP 和校验文件下载到同一目录。在该目录打开终端，核对下载内容。'
+            echo
+            printf '   ```sh\n   shasum -a 256 -c %s.sha256\n   ```\n\n' "$package"
+            echo '3. 看到 `OK` 后解压，把完整的 `NOIC.app` 移入「应用程序」。打开新对话可选「免登录体验」。'
+            echo
+            printf 'SHA-256  `%s`\n\n' "${digest%% *}"
+            printf '[安装与自检](%s/blob/%s/native/README.md#安装与自检) · ' "$repo" "$GITHUB_REF_NAME"
+            printf '[构建记录](%s/actions/runs/%s) · ' "$repo" "$GITHUB_RUN_ID"
+            printf '[分发前核对第三方声明](%s/blob/%s/native/NOTICE.md)\n' "$repo" "$GITHUB_REF_NAME"
+          } > "$notes"
+          gh release create "$GITHUB_REF_NAME" "$package" "$package.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
-            --title "NOIC ${GITHUB_REF_NAME#noic-v} · macOS Apple Silicon" \
-            --notes "原生客户端测试包。使用临时签名，未经 Apple 公证。仅供本地验证，分发前请核对 native/NOTICE.md。"
+            --title "NOIC $version · macOS Apple Silicon" --notes-file "$notes"

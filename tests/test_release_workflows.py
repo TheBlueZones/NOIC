@@ -1,7 +1,11 @@
 """Publishing must validate the release ref, not rely on an unrelated green main build."""
 from pathlib import Path
+import hashlib
 import json
+import os
 import re
+import subprocess
+import textwrap
 
 import pytest
 
@@ -287,3 +291,40 @@ def test_mac_archive_is_extracted_verified_and_run_from_an_empty_profile_before_
     for token in steps:
         cursor = build.index(token, cursor) + len(token)
     assert 'profile=$(mktemp -d' in build and 'folder="$stage/安装 检查"' in build
+
+
+@pytest.mark.parametrize("suffix", ["", "+build.2"])
+def test_preview_draft_pins_installation_notes_and_both_assets_to_the_same_build(tmp_path, suffix):
+    workflow = (WORKFLOWS / "noic-macos.yml").read_text()
+    script = textwrap.dedent(job(workflow, "draft").split("run: |\n", 1)[1])
+    # Exercise the Linux shell step offline. The macOS test runner ships shasum instead of sha256sum.
+    stub = """
+    gh() { printf '%s\\n' "$@" > arguments; }
+    if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+    """
+    tag = f"noic-v{__version__}{suffix}"
+    env = dict(PATH=os.defpath, GITHUB_REF_NAME=tag, GITHUB_SERVER_URL="https://github.com",
+               GITHUB_REPOSITORY="sample/noic", GITHUB_RUN_ID="1234", RUNNER_TEMP=str(tmp_path))
+
+    def run():
+        return subprocess.run(["bash", "-eu", "-c", stub + script], env=env, cwd=tmp_path).returncode
+
+    archive = f"NOIC-{__version__}-macos-arm64.zip"
+    checksum = archive + ".sha256"
+    payload = b"preview"
+    digest = hashlib.sha256(payload).hexdigest()
+    (tmp_path / archive).write_bytes(payload)
+    (tmp_path / checksum).write_text(f"{digest}  {archive}\n")
+    # An extra archive must not become a release asset through a wildcard.
+    (tmp_path / "NOIC-old.zip").write_bytes(payload)
+    assert run() == 0
+    args = (tmp_path / "arguments").read_text().splitlines()
+    assert args[:5] == ["release", "create", tag, archive, checksum] and "NOIC-old.zip" not in args
+    notes = Path(args[args.index("--notes-file") + 1]).read_text(encoding="utf-8")
+    for token in (digest, f"shasum -a 256 -c {checksum}", "未经 Apple 公证", "免登录体验",
+                  f"sample/noic/blob/{tag}/native/README.md", "sample/noic/actions/runs/1234"):
+        assert token in notes
+    (tmp_path / "arguments").unlink()
+    for invalid in [f"{digest}  NOIC-old.zip\n", f"{'0' * 64}  {archive}\n"]:
+        (tmp_path / checksum).write_text(invalid)
+        assert run() != 0 and not (tmp_path / "arguments").exists()
