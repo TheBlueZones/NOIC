@@ -3,9 +3,15 @@ use super::*;
 use egui::{Event, Modifiers, PointerButton, Pos2};
 use std::path::Path;
 
+#[path = "draft_race.rs"]
+mod race;
+
 #[derive(Default)]
 pub(in crate::app) struct Tour {
     next: usize,
+    skipped: usize,
+    clicks: usize,
+    views: usize,
     submitted: usize,
     events: Vec<Event>,
     drops: Vec<egui::DroppedFile>,
@@ -59,6 +65,7 @@ enum Step {
     AttachmentCount(usize),
     RemoveAttachment(&'static str),
     ReviewPictures(usize),
+    Race(race::Check),
     Workspace,
     AwaitFolder,
     ContinueChat,
@@ -580,6 +587,8 @@ impl App {
         let attachments = std::env::var("NOIC_UI_TOUR").as_deref() == Ok("attachments");
         let steps = match std::env::var("NOIC_UI_TOUR").as_deref() {
             Ok("attachments") => ATTACHMENTS,
+            Ok("draft-writer") => race::WRITER,
+            Ok("draft-reader") => race::READER,
             Ok("evidence") => EVIDENCE,
             _ => STEPS,
         };
@@ -590,20 +599,22 @@ impl App {
             if tour.next == steps.len() {
                 std::fs::write(Path::new(dir).join("tour.ok"), "OK").unwrap();
                 tour.next += 1;
-                let clicks = steps
-                    .iter()
-                    .filter(|s| matches!(s, Click(_) | ClickFirst(_) | RightClick(_) | RemoveAttachment(_)))
-                    .count();
-                let views = steps.iter().filter(|s| matches!(s, Shot(_, _))).count();
                 eprintln!(
-                    "UI walk: {} steps including {clicks} clicks and {views} views OK",
-                    steps.len()
+                    "UI walk: {} steps including {} clicks and {} views OK",
+                    steps.len() - tour.skipped,
+                    tour.clicks,
+                    tour.views
                 );
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
         match *step {
+            Race(check) => {
+                if !check.run(ctx, Path::new(dir), tour, &self.draft, &self.local) {
+                    return;
+                }
+            }
             AwaitFolder => {
                 assert!(self.cwd.is_some() && self.chat.state.is_null());
                 if self.home["trust"] != false {
@@ -1080,6 +1091,7 @@ impl App {
                         );
                     }
                     if std::env::var_os("NOIC_TOUR_QUICK").is_some() {
+                        tour.skipped += 1;
                         tour.next += 1;
                         return;
                     }
@@ -1104,6 +1116,7 @@ impl App {
                     };
                     crate::drawings::save_png(&image, &Path::new(dir).join(format!("{name}.png"))).unwrap();
                     tour.capturing = false;
+                    tour.views += 1;
                     tour.settle_until = None;
                 } else if matches!(step, RightClick(_)) {
                     tour.events.push(Event::PointerMoved(*pos));
@@ -1122,6 +1135,9 @@ impl App {
                     tour.press = Some(*pos);
                 }
             }
+        }
+        if matches!(step, Click(_) | ClickFirst(_) | RightClick(_) | RemoveAttachment(_)) {
+            tour.clicks += 1;
         }
         tour.retries = 0;
         tour.next += 1;

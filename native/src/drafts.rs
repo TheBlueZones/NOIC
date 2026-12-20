@@ -7,6 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const INTERVAL: Duration = Duration::from_millis(450);
+const RETRY_MS: [u64; 5] = [40, 80, 160, 320, 640];
+const BUSY: &str = "草稿正在写入，请稍后再试";
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const UNAVAILABLE: &str = "本机草稿不可用，请在退出前复制正文";
 const CONFLICT: &str = "草稿有冲突";
@@ -44,6 +46,7 @@ pub(super) struct Drafts {
     // Choices stay in this window. A different draft restored from disk never inherits them.
     choices: std::collections::HashMap<String, ([u8; 32], models::Parked)>,
     pending: Option<Instant>,
+    retries: usize,
     restored: bool,
     enabled: bool,
     warning: Option<&'static str>,
@@ -104,7 +107,7 @@ fn lock(folder: &Path) -> Result<fs::File, &'static str> {
         return Err(UNAVAILABLE);
     }
     local_state::try_lock(&folder.join(".lock")).map_err(|error| match error.kind() {
-        io::ErrorKind::WouldBlock => "草稿正在写入，请稍后再试",
+        io::ErrorKind::WouldBlock => BUSY,
         _ => UNAVAILABLE,
     })
 }
@@ -152,6 +155,7 @@ impl Drafts {
             current: None,
             choices: Default::default(),
             pending: None,
+            retries: 0,
             restored: false,
             warning: None,
             review: None,
@@ -237,18 +241,31 @@ impl Drafts {
     pub(super) fn edited(&mut self) {
         if self.current.is_some() {
             self.restored = false;
-            self.pending.get_or_insert_with(Instant::now);
+            if self.pending.is_none() {
+                self.pending = Some(Instant::now() + INTERVAL);
+                self.retries = 0;
+            }
         }
     }
 
     pub(super) fn tick(&mut self, ctx: &Context, text: &str) {
-        if let Some(start) = self.pending {
-            let left = INTERVAL.saturating_sub(start.elapsed());
-            if left.is_zero() || !ctx.input(|i| i.focused) {
-                self.flush(text);
-            } else {
-                ctx.request_repaint_after(left);
-            }
+        let Some(deadline) = self.pending else { return };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if !left.is_zero() && (self.retries > 0 || ctx.input(|i| i.focused)) {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        // Never block the UI on a different window. Re-enter the same compare-and-replace with the
+        // current text after a short delay, even if the window no longer has keyboard focus.
+        self.flush(text);
+        if self.warning == Some(BUSY)
+            && let Some(&ms) = RETRY_MS.get(self.retries)
+        {
+            let delay = Duration::from_millis(ms);
+            self.pending = Some(Instant::now() + delay);
+            self.retries += 1;
+            self.warning = None;
+            ctx.request_repaint_after(delay);
         }
     }
 
@@ -458,6 +475,75 @@ mod tests {
         assert_eq!(open().1, "second");
         second.flush("");
         assert_eq!(open().1, "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_busy_autosave_retries_the_latest_text_and_rechecks_the_disk_and_opt_out() {
+        let ctx = Context::default();
+        for change in ["same", "other window", "disabled", "switch"] {
+            let home = tempfile::tempdir().unwrap();
+            let mut local = Drafts::new(home.path());
+            local.bind("one".into(), &mut Draft::default());
+            let path = draft_path(&local.folder, "one");
+            let held = lock(&local.folder).unwrap();
+            local.edited();
+            local.pending = Some(Instant::now() - INTERVAL);
+            local.tick(&ctx, "first");
+            assert!(local.pending.is_some() && local.unsaved("first"));
+            assert!(!path.exists());
+            if change == "other window" {
+                fs::write(&path, "theirs").unwrap();
+            } else if change == "disabled" {
+                fs::write(local.folder.join("off"), "").unwrap();
+            } else if change == "switch" {
+                local.bind("two".into(), &mut Draft::default());
+            }
+            drop(held);
+            if let Some(start) = local.pending.as_mut() {
+                *start -= Duration::from_secs(5);
+            }
+            local.tick(&ctx, "latest");
+            assert!(local.pending.is_none());
+            match change {
+                "same" => assert_eq!(read(&path).unwrap(), "latest"),
+                "other window" => {
+                    assert_eq!(read(&path).unwrap(), "theirs");
+                    assert_eq!(local.hint("latest"), Some(CONFLICT));
+                }
+                "disabled" => {
+                    assert!(!path.exists());
+                    assert_eq!(local.hint("latest"), Some(DISABLED));
+                }
+                _ => assert!(!path.exists() && !draft_path(&local.folder, "two").exists()),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_long_held_lock_does_not_keep_the_app_repainting_forever() {
+        let ctx = Context::default();
+        let home = tempfile::tempdir().unwrap();
+        let mut local = Drafts::new(home.path());
+        local.bind("one".into(), &mut Draft::default());
+        let held = lock(&local.folder).unwrap();
+        local.edited();
+        let mut attempts = 0;
+        while let Some(start) = local.pending.as_mut() {
+            *start -= Duration::from_secs(5);
+            local.tick(&ctx, "first");
+            attempts += 1;
+            assert!(attempts <= 8);
+        }
+        assert!(attempts > 1);
+        assert!(local.unsaved("first"));
+        assert!(local.hint("first").unwrap().contains("稍后再试"));
+        drop(held);
+        local.edited();
+        local.pending = Some(Instant::now() - INTERVAL);
+        local.tick(&ctx, "new");
+        assert!(!local.unsaved("new"));
     }
 
     #[cfg(unix)]

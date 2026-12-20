@@ -88,6 +88,20 @@ fn valid_name(name: &str) -> bool {
     name.len() <= 1024 && !name.contains(['/', '\\']) && !name.contains(char::is_control)
 }
 
+// Only the copy worker may wait on other windows. The UI uses non-blocking draft locks.
+fn worker_lock(folder: &Path) -> Result<fs::File> {
+    for delay in RETRY_MS {
+        match lock(folder) {
+            Err(BUSY) => {
+                std::thread::sleep(Duration::from_millis(delay));
+                enabled(folder)?;
+            }
+            result => return result,
+        }
+    }
+    lock(folder)
+}
+
 impl Capture {
     pub(super) fn message(key: &str, name: &str, draft: &Draft) -> Result<Self> {
         if draft.is_empty() {
@@ -159,7 +173,7 @@ impl Capture {
             return Err(OVERSIZE);
         }
         let path = folder.join(format!("{}.copy", digest(&bytes)));
-        let _guard = lock(folder)?;
+        let _guard = worker_lock(folder)?;
         enabled(folder)?;
         if path.symlink_metadata().is_ok() {
             // Saving twice can reuse a byte-identical copy. Never replace an unexpected entry.
@@ -284,7 +298,7 @@ pub(super) fn load(folder: &Path, path: &Path, ctx: &Context) -> Result<Saved> {
 }
 
 pub(super) fn remove(folder: &Path, path: &Path) -> Result<()> {
-    let _guard = lock(folder)?;
+    let _guard = worker_lock(folder)?;
     let bytes = verified(folder, path)?;
     header(&bytes)?;
     fs::remove_file(path).map_err(|_| UNAVAILABLE)
@@ -351,6 +365,43 @@ mod tests {
         }
         remove(&folder, &path).unwrap();
         assert!(!path.exists() && list(&folder).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_confirmed_copy_can_outlast_a_brief_lock_but_yields_to_an_opt_out() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("native-drafts");
+        let capture = || Capture::document("note.txt", "private draft", "initial").unwrap();
+        for disabled in [false, true] {
+            let held = lock(&folder).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let destination = folder.clone();
+            let worker = std::thread::spawn(move || tx.send(capture().save(&destination)).unwrap());
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_millis(45)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            if disabled {
+                fs::write(folder.join("off"), "").unwrap();
+            }
+            drop(held);
+            let saved = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            worker.join().unwrap();
+            if disabled {
+                assert_eq!(saved, Err(DISABLED));
+                assert!(
+                    !fs::read_dir(&folder)
+                        .unwrap()
+                        .flatten()
+                        .any(|item| valid_path(&folder, &item.path()))
+                );
+            } else {
+                let path = saved.unwrap();
+                assert!(path.exists());
+                remove(&folder, &path).unwrap();
+            }
+        }
     }
 
     #[test]
