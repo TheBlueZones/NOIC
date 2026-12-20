@@ -83,7 +83,7 @@ jobs:
           uv run --no-sync pytest -q -rs --basetemp="$cases/run" --junitxml="$RUNNER_TEMP/noic-pytest.xml" \
             tests/test_noic_isolation.py tests/test_release_workflows.py \
             tests/test_startup_dependencies.py tests/test_mac_receipt.py tests/test_mac_signing.py \
-            tests/test_noic_demo.py tests/test_check_snapshots.py tests/test_chatgpt_check.py \
+            tests/test_mac_safari.py tests/test_noic_demo.py tests/test_check_snapshots.py tests/test_chatgpt_check.py \
             tests/test_storage_report.py tests/test_local_storage.py tests/test_daemon.py \
             tests/test_hardening.py::test_gc_preserves_unmounted_snapshots_and_trashed_traces \
             tests/test_server.py::test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command \
@@ -141,7 +141,8 @@ jobs:
         run: |
           ditto -c -k --keepParent build/NOIC.app "$PACKAGE"
           shasum -a 256 "$PACKAGE" > "$PACKAGE.sha256"
-      - name: Test the unpacked app outside the checkout with a clean profile
+      - name: Test the unpacked app outside the checkout with a clean profile and Safari
+        timeout-minutes: 5
         run: |
           stage=$(mktemp -d "$RUNNER_TEMP/noic-unpack.XXXXXX")
           profile=$(mktemp -d "$RUNNER_TEMP/noic-home.XXXXXX")
@@ -152,6 +153,10 @@ jobs:
           cd "$profile"
           env -i PATH=/usr/bin:/bin HOME="$profile" NOIC_HOME="$profile" \
             "$app/Contents/MacOS/noic-desktop" --check-install
+          # Only enable browser automation on the disposable runner, before any signing credentials exist.
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo -n /usr/bin/safaridriver --enable
+          python3 -I "$GITHUB_WORKSPACE/native/macos/safari.py" "$app/Contents/Resources/core/noic"
       - name: Require a complete test record for this exact archive
         run: |
           python3 -I native/macos/receipt.py collect "$PACKAGE"

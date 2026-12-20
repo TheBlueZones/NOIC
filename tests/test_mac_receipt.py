@@ -69,7 +69,11 @@ def test_packaged_cases_must_be_the_ones_that_were_deferred(tmp_path):
             receipt.native_results(first, packed)
 
 
+SAFARI = {"browser": "Safari", "version": "26.1", "checks": ["landing", "input", "clear"]}
+
+
 def gui_results(tmp_path):
+    (tmp_path / "noic-safari.json").write_text(json.dumps(SAFARI))
     (tmp_path / "noic-window.txt").write_text(
         "private log\nbundled terminal → native → terminal: same session, both directions OK\n"
         "AppKit accessibility: composer, open search, search field, close search, return OK\n"
@@ -117,6 +121,7 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     assert report["macOS"] == "15.7.1" and report["architecture"] == "arm64"
     assert report["run"] == "1729" and report["commit"] == "a" * 40
     assert report["python"]["passed"] == 3 and report["rust"]["passed"] == 2
+    assert report["safari"] == SAFARI
     assert report["desktop"]["terminalHandoff"] == "bidirectional"
     assert report["desktop"]["terminalClient"] == "bundled"
     assert report["desktop"]["appkitAccessibility"] == [
@@ -137,6 +142,21 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     package.write_bytes(b"a different zip")
     with pytest.raises(ValueError):
         receipt.verify(package)
+
+
+@pytest.mark.parametrize("evidence", [None, {"version": ""}, {"browser": "WebKit"}, {"checks": ["landing"]},
+                                      {"version": "unexpected details"}, {"extra": "private"}])
+def test_safari_evidence_must_be_complete_and_only_contain_public_checks(tmp_path, monkeypatch, evidence):
+    package = make_candidate(tmp_path, monkeypatch)
+    data = receipt.verify(package)
+    report = package.with_suffix(".checks.json")
+    data["safari"] = SAFARI | evidence if evidence is not None else None
+    report.write_text(json.dumps(data))
+    (tmp_path / "noic-safari.json").write_text(json.dumps(data["safari"]))
+    with pytest.raises(ValueError, match="Safari"):
+        receipt.verify(package)
+    with pytest.raises(ValueError, match="Safari"):
+        receipt.collect(package)
 
 
 def test_missing_packaged_integration_case_fails_even_when_cargo_exits_zero(tmp_path, monkeypatch):

@@ -419,3 +419,15 @@ def test_bundler_is_locked_without_shipping_the_build_backend():
         assert f'\nname = "{name}"\n' in lock
     # The lightweight version check alone cannot tell whether CLI dependencies made it into the bundle.
     assert 'NOIC_HOME="$profile" desktop/runtime/noic/noic --help' in bundle
+
+
+def test_safari_uses_the_unpacked_core_only_on_ephemeral_hosted_macs_before_signing():
+    flow = (WORKFLOWS / "noic-macos.yml").read_text()
+    package = job(flow, "package")
+    assert "tests/test_mac_safari.py" in package
+    enable = "sudo -n /usr/bin/safaridriver --enable"
+    check = 'native/macos/safari.py" "$app/Contents/Resources/core/noic"'
+    assert package.index('test "$RUNNER_ENVIRONMENT" = github-hosted') < package.index(enable)
+    assert package.index("--check-install") < package.index(enable) < package.index(check)
+    assert package.index(check) < package.index("receipt.py collect")
+    assert "safaridriver" not in job(flow, "distribution")

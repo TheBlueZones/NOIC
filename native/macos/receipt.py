@@ -119,6 +119,14 @@ def desktop_results(temp: Path, build: Path) -> dict:
     return expected_desktop()
 
 
+def safari_results(record: dict) -> dict:
+    require(isinstance(record, dict) and set(record) == {"browser", "version", "checks"} and
+            record["browser"] == "Safari" and isinstance(record["version"], str) and
+            re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,4}){0,3}", record["version"]) and
+            record["checks"] == ["landing", "input", "clear"], "Incomplete Safari results")
+    return record
+
+
 def digest(package: Path) -> str:
     h = hashlib.sha256()
     with package.open("rb") as source:
@@ -138,11 +146,13 @@ def collect(package: Path) -> None:
         "schema": 1, "commit": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
         "architecture": "arm64", "macOS": system, "archive": package.name, "sha256": digest(package),
         "python": py, "rust": rust, "desktop": desktop_results(temp, package.parent / "build"),
+        "safari": safari_results(json.loads((temp / "noic-safari.json").read_text(encoding="utf-8"))),
     }
     package.with_suffix(".checks.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     message = (f"Python {py['passed']} passed, Rust {rust['passed']} passed "
                f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64. "
-               f"Verified AppKit controls, terminal, pasteboard, six concurrent writers and "
+               f"Verified Safari {report['safari']['version']}, AppKit controls, terminal, pasteboard, "
+               f"six concurrent writers and "
                f"{2 * len(CAPTURES)} window captures.")
     print(f"::notice title=NOIC tests::{message}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -173,6 +183,7 @@ def verify(package: Path) -> dict:
             "Different source or workflow run")
     require(data.get("archive") == package.name and data.get("sha256") == digest(package), "Archive mismatch")
     require(data.get("desktop") == expected_desktop(), "Incomplete desktop results")
+    safari_results(data.get("safari"))
     py, rust = data["python"], data["rust"]
     require(py["skipped"] == rust["skipped"] == 0, "Skipped release checks")
     require(all(type(v) is int and v > 0 for v in py["checks"].values()), "Invalid Python check count")
