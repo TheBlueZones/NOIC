@@ -198,6 +198,8 @@ def test_the_drawer_leaves_the_input_in_sight_and_closes_from_beside_it(tmp_path
             page.eval("showChanges()")
             page.wait_for("!$('drawer').hidden && view.drawer === 'changes'")
             assert page.eval(clear), f"the drawer covers the input at {width}px"
+            # Crossing 1320px slides the sidebar out. Two viewport frames can still show it in transit.
+            page.wait_for("!$('side').getAnimations().some(a => a.transitionProperty === 'transform')")
             assert page.eval("$('side').getBoundingClientRect().right <= 0") == (width <= 1320)
             assert page.eval("document.documentElement.scrollWidth - innerWidth") <= 1
         page.eval("$('menu').click()")                        # the sidebar, over the page beside the drawer
