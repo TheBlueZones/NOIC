@@ -35,8 +35,9 @@ noic --live
 ```
 
 Después del primer mensaje, abre la misma sesión en la aplicación o con `noic web`. No compartas la URL.
-La [aplicación nativa](native/README.md) está en chino. El paquete de prueba para Apple Silicon tiene
-una firma ad hoc y no cuenta con la notarización de Apple. Consulta los [avisos](native/NOTICE.md).
+La [aplicación nativa](native/README.md) está en chino. Para Apple Silicon se requiere macOS 13 o posterior.
+En el borrador de cada versión figuran el tipo de firma y el estado de la certificación de Apple.
+Consulta los [avisos](native/NOTICE.md).
 
 NOIC es una bifurcación independiente de [Microsoft FreeHand][upstream]. Guarda los datos en `~/.noic`.
 [Licencia MIT](LICENSE) · [Documentación](docs/usage.md)

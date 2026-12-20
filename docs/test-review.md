@@ -39,6 +39,8 @@ Snapshots use the same file selection as undo. This excludes ignored files, depe
 files over 1 MiB and the contents of nested Git repositories. A comparison does not decide who changed a
 file. Use separate Git worktrees for independent edits. Keep the [profile](security.md) outside the project.
 If nested, the active profile is excluded from new snapshots, comparison results and restores.
+Use [`noic doctor --snapshots`](security.md#check-local-storage-and-old-snapshots) to check whether
+earlier snapshots include the current profile's paths. The inspection leaves the snapshots intact.
 
 The service writes Git objects in the private snapshot store under `$NOIC_HOME` (default `~/.noic`).
 A temporary index keeps both the project's staging area and the undo index intact. Run records reference
@@ -54,6 +56,8 @@ There is no extra undo step or project commit. A long patch can be truncated in 
   旧记录、复合命令和快照丢失时可能无法核对。界面不会自动重跑测试。
 - 建议把 `NOIC_HOME` 放在项目外。若放在项目里，新快照、差异对比和恢复会跳过当前配置目录。
   旧的快照对象和日志仍会保留，项目自身的 Git 和命令仍可读取这些文件。
+  在「设置 → 存储」点「检查本机存储」，或用 `noic doctor --snapshots` 检查历史快照中是否有当前资料目录的路径。
+  检查不会删除历史。路径已变更、日志中的内容和已不可达的 Git 对象不在检查范围内。
 
 [Implementation](../src/freehand/checks.py) · [Integration tests](../tests/test_check_snapshots.py) ·
 [Snapshot and undo code](../src/freehand/snapshots.py)

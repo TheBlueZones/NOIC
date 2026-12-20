@@ -33,10 +33,14 @@ boundary around NOIC, and inside it every decision is the model's.
 - **Local files.** `~/.noic` is private to you (mode 0700). Credentials (the sign-in and saved API keys) are
   stored in `~/.noic/auth.json` (mode 0600). Commands run as you, so they can read it too. Sessions in
   `~/.noic/sessions/` are plain text and contain everything the model saw, including any secret a command printed.
-- **Native drafts and test snapshots.** Unsent text is stored in plain text by default under
-  `~/.noic/native-drafts/`. Disabling this setting stops future reads and writes and leaves prior files in place.
-  Attachments and quotes in native drafts stay in memory. The private snapshot store can contain file content
-  from multiple sessions. [Test comparisons](test-review.md) follow the same exclusions as undo.
+- **Native drafts.** Unsent message text is saved by default to plain text files under
+  `~/.noic/native-drafts/`. Attachments, references and editor buffers stay in memory unless you confirm
+  a complete copy. These `.copy` files are also unencrypted. They contain the selected message and its
+  prepared attachments and quotes, or the text of an unsaved edit. They remain when you send a message,
+  save the original file, or restart the app. Remove them individually in Settings → Drafts.
+  Disabling local drafts stops draft reads and writes and leaves existing files in place.
+- **Private snapshots.** The private snapshot store can contain file content from multiple sessions.
+  [Test comparisons](test-review.md) follow the same exclusions as undo.
   Keep `NOIC_HOME` outside your project. If it is nested inside, new snapshots exclude the active profile,
   and comparisons and restores skip its paths even for older snapshots. Existing objects and logs remain on
   disk. Project Git settings are unchanged, and commands can still read those files.
@@ -44,6 +48,10 @@ boundary around NOIC, and inside it every decision is the model's.
   The local service receives the callback on loopback. Windows using that service share the pending sign-in.
   Dismissing the dialog keeps it running. Cancelling stops the wait but cannot undo a completed sign-in or
   revoke access. Avoid sharing the authorization URL or callback URL.
+  The optional **Verify ChatGPT reply** action in native connection settings or web model settings requires
+  a separate confirmation. It sends the displayed prompt (`请只回复 OK。`) to the selected default model
+  using the official ChatGPT account connection. This consumes quota. It includes no conversation history,
+  tools, project files or custom instructions. It does not start an agent session or retry a failed request.
 - **The browser interface is local.** `noic web` listens on 127.0.0.1 and answers only requests that carry the
   token in the address it prints. Whoever has that address while it runs can run commands as you.
 - **MCP servers are yours.** They come from your own `config.json` or, in ACP sessions, from the connected client,
@@ -68,3 +76,23 @@ The native client and Electron shell do not check the upstream release feed.
   is kept or run, and the request is not retried on another model.
 
 To report a vulnerability, see [SECURITY.md](../SECURITY.md).
+
+## Check local storage and old snapshots
+
+In the native app open Settings → Storage. In the web client choose Settings → About → Check storage.
+The same inspection is available from the CLI with `noic doctor --snapshots`. The check reports aggregates
+and does not upload or remove files. Size estimates count regular files in the listed categories. They can
+differ from allocated disk space, for example with compression or hard links. A partial result is a lower
+bound. The inspection limits traversal to 200,000 entries and uses a six-second time budget. Retry after active
+operations finish if a store is busy or unreadable.
+
+A match means the active profile path appeared in reachable history or reflogs of a private snapshot store.
+The check includes older per-session stores. It cannot rule out copies under a different name, unreachable Git
+objects, command logs or independent backups. A match alone does not establish that credentials were present.
+Keep profiles outside project roots. If a sensitive value could have been shared, revoke or rotate it with
+the provider. Do not post your profile or raw snapshot store in a bug report.
+
+To review ordinary maintenance, start with `noic gc --dry-run` and check the retention period. Attach any
+removable drives containing workspaces first. A missing drive can look like an old deleted project. Running
+`noic gc` can permanently remove old trash, orphaned traces, outputs, logs and stale stores for missing projects.
+It is not a way to purge selected secrets from a live project's Git history.

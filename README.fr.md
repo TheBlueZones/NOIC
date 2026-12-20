@@ -36,8 +36,9 @@ noic --live
 ```
 
 Après le premier message, ouvrez la même session dans l’application ou avec `noic web`. Gardez l’URL privée.
-L’[application native](native/README.md) est en chinois. La préversion pour Apple Silicon porte une signature
-ad hoc et n’a pas été notariée par Apple. Consultez les [mentions légales](native/NOTICE.md).
+L’[application native](native/README.md) est en chinois. La version pour puce Apple nécessite macOS 13 ou ultérieur.
+Le brouillon de chaque version indique le type de signature et le statut de la notarisation par Apple.
+Consultez les [mentions légales](native/NOTICE.md).
 
 NOIC est un projet indépendant dérivé de [Microsoft FreeHand][upstream]. Les données sont dans `~/.noic`.
 [Licence MIT](LICENSE) · [Documentation](docs/usage.md)

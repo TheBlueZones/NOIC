@@ -6,15 +6,44 @@ The [NOIC macOS workflow](../.github/workflows/noic-macos.yml) builds an ARM64 a
 Run the local core, real-browser, native and [interactive](../native/README.md) checks before tagging.
 Use a fresh `noic-vX.Y.Z` tag matching the version in Python, Rust, both desktop package files and
 the clone commands in every root README. Run `uv run pytest -q tests/test_release_workflows.py` to check the links.
-A tag triggers a focused Mac regression suite, including the two-client demo and case-insensitive Git tests.
-The staged app verifies its core, starts a service with an empty profile, checks its version, stops it and
-renders 12 offline diagrams. The workflow checks the architecture and temporary signature, archives the app
-and verifies the SHA-256 checksum again on Linux before creating a new draft prerelease.
+The first Mac builds the app, runs the Python and Rust checks, then runs deferred checks against bundled
+resources. A skip in either suite blocks packaging. The checks include case-insensitive Git paths, the
+two-client demo, AppKit accessibility and private pasteboards, six simultaneous draft writers and a
+fresh reader in each theme. The app needs macOS 13 or later. Its installation check starts and stops a
+local service in a fresh profile and renders 12 offline diagrams.
 
-The manual run produces artifacts without a release. A numbered `+build.2` tag selects the alternate ARM64
-runner image if a build needs to be retried. Never move an existing tag or overwrite an earlier test package.
-Preview signatures are ad hoc. Public distribution needs [component review](../native/NOTICE.md),
-signing and notarization. Do not use a plain `v*` tag for the native preview.
+A second Mac checks the candidate against its receipt, signs it when configured, unpacks the final archive
+outside the checkout, verifies its binaries and launches the actual app. A separate WKWebView checks the
+logged-out web client without sending a message. No signing credentials are passed to the launch tests.
+Linux verifies the final digest and receipt before attaching three files to a new draft prerelease.
+Keep the ZIP, `.zip.sha256` and `.checks.json` together. The receipt binds the source commit, run,
+test names, platform, signature and window checks to the digest of that ZIP. It is a build record,
+not an independent assertion of the publisher's identity.
+
+Manual runs and matching pushes to `noic-freehand-style` produce artifacts only, with ad hoc signing.
+A numbered `+build.2` tag selects the alternate ARM64 runner if a build needs to be retried. Never move an
+existing tag or overwrite an earlier test package. Do not use a plain `v*` tag for the native preview.
+
+### Developer ID and Apple notarization
+
+Only the tag job's distribution step can read the following GitHub Actions secrets. Restrict release tags to
+trusted maintainers and review the workflow and signing code before pushing them. Keep all private material out
+of Git, issues and build output.
+
+| Secret | Value |
+| --- | --- |
+| `MAC_CSC_LINK` | Base64-encoded PKCS#12 file with one Developer ID Application identity and its private key |
+| `MAC_CSC_KEY_PASSWORD` | Password for that file |
+| `APPLE_API_KEY_CONTENT` | Complete, unencoded App Store Connect team API key in P8 format, including line breaks |
+| `APPLE_API_KEY_ID` | Key ID for the team API key |
+| `APPLE_API_ISSUER` | Issuer ID for the same team |
+
+With all five present, the job signs nested binaries and the app with the hardened runtime, submits the
+archive to Apple, staples the ticket and checks Gatekeeper on the unpacked result. Any partial configuration,
+signing error or rejection stops the release. With all five absent the default is an ad hoc preview with
+no Apple notarization. Set the repository **variable** `NOIC_REQUIRE_NOTARIZATION=true` to block that fallback.
+Check the draft's signature notice and the receipt's `signature` section before distribution.
+Public distribution also needs [component review](../native/NOTICE.md).
 
 ## Required checks for Electron and PyPI
 

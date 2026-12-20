@@ -35,8 +35,8 @@ noic --live
 ```
 
 첫 메시지를 보낸 후 앱이나 `noic web`에서 같은 대화를 여세요. 접속 URL은 공유하지 마세요.
-[네이티브 앱](native/README.md)은 중국어로 표시됩니다. Apple Silicon 미리 보기 버전은
-임시 서명만 적용했으며 Apple 공증을 받지 않았습니다. [배포 안내](native/NOTICE.md)를 참고하세요.
+[네이티브 앱](native/README.md)은 중국어로 표시됩니다. Apple Silicon 버전은 macOS 13 이상이 필요합니다.
+각 릴리스 초안에서 서명 유형과 Apple 공증 여부를 확인할 수 있습니다. [배포 안내](native/NOTICE.md)를 참고하세요.
 
 NOIC는 [Microsoft FreeHand][upstream]에서 독립적으로 개발하는 포크입니다. 데이터는 `~/.noic`에 저장됩니다.
 [MIT 라이선스](LICENSE) · [사용 안내](docs/usage.md)

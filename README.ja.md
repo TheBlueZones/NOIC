@@ -35,8 +35,9 @@ noic --live
 ```
 
 最初のメッセージを送ったら、アプリまたは `noic web` で同じ会話を開けます。URL は共有しないでください。
-[ネイティブアプリ](native/README.md)の表示言語は中国語です。Apple Silicon 用プレビュー版は
-アドホック署名のみで、Apple の公証を受けていません。[配布に関する注意事項](native/NOTICE.md)もご確認ください。
+[ネイティブアプリ](native/README.md)の表示言語は中国語です。Apple シリコン搭載 Mac では macOS 13 以降が必要です。
+署名の種類と Apple の公証状況は各リリースの下書きに記載されています。
+[配布に関する注意事項](native/NOTICE.md)もご確認ください。
 
 NOIC は [Microsoft FreeHand][upstream] から派生した独立プロジェクトです。データは `~/.noic` に保存します。
 [MIT ライセンス](LICENSE) · [使い方](docs/usage.md)

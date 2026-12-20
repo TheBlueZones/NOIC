@@ -74,12 +74,14 @@ terminal and `/stop` interrupts the task. Keep the browser URL private. It conta
 | [Native app](native/README.md) | `uv run --python 3.12 python native/bundle.py` | Chinese UI and bundled CLI |
 | [Electron](desktop/README.md) | Node 22.12+, `cd desktop && npm ci && npm start` | Web UI in a desktop window |
 
-The Apple Silicon preview workflow creates a **draft** with an ad hoc signature. It has no Apple notarization.
-The bundled D2 renderer requires macOS 13 or later. See the [install check](native/README.md#安装与自检)
+The Apple Silicon app requires macOS 13 or later. Each GitHub **draft** lists the signature and Apple
+notarization status, checksum and build checks. See the [install check](native/README.md#安装与自检)
 or [build from source](native/README.md#本机构建) if the draft is unavailable to you.
 Read the [component notices](native/NOTICE.md) before redistribution.
 On first launch, choose **使用 ChatGPT 登录** to sign in through your browser. Your draft stays unsent.
 For terminal sign-in, **••• → 复制登录命令** copies the command for the bundled CLI.
+To verify a reply after signing in, use **设置 → 连接 → 验证 ChatGPT 回复…** and confirm the displayed
+one-line prompt. It uses account quota and excludes your project, conversations and tools.
 
 ## Keep parallel work understandable
 
@@ -89,9 +91,10 @@ For terminal sign-in, **••• → 复制登录命令** copies the command fo
   after a test run. [How comparisons work](docs/test-review.md) covers missing snapshots and excluded files.
 - **Keep edits apart.** When sessions share a directory, open the worktree list and start a conversation
   in a different checkout. Branching a conversation alone shares the original directory.
-- **Come back to your draft.** The native client saves unsent text locally in `~/.noic/native-drafts/`
-  by default. Files are plain text. Attachments and quotes stay in memory. Use **••• → 本机保存文字草稿**
-  to turn off future reads and writes. This keeps existing files.
+- **Come back to your draft.** The native client saves unsent text in `~/.noic/native-drafts/` by default.
+  To keep attachments, quotes or unsaved file edits, confirm a copy under **设置 → 草稿 → 完整副本**.
+  Drafts are unencrypted. Manual copies remain until you delete them. Turning off **本机保存文字草稿**
+  stops future reads and writes and leaves existing files in place.
 
 ## More
 
