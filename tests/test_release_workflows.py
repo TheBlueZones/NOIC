@@ -294,7 +294,7 @@ def test_mac_archive_is_extracted_verified_and_run_from_an_empty_profile_before_
 
 
 @pytest.mark.parametrize("suffix", ["", "+build.2"])
-def test_preview_draft_pins_installation_notes_and_both_assets_to_the_same_build(tmp_path, suffix):
+def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_same_build(tmp_path, suffix):
     workflow = (WORKFLOWS / "noic-macos.yml").read_text()
     script = textwrap.dedent(job(workflow, "draft").split("run: |\n", 1)[1])
     # Exercise the Linux shell step offline. The macOS test runner ships shasum instead of sha256sum.
@@ -304,7 +304,7 @@ def test_preview_draft_pins_installation_notes_and_both_assets_to_the_same_build
     """
     tag = f"noic-v{__version__}{suffix}"
     env = dict(PATH=os.defpath, GITHUB_REF_NAME=tag, GITHUB_SERVER_URL="https://github.com",
-               GITHUB_REPOSITORY="sample/noic", GITHUB_RUN_ID="1234", RUNNER_TEMP=str(tmp_path))
+               GITHUB_REPOSITORY="sample/noic", GITHUB_RUN_ID="1234", GITHUB_SHA="a" * 40, RUNNER_TEMP=str(tmp_path))
 
     def run():
         return subprocess.run(["bash", "-eu", "-c", stub + script], env=env, cwd=tmp_path).returncode
@@ -315,16 +315,26 @@ def test_preview_draft_pins_installation_notes_and_both_assets_to_the_same_build
     digest = hashlib.sha256(payload).hexdigest()
     (tmp_path / archive).write_bytes(payload)
     (tmp_path / checksum).write_text(f"{digest}  {archive}\n")
+    report = archive.removesuffix(".zip") + ".checks.json"
+    checks = {"schema": 1, "archive": archive, "sha256": digest, "run": "1234", "commit": "a" * 40,
+              "architecture": "arm64", "python": {"passed": 42, "skipped": 0}, "rust": {"passed": 336, "skipped": 0}}
+    (tmp_path / report).write_text(json.dumps(checks))
     # An extra archive must not become a release asset through a wildcard.
     (tmp_path / "NOIC-old.zip").write_bytes(payload)
     assert run() == 0
     args = (tmp_path / "arguments").read_text().splitlines()
-    assert args[:5] == ["release", "create", tag, archive, checksum] and "NOIC-old.zip" not in args
+    assert args[:6] == ["release", "create", tag, archive, checksum, report]
+    assert "NOIC-old.zip" not in args
     notes = Path(args[args.index("--notes-file") + 1]).read_text(encoding="utf-8")
-    for token in (digest, f"shasum -a 256 -c {checksum}", "未经 Apple 公证", "免登录体验",
+    for token in (digest, report, "42", "336", f"shasum -a 256 -c {checksum}", "未经 Apple 公证", "免登录体验",
                   f"sample/noic/blob/{tag}/native/README.md", "sample/noic/actions/runs/1234"):
         assert token in notes
     (tmp_path / "arguments").unlink()
+    for patch in [{"commit": "c" * 40}, {"run": "2000"}, {"archive": "other.zip"}, {"sha256": "b" * 64},
+                  {"python": {"passed": 41, "skipped": 1}}, {"rust": {"passed": 0, "skipped": 0}}]:
+        (tmp_path / report).write_text(json.dumps({**checks, **patch}))
+        assert run() != 0 and not (tmp_path / "arguments").exists()
+    (tmp_path / report).write_text(json.dumps(checks))
     for invalid in [f"{digest}  NOIC-old.zip\n", f"{'0' * 64}  {archive}\n"]:
         (tmp_path / checksum).write_text(invalid)
         assert run() != 0 and not (tmp_path / "arguments").exists()

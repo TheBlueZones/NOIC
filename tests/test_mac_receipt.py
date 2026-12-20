@@ -1,0 +1,111 @@
+"""Downloadable build checks must account for every case and exclude runner output."""
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("mac_receipt", ROOT / "native/macos/receipt.py")
+receipt = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(receipt)
+
+MARKER = "test_repository_marker_uses_the_filesystems_case_rules"
+RENAME = "test_undo_keeps_a_file_renamed_only_in_case_where_the_work_tree_ignores_case"
+
+
+def junit(tmp_path, *, skipped=0, tests=3, marker=MARKER, status=""):
+    xml = tmp_path / "cases.xml"
+    xml.write_text(f"""<testsuites><testsuite name="pytest" failures="0" errors="0" skipped="{skipped}" tests="{tests}">
+    <testcase classname="tests.test_snapshots" name="{RENAME}">{status}</testcase>
+    <testcase classname="tests.test_snapshot_repositories" name="{marker}" />
+    <testcase classname="tests.test_example" name="test_click[private-fixture]">
+      <system-out>/Users/private/path</system-out>
+    </testcase>
+    </testsuite></testsuites>""")
+    return xml
+
+
+def test_mac_results_name_both_filesystem_checks_without_printing_parameters_or_logs(tmp_path):
+    result = receipt.python_results(junit(tmp_path))
+    public = json.dumps(result)
+    assert result["passed"] == 3 and result["skipped"] == 0
+    assert MARKER in public and RENAME in public and "test_click" in public
+    assert "private" not in public and str(tmp_path) not in public
+
+
+@pytest.mark.parametrize("change", [
+    {"status": '<skipped message="private reason" />', "skipped": 1},
+    {"status": "<failure>private response</failure>"},
+    {"tests": 4},
+    {"marker": "test_other"},
+    {"marker": "malformed/private"},
+])
+def test_missing_skipped_or_failed_cases_cannot_appear_as_passed(tmp_path, change):
+    with pytest.raises(ValueError) as exc:
+        receipt.python_results(junit(tmp_path, **change))
+    assert "private" not in str(exc.value)
+
+
+def rust(tmp_path, name, lines, counts):
+    log = tmp_path / name
+    log.write_text(f"running 2 tests\n{lines}\ntest result: ok. {counts}; 0 measured; 0 filtered out; finished in 1s\n")
+    return log
+
+
+def test_packaged_cases_must_be_the_ones_that_were_deferred(tmp_path):
+    first = rust(tmp_path, "unit", "test tools::unit ... ok\ntest app::service ... ignored, needs private files",
+                 "1 passed; 0 failed; 1 ignored")
+    packed = rust(tmp_path, "packed", "test app::service ... ok", "1 passed; 0 failed; 0 ignored")
+    result = receipt.native_results(first, packed)
+    assert result["passed"] == 2 and result["skipped"] == 0
+    assert result["packaged"] == ["app::service"] and "private" not in json.dumps(result)
+    for bad in ["test tools::unit ... ok", "test app::service ... ignored", "test app::service ... FAILED",
+                "test app::service ... ok\ntest app::service ... ok", "test app::service ... ok\n"]:
+        packed = rust(tmp_path, "packed", bad, "1 passed; 0 failed; 0 ignored")
+        if bad.endswith("\n"):
+            packed.write_text("test app::service ... ok\n")
+        with pytest.raises(ValueError):
+            receipt.native_results(first, packed)
+
+
+def make_candidate(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_SHA", "a" * 40)
+    monkeypatch.setenv("GITHUB_RUN_ID", "1729")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    monkeypatch.setattr(receipt.platform, "mac_ver", lambda: ("15.7.1", (), "arm64"))
+    monkeypatch.setattr(receipt.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(receipt, "PACKAGED_CHECKS", {"app::service"})
+    junit(tmp_path).rename(tmp_path / "noic-pytest.xml")
+    rust(tmp_path, "noic-cargo.txt", "test unit ... ok\ntest app::service ... ignored, needs service",
+         "1 passed; 0 failed; 1 ignored")
+    rust(tmp_path, "noic-bundle.txt", "test app::service ... ok", "1 passed; 0 failed; 0 ignored")
+    package = tmp_path / "NOIC-0.3.1-macos-arm64.zip"
+    package.write_bytes(b"example archive")
+    receipt.collect(package)
+    return package
+
+
+def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
+    package = make_candidate(tmp_path, monkeypatch)
+    report = receipt.verify(package)
+    assert report["macOS"] == "15.7.1" and report["architecture"] == "arm64"
+    assert report["run"] == "1729" and report["commit"] == "a" * 40
+    assert report["python"]["passed"] == 3 and report["rust"]["passed"] == 2
+    assert "private" not in json.dumps(report) and "notarized" not in report
+    for key, replacement in [("GITHUB_SHA", "b" * 40), ("GITHUB_RUN_ID", "999")]:
+        with monkeypatch.context() as patch:
+            patch.setenv(key, replacement)
+            with pytest.raises(ValueError):
+                receipt.verify(package)
+    package.write_bytes(b"a different zip")
+    with pytest.raises(ValueError):
+        receipt.verify(package)
+
+
+def test_missing_packaged_integration_case_fails_even_when_cargo_exits_zero(tmp_path, monkeypatch):
+    package = make_candidate(tmp_path, monkeypatch)
+    monkeypatch.setattr(receipt, "PACKAGED_CHECKS", {"app::service", "app::gallery"})
+    with pytest.raises(ValueError):
+        receipt.collect(package)

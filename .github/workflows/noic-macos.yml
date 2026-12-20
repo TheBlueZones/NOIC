@@ -3,6 +3,12 @@ name: NOIC macOS (Apple Silicon)
 on:
   push:
     tags: ['noic-v*']
+    # Test changes to packaging on the preview branch without creating a release or using Apple credentials.
+    branches: [noic-freehand-style]
+    paths:
+      - '.github/workflows/noic-macos.yml'
+      - 'native/macos/**'
+      - 'native/bundle.py'
   workflow_dispatch:
 
 permissions:
@@ -41,8 +47,24 @@ jobs:
           echo "PACKAGE=NOIC-$version-macos-arm64.zip" >> "$GITHUB_ENV"
       - name: Test the checked-out version
         run: |
-          # Exercise the two snapshot checks skipped on case-sensitive Linux workspaces.
-          uv run --no-sync pytest -q -rs tests/test_noic_isolation.py tests/test_release_workflows.py \
+          set -euo pipefail
+          cases=$(mktemp -d "$RUNNER_TEMP/noic-cases.XXXXXX")
+          # Exercise the filesystem semantics of a default Mac even on a case-sensitive runner.
+          touch "$cases/Foo"
+          if [[ ! -e "$cases/foo" ]]; then
+            mount="$cases/disk"
+            mkdir "$mount"
+            volume="$cases/checks.sparseimage"
+            hdiutil create -size 2g -type SPARSE -volname NOICTests -fs APFS "$volume"
+            hdiutil attach -nobrowse -mountpoint "$mount" "$volume"
+            trap 'hdiutil detach "$mount"' EXIT
+            cases="$mount"
+            touch "$cases/Foo"
+            test -e "$cases/foo"
+          fi
+          uv run --no-sync pytest -q -rs --basetemp="$cases/run" --junitxml="$RUNNER_TEMP/noic-pytest.xml" \
+            tests/test_noic_isolation.py tests/test_release_workflows.py \
+            tests/test_startup_dependencies.py tests/test_mac_receipt.py \
             tests/test_noic_demo.py tests/test_check_snapshots.py \
             tests/test_server.py::test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command \
             tests/test_workbench.py::test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder \
@@ -54,7 +76,8 @@ jobs:
             tests/test_snapshot_repositories.py::test_ignored_file_created_after_a_tracked_deletion_is_not_overwritten \
             tests/test_snapshot_repositories.py::test_repository_marker_uses_the_filesystems_case_rules \
             tests/test_snapshots.py::test_undo_keeps_a_file_renamed_only_in_case_where_the_work_tree_ignores_case
-          cargo test --locked --all-features --manifest-path native/Cargo.toml
+          cargo test --locked --all-features --manifest-path native/Cargo.toml -- --color never \
+            | tee "$RUNNER_TEMP/noic-cargo.txt"
       - name: Build and validate the bundled core and offline renderers
         run: |
           set -o pipefail
@@ -71,6 +94,12 @@ jobs:
           lipo "$app/Contents/MacOS/noic-desktop" -verify_arch arm64
           lipo "$app/Contents/Resources/core/noic" -verify_arch arm64
           codesign --verify --deep --strict "$app"
+      - name: Exercise the deferred native tests against the real app resources
+        run: |
+          set -euo pipefail
+          ln -s "$PWD/build/NOIC.app/Contents/Resources" build/native-resources
+          cargo test --locked --all-features --manifest-path native/Cargo.toml -- --ignored --color never \
+            --test-threads=1 | tee "$RUNNER_TEMP/noic-bundle.txt"
       - name: Archive and checksum NOIC.app
         run: |
           ditto -c -k --keepParent build/NOIC.app "$PACKAGE"
@@ -86,12 +115,17 @@ jobs:
           cd "$profile"
           env -i PATH=/usr/bin:/bin HOME="$profile" NOIC_HOME="$profile" \
             "$app/Contents/MacOS/noic-desktop" --check-install
+      - name: Require a complete test record for this exact archive
+        run: |
+          python3 -I native/macos/receipt.py collect "$PACKAGE"
+          python3 -I native/macos/receipt.py verify "$PACKAGE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: NOIC-macos-arm64
           path: |
             NOIC-*-macos-arm64.zip
             NOIC-*-macos-arm64.zip.sha256
+            NOIC-*-macos-arm64.checks.json
           if-no-files-found: error
           compression-level: 0
 
@@ -116,6 +150,22 @@ jobs:
           digest=$(sha256sum "$package")
           test "$digest" = "$(cat "$package.sha256")"
           sha256sum -c "$package.sha256"
+          report="${package%.zip}.checks.json"
+          counts=$(python3 -I - "$report" "$package" "${digest%% *}" <<'PY'
+          import json, os, sys
+          with open(sys.argv[1], encoding="utf-8") as f:
+              checks = json.load(f)
+          expected = dict(schema=1, archive=sys.argv[2], sha256=sys.argv[3], architecture="arm64",
+                          commit=os.environ["GITHUB_SHA"], run=os.environ["GITHUB_RUN_ID"])
+          if any(checks.get(key) != value for key, value in expected.items()):
+              sys.exit("Report does not match this workflow and package")
+          for suite in ("python", "rust"):
+              item = checks[suite]
+              if type(item["passed"]) is not int or item["passed"] <= 0 or item["skipped"] != 0:
+                  sys.exit("Missing or skipped tests")
+          print(f'Python {checks["python"]["passed"]} 项，Rust {checks["rust"]["passed"]} 项，跳过 0 项。')
+          PY
+          )
           repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           notes="$RUNNER_TEMP/noic-preview.md"
           {
@@ -127,11 +177,12 @@ jobs:
             printf '   ```sh\n   shasum -a 256 -c %s.sha256\n   ```\n\n' "$package"
             echo '3. 看到 `OK` 后解压，把完整的 `NOIC.app` 移入「应用程序」。打开新对话可选「免登录体验」。'
             echo
+            printf 'Mac 构建机已通过 %s 详见 `%s`。\n\n' "$counts" "$report"
             printf 'SHA-256  `%s`\n\n' "${digest%% *}"
             printf '[安装与自检](%s/blob/%s/native/README.md#安装与自检) · ' "$repo" "$GITHUB_REF_NAME"
             printf '[构建记录](%s/actions/runs/%s) · ' "$repo" "$GITHUB_RUN_ID"
             printf '[分发前核对第三方声明](%s/blob/%s/native/NOTICE.md)\n' "$repo" "$GITHUB_REF_NAME"
           } > "$notes"
-          gh release create "$GITHUB_REF_NAME" "$package" "$package.sha256" \
+          gh release create "$GITHUB_REF_NAME" "$package" "$package.sha256" "$report" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
             --title "NOIC $version · macOS Apple Silicon" --notes-file "$notes"

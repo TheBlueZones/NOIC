@@ -1,0 +1,133 @@
+"""Produce a public test record from private runner output. Standard library only."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import xml.etree.ElementTree as ET
+
+PACKAGED_CHECKS = {
+    "api::tests::real_local_service",
+    "api::tests::upgrades_reuse_the_running_service_until_a_local_command_has_finished",
+    "bundled_service_roundtrip",
+    "kroki::tests::real_offline_gallery_and_cleanup",
+    "workbench::git_tests::native_save_commit_and_publish",
+}
+
+CASE_CHECKS = {
+    "test_snapshot_repositories.test_repository_marker_uses_the_filesystems_case_rules",
+    "test_snapshots.test_undo_keeps_a_file_renamed_only_in_case_where_the_work_tree_ignores_case",
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def python_results(xml: Path) -> dict:
+    # Pytest parameter IDs, captured stdout, skip reasons and tracebacks can include local paths or user data.
+    counts = Counter()
+    for suite in ET.parse(xml).iter("testsuite"):
+        cases = suite.findall("testcase")
+        require(int(suite.get("tests", -1)) == len(cases), "Incomplete Python report")
+        for case in cases:
+            module = case.get("classname", "").split(".")[-1]
+            name = case.get("name", "").partition("[")[0]
+            key = f"{module}.{name}"
+            require(re.fullmatch(r"[A-Za-z0-9_]+\.test_[A-Za-z0-9_]+", key), "Unexpected Python test identifier")
+            require(all(case.find(tag) is None for tag in ("skipped", "failure", "error")), f"Not passed: {key}")
+            counts[key] += 1
+        require(all(suite.get(tag) == "0" for tag in ("skipped", "failures", "errors")), "Python results incomplete")
+    require(CASE_CHECKS.issubset(counts), "Missing case-insensitive filesystem tests")
+    return {"passed": sum(counts.values()), "skipped": 0, "checks": dict(sorted(counts.items()))}
+
+
+def _cargo(log: Path) -> tuple[set[str], set[str]]:
+    passed, ignored = set(), set()
+    text = log.read_text(encoding="utf-8")
+    totals = re.findall(r"^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored;", text, re.M)
+    require(len(totals) == 1, "Expected one complete native test binary")
+    for line in text.splitlines():
+        match = re.fullmatch(r"test ([A-Za-z0-9_:]+)(?: - should panic)? \.\.\. (ok|ignored)(?:, .*)?", line)
+        if match:
+            name, outcome = match.groups()
+            require(name not in passed and name not in ignored, "Duplicate native case")
+            (passed if outcome == "ok" else ignored).add(name)
+    require((len(passed), len(ignored)) == tuple(map(int, totals[0])), "Incomplete native report")
+    return passed, ignored
+
+
+def native_results(unit: Path, packaged: Path) -> dict:
+    passed, deferred = _cargo(unit)
+    completed, skipped = _cargo(packaged)
+    require(passed and deferred and not skipped and deferred == completed,
+            "Packaged run did not cover exactly the deferred native tests")
+    return {"passed": len(passed) + len(completed), "skipped": 0,
+            "checks": sorted(passed), "packaged": sorted(completed)}
+
+
+def digest(package: Path) -> str:
+    h = hashlib.sha256()
+    with package.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def collect(package: Path) -> None:
+    temp = Path(os.environ["RUNNER_TEMP"])
+    py = python_results(temp / "noic-pytest.xml")
+    rust = native_results(temp / "noic-cargo.txt", temp / "noic-bundle.txt")
+    require(PACKAGED_CHECKS.issubset(rust["packaged"]), "Missing native integration tests")
+    system = platform.mac_ver()[0]
+    require(platform.machine() == "arm64" and bool(system), "Apple Silicon runner required")
+    report = {
+        "schema": 1, "commit": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
+        "architecture": "arm64", "macOS": system, "archive": package.name, "sha256": digest(package),
+        "python": py, "rust": rust,
+    }
+    package.with_suffix(".checks.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    message = (f"Python {py['passed']} passed, Rust {rust['passed']} passed "
+               f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64.")
+    print(f"::notice title=NOIC tests::{message}")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
+            print(f"### {package.name}\n\n{message}\n\nFilesystem and bundled checks\n", file=out)
+            for name in sorted(CASE_CHECKS) + rust["packaged"]:
+                print(f"- Passed `{name}`", file=out)
+
+
+def verify(package: Path) -> dict:
+    data = json.loads(package.with_suffix(".checks.json").read_text(encoding="utf-8"))
+    require(data.get("schema") == 1 and data.get("architecture") == "arm64", "Invalid release report")
+    require(data.get("commit") == os.environ["GITHUB_SHA"] and data.get("run") == os.environ["GITHUB_RUN_ID"],
+            "Different source or workflow run")
+    require(data.get("archive") == package.name and data.get("sha256") == digest(package), "Archive mismatch")
+    py, rust = data["python"], data["rust"]
+    require(py["skipped"] == rust["skipped"] == 0, "Skipped release checks")
+    require(all(type(v) is int and v > 0 for v in py["checks"].values()), "Invalid Python check count")
+    require(py["passed"] == sum(py["checks"].values()) and CASE_CHECKS.issubset(py["checks"]),
+            "Invalid Python check totals")
+    cases = rust["checks"] + rust["packaged"]
+    require(rust["passed"] == len(cases) == len(set(cases)) and
+            PACKAGED_CHECKS.issubset(rust["packaged"]), "Invalid native check totals")
+    return data
+
+
+def main() -> None:
+    actions = {"collect": collect, "verify": verify}
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("action", choices=actions)
+    cli.add_argument("archive", type=Path)
+    args = cli.parse_args()
+    actions[args.action](args.archive)
+
+
+if __name__ == "__main__":
+    main()
