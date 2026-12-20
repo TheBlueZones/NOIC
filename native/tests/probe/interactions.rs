@@ -1564,6 +1564,19 @@ fn comparing_draft_versions_is_explicit_and_rechecks_both_sides_before_replacing
     assert!(!rx.try_iter().any(|(_, m)| matches!(m, Action::Send(..))));
 }
 
+fn draft_control(ctx: &Context, app: &mut App, label: &str) -> Rect {
+    // The directory scan runs on a worker. A headless test can render dozens of frames before it gets a timeslice.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let view = frame(ctx, app, vec![]);
+        if let Some((_, rect)) = view.0.iter().find(|(s, _)| s == label) {
+            return *rect;
+        }
+        assert!(std::time::Instant::now() < deadline, "missing {label}: {:?}", view.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn saved_drafts_are_previewed_only_on_selection_and_removed_only_after_confirmation() {
     let ctx = Context::default();
@@ -1593,15 +1606,9 @@ fn saved_drafts_are_previewed_only_on_selection_and_removed_only_after_confirmat
     app.sidebar = false;
     frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
     let act = |a: &mut App, label: &str| {
-        for _ in 0..15 {
-            let view = frame(&ctx, a, vec![]);
-            if let Some((_, r)) = view.0.iter().find(|(s, _)| s == label) {
-                click(&ctx, a, r.center());
-                return frame(&ctx, a, vec![]);
-            }
-            std::thread::yield_now();
-        }
-        panic!("missing {label}")
+        let rect = draft_control(&ctx, a, label);
+        click(&ctx, a, rect.center());
+        frame(&ctx, a, vec![])
     };
     let view = act(&mut app, "草稿");
     assert!(!view.has("unrelated") && !view.has("saved copy of other conversation"));
@@ -1644,19 +1651,13 @@ fn saved_draft_list_uses_the_full_settings_height_after_loading() {
     frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
     let settings = frame(&ctx, &mut app, vec![]);
     click(&ctx, &mut app, settings.get("草稿").center());
-    let mut shown = 0;
-    for _ in 0..12 {
-        let view = frame(&ctx, &mut app, vec![]);
-        shown = view
-            .0
-            .iter()
-            .filter(|(name, _)| name.starts_with("Saved conversation "))
-            .count();
-        if shown > 5 {
-            break;
-        }
-        std::thread::yield_now();
-    }
+    draft_control(&ctx, &mut app, "已保存 18 份 · 选择后查看正文");
+    let view = frame(&ctx, &mut app, vec![]);
+    let shown = view
+        .0
+        .iter()
+        .filter(|(name, _)| name.starts_with("Saved conversation "))
+        .count();
     assert!(shown > 5, "only {shown} draft rows at desktop size");
     assert!(shown < 18, "only visible rows should be laid out");
 }
