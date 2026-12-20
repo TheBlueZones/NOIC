@@ -136,6 +136,68 @@ def test_the_theme_is_chosen_with_the_rest_of_the_appearance(page):
     assert sizes >= 9
 
 
+def test_theme_ignores_overviews_started_before_the_setting_was_saved(page):
+    page.eval("void openSettings('appearance')")
+    page.wait_for("""Boolean(document.querySelector('#dialog button[title="Light"]'))""")
+    page.eval("""(() => {
+      const request = api;
+      window.delayed = {};
+      api = async (path, body) => {
+        const answer = await request(path, body);
+        if (path.startsWith('/api/state') && !delayed.release) {
+          delayed.old = answer.theme;
+          await new Promise(resolve => delayed.release = resolve);
+        }
+        return answer;
+      };
+      delayed.load = loadOverview();
+    })()""")
+    page.wait_for("delayed.old === 'dark' && Boolean(delayed.release)")
+    ui.click(page, '#dialog button[title="Light"]')
+    page.wait_for("""Boolean(document.querySelector('#dialog button.on[title="Light"]'))""")
+    assert page.eval("api('/api/state').then(s => s.theme)") == "light"
+    page.eval("delayed.release(); delayed.load.then(() => true)")
+    assert page.eval("document.documentElement.dataset.theme") == "light"
+    # Other windows can still change the shared setting after a successful local save.
+    page.eval("api('/api/settings', {key:'web_theme',value:'dark'}).then(() => loadOverview()).then(() => true)")
+    assert page.eval("document.documentElement.dataset.theme") == "dark"
+
+
+def test_rapid_theme_changes_finish_in_order_and_failures_restore_the_last_save(page):
+    page.eval("void openSettings('appearance')")
+    page.wait_for("""Boolean(document.querySelector('#dialog button[title="Light"]'))""")
+    page.eval("""(() => {
+      const request = api;
+      window.saves = {started:[], finished:[]};
+      api = async (path, body) => {
+        if (body?.key !== 'web_theme') return request(path, body);
+        saves.started.push(body.value);
+        if (saves.started.length === 1) await new Promise(resolve => saves.release = resolve);
+        if (saves.fail) throw new Error('theme write failed');
+        const result = await request(path, body);
+        saves.finished.push(body.value);
+        return result;
+      };
+    })()""")
+    ui.click(page, '#dialog button[title="Light"]')
+    page.wait_for("Boolean(saves.release)")
+    page.eval("loadOverview().then(() => true)")
+    assert page.eval("document.documentElement.dataset.theme") == "light"
+    ui.click(page, '#dialog button[title="System"]')
+    assert page.eval("document.documentElement.dataset.theme || 'system'") == "system"
+    assert page.eval("saves.started") == ["light"]
+    page.eval("saves.release()")
+    page.wait_for("saves.finished.length === 2")
+    assert page.eval("saves.finished") == ["light", "system"]
+    assert page.eval("api('/api/state').then(s => s.theme)") == "system"
+    page.eval("saves.fail = true")
+    ui.click(page, '#dialog button[title="Dark"]')
+    page.wait_for("saves.started.length === 3")
+    page.wait_for("""Boolean(document.querySelector('#dialog button.on[title="System"]'))""")
+    assert page.eval("document.documentElement.dataset.theme || 'system'") == "system"
+    assert page.eval("api('/api/state').then(s => s.theme)") == "system"
+
+
 def test_the_switchers_enter_mark_is_on_the_row_enter_would_open(page):
     page.eval("commandPalette()")
     page.wait_for("document.querySelectorAll('.palette-option').length > 2")

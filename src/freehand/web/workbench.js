@@ -2687,10 +2687,7 @@
         card(tr("Theme", "主题"), tr("System follows your computer's light or dark setting",
           "“系统”跟随电脑的浅色或深色设置"), seg([["system", tr("System", "系统"), "monitor"],
           ["light", tr("Light", "浅色"), "sun"], ["dark", tr("Dark", "深色"), "moon"]], themeNow, async (choice) => {
-          applyTheme(choice);                           // at once, before the server has it
-          try { await api("/api/settings", { key: "web_theme", value: choice, ...locationBody() }); }
-          catch (err) { toast(err.message); }
-          if (active(body)) open("appearance");
+          if (await saveTheme(choice) && active(body)) open("appearance");
         })),
         card(tr("Density", "密度"), tr("Room between lines of lists and messages", "列表与消息的间距"),
           seg([["comfortable", tr("Comfortable", "舒适")], ["compact", tr("Compact", "紧凑")]], prefs.density,

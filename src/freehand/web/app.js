@@ -91,7 +91,7 @@ const view = {
   editing: null, popupItems: [], popupAt: 0, popupPick: null, drawer: null,
   userMessages: new Set(), sending: false, diag: [], sent: [], files: [], commands: [], projectsShown: 0,
   busyIds: null, changes: null, retry: null, retryTimer: null, callNodes: new Set(), assetTicket: "",
-  assetTimer: null,
+  assetTimer: null, themeRevision: 0, themeWrite: null,
 };
 // What only this browser needs to remember (which projects are folded): gone in a private window, and that is fine.
 const recall = (key, fallback) => {
@@ -446,6 +446,28 @@ function fitEffort(effort, offered) {
 function applyTheme(theme = "dark") {
   if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
   else delete document.documentElement.dataset.theme;
+}
+
+async function saveTheme(choice) {
+  // Paint each click immediately, but commit in order so a slow write cannot win over a newer choice.
+  const prior = view.themeWrite || Promise.resolve(document.documentElement.dataset.theme || "system");
+  const body = { key: "web_theme", value: choice, ...locationBody() };
+  view.themeRevision++;
+  applyTheme(choice);
+  const write = view.themeWrite = prior.then(async (saved) => {
+    try {
+      await api("/api/settings", body);
+      return choice;
+    } catch (err) {
+      if (view.themeWrite === write) toast(err.message);
+      return saved;
+    }
+  });
+  const saved = await write;
+  if (view.themeWrite !== write) return false;
+  view.themeWrite = null;
+  applyTheme(saved);
+  return true;
 }
 
 // Menu rows: [label, action, cls, shortcut], "-" for a rule, a bare string for a heading.
@@ -2987,6 +3009,8 @@ function hint() {
 async function loadOverview(cwd, current = () => true) {
   if (cwd === undefined && view.opening) return view.opening;    // polling must not supersede a folder choice
   const req = (loadOverview.req = (loadOverview.req || 0) + 1);
+  // A poll started before or during a local save may still contain the previous theme.
+  const themeAtStart = view.themeWrite ? null : view.themeRevision;
   const where = cwd === undefined ? view.cwd : cwd;
   const query = new URLSearchParams();
   if (where === null) query.set("no_project", "1");
@@ -3010,7 +3034,7 @@ async function loadOverview(cwd, current = () => true) {
   if (moved) queueMicrotask(() => dispatchEvent(new Event("freehand-state")));
   if (!view.models) prefetchModels();               // so the model picker opens with its list
   try { localStorage.setItem("noic.cwd", data.cwd); } catch { /* not kept */ }
-  applyTheme(data.theme);
+  if (themeAtStart === view.themeRevision) applyTheme(data.theme);
   if (!view.state || pickerName() !== previousName) drawModel();
   $("about").textContent = "";                        // the version is in Settings, About
   drawSessions();
