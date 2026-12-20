@@ -546,11 +546,17 @@ def test_image_rejected_by_the_api_is_dropped_instead_of_killing_the_run(tmp_pat
 
 
 # ---- Harbor adapter --------------------------------------------------------------------------------------------------- #
-def test_harbor_adapter_points_at_the_packaged_runtime():
+@pytest.mark.filterwarnings("error:Agent 'FreehandAgent' declares deprecated capability flags:DeprecationWarning")
+def test_harbor_adapter_points_at_the_packaged_runtime(tmp_path):
     pytest.importorskip("harbor")
     from freehand.integrations import harbor as adapter
     assert (adapter.RUNTIME / "agent.py").is_file() and adapter.PROMPT.is_file()
-    assert adapter.FreehandAgent.name() == "freehand"
+    agent = adapter.FreehandAgent(tmp_path)
+    assert agent.name() == "freehand" and agent.version() == freehand.__version__
+    if hasattr(agent, "capabilities"):
+        assert agent.capabilities.atif is False
+    else:
+        assert agent.SUPPORTS_ATIF is False
 
 
 def test_the_context_estimate_after_an_edit_counts_images_not_their_bytes(tmp_path):

@@ -52,7 +52,9 @@ def _coerce(raw: str, like: Any) -> Any:
 
 
 class FreehandAgent(BaseAgent):
-    SUPPORTS_ATIF = False
+    # Modern Harbor inherits capabilities.atif=False and warns about declaring the legacy alias.
+    if not hasattr(BaseAgent, "capabilities"):
+        SUPPORTS_ATIF = False
 
     def __init__(self, logs_dir: Path, model_name: str | None = None, logger: logging.Logger | None = None,
                  mcp_servers=None, skills_dir: str | None = None, *args, extra_env=None, load_trajectory=None,
