@@ -777,10 +777,11 @@ class InputArea:
         self.bar_origin = (0, 12)                          # where the footer's bar is: (column, cells)
         self.bar_kind = "wide"                             # meter.KINDS
         self.log = log
+        self._redraw_timer: asyncio.TimerHandle | None = None
         self.app = Application(layout=Layout(self._layout() if log is None else HSplit([log.window(), self._layout()]),
                                              focused_element=self.input_window),
                                key_bindings=self._bindings(), style=style, erase_when_done=log is None,
-                               full_screen=log is not None, input=input, output=output,
+                               full_screen=log is not None, input=input, output=output, before_render=self._animate,
                                mouse_support=Condition(lambda: log is not None and mouse_capture[0]),
                                editing_mode=EditingMode.VI if vim else EditingMode.EMACS)
         if log is not None:
@@ -793,11 +794,14 @@ class InputArea:
         self.app.ttimeoutlen = 0.1            # a lone Esc acts at once; Esc then Enter still adds a line
         self.app.timeoutlen = 0.15            # (Esc is also the start of Esc-Enter: wait for that only briefly)
 
-    async def _animate(self) -> None:
-        """Keep the footer current and animate the activity line while the model works."""
-        while True:
-            await asyncio.sleep(1 / 30 if self.host.busy else 0.12)
-            self.app.invalidate()
+    def _animate(self, app: Application[Any]) -> None:
+        """Only activity and expiring hints need a new frame in the absence of input or output."""
+        if self._redraw_timer is not None:
+            self._redraw_timer.cancel()
+            self._redraw_timer = None
+        delay = 1 / 30 if self.host.busy else self.flash_until - time.time()
+        if not app.is_done and delay > 0:
+            self._redraw_timer = asyncio.get_running_loop().call_later(delay, app.invalidate)
 
     # ---- state ------------------------------------------------------------------------------------------------- #
     def read(self, prefill: str = "") -> str:
@@ -808,8 +812,7 @@ class InputArea:
             self.end_find()
         if self.log is not None:
             self.log.offset = 0                # back to the newest output
-        # Each read owns a different loop. Let the application cancel its redraws before that loop closes.
-        return self.app.run(pre_run=lambda: self.app.create_background_task(self._animate()))
+        return self.app.run()
 
     @property
     def vim(self) -> bool:

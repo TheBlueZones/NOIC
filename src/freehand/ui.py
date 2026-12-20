@@ -1640,6 +1640,7 @@ class Interactive:
                     window = session.context_window(str(self.agent.cfg["model"]))
                     if window and window != self.agent.cfg.get("context_window"):
                         self.set_session_config("context_window", window)
+                        self.refresh()
             except Exception:  # noqa: BLE001  (offline or signed out: the built-in table stays in use)
                 pass
         threading.Thread(target=work, name="freehand-models", daemon=True).start()
@@ -1656,7 +1657,9 @@ class Interactive:
         self.prompt = self.make_prompt()
         self.pt_input, self.pt_output = self.prompt.app.input, self.prompt.app.output
         self.terminal_theme = TerminalTheme(self.pt_input, self.pt_output, self.terminal_appearance)
-        threading.Thread(target=self.follow_output, name="freehand-follow", daemon=True).start()
+        closed = threading.Event()
+        follower = threading.Thread(target=self.follow_output, args=(closed,), name="freehand-follow", daemon=True)
+        follower.start()
         try:
             # Replies can arrive between prompts too; cooked mode would echo them into the conversation.
             with self.pt_input.raw_mode():
@@ -1666,6 +1669,8 @@ class Interactive:
                 finally:
                     self.terminal_theme.close()
         finally:
+            closed.set()
+            follower.join(timeout=1)
             if self.log is not None:
                 # prompt_toolkit turns line wrapping off while it draws and back on only in a "done" frame, which
                 # hold_screen skips; left off, every long line in the shell afterwards is cut at the edge.
@@ -1685,10 +1690,9 @@ class Interactive:
         return " · ".join(["Session saved", *used, *([cost] if cost else []),
                            f"noic -c resumes it here (or --resume {self.dir.name})"])
 
-    def follow_output(self) -> None:
+    def follow_output(self, closed: threading.Event) -> None:
         """With ctrl+o open, the running command's whole output grows in the log as it comes."""
-        while True:
-            time.sleep(0.5)
+        while not closed.wait(0.5):
             r = self.renderer
             g = r.group
             if r.expanded and g is not None and g.block is not None and g.printed and r.tool_file \

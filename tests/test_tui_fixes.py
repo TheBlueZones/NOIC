@@ -142,6 +142,33 @@ def test_your_own_command_streams_its_output_to_the_screen(tmp_path):
 
 
 # ---- 2. a question open while the model works ---------------------------------------------------------------------- #
+def test_output_watcher_exits_with_the_terminal(tmp_path):
+    previous = set(threading.enumerate())
+    srv, drv = started(tmp_path, [])
+    try:
+        followers = [t for t in threading.enumerate() if t not in previous and t.name == "freehand-follow"]
+        drv.quit()
+        assert not any(t.is_alive() for t in followers)
+    finally:
+        srv.close()
+
+
+def test_idle_prompt_redraws_on_hint_expiry_and_then_keeps_still(tmp_path):
+    srv, drv = started(tmp_path, [])
+    try:
+        rendered = []
+        drv.app.prompt.app.after_render += lambda _: rendered.append(plain(drv.app.prompt._footer()))
+        drv.app.prompt.flash("temporary", seconds=0.3)
+        wait_until(lambda: any("temporary" in line for line in rendered), what="the temporary hint")
+        wait_until(lambda: "temporary" not in rendered[-1], what="a redraw on expiry")
+        count = len(rendered)
+        time.sleep(0.45)
+        assert len(rendered) == count
+    finally:
+        drv.quit()
+        srv.close()
+
+
 def test_repeated_reads_keep_animating_and_release_the_prompt_when_closed():
     with create_pipe_input() as inp:
         client = host(footer_parts=lambda: ("m", None, ""))
@@ -156,15 +183,16 @@ def test_repeated_reads_keep_animating_and_release_the_prompt_when_closed():
             draws.append(threading.get_ident())
             if len(draws) == 1:
                 app.loop.call_later(5, lambda: app.exit(result="missing refresh"))
-            if len(draws) == 3:
+            if len(draws) == target:
                 inp.send_text("\r")
 
         area.app.after_render += on_render
         for working in (True, False, True):
             client.busy = working
+            target = 3 if working else 1
             draws.clear()
             assert area.read("draft") == "draft"
-            assert len(draws) >= 3 and set(draws) == {threading.get_ident()}
+            assert len(draws) >= target and set(draws) == {threading.get_ident()}
         del area
     gc.collect()
     assert released() is None
