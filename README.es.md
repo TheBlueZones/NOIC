@@ -12,7 +12,7 @@ Necesitas [uv](https://docs.astral.sh/uv/), Git y Bash en macOS o Linux. La prim
 Python y sus dependencias. La demostración usa respuestas predefinidas y solo se conecta al equipo local.
 
 ```sh
-git clone --branch noic-v0.3.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
+git clone --branch noic-v0.3.1 --depth 1 https://github.com/TheBlueZones/NOIC.git
 cd NOIC
 uv run --locked --python 3.12 python scripts/try_noic.py
 ```

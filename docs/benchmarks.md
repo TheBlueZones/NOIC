@@ -7,7 +7,7 @@ Install Harbor next to NOIC in the environment that runs the benchmark
 (it needs Python 3.12 or later):
 
 ```bash
-pip install git+https://github.com/TheBlueZones/NOIC.git@noic-v0.3.0 harbor
+pip install git+https://github.com/TheBlueZones/NOIC.git@noic-v0.3.1 harbor
 harbor run -p tasks/<task> -a freehand.integrations.harbor:FreehandAgent -m gpt-6-astra \
   --ak reasoning_effort=high --ak api_base=http://<proxy>/v1
 ```

@@ -37,7 +37,7 @@ This local example never creates a conversation or opens a project.
 The first run downloads Python and dependencies. The demo itself uses only loopback connections.
 
 ```sh
-git clone --branch noic-v0.3.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
+git clone --branch noic-v0.3.1 --depth 1 https://github.com/TheBlueZones/NOIC.git
 cd NOIC
 uv run --locked --python 3.12 python scripts/try_noic.py
 ```

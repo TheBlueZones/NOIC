@@ -12,7 +12,7 @@ macOS 또는 Linux에 [uv](https://docs.astral.sh/uv/), Git, Bash가 필요합�
 처음 실행할 때 Python과 의존 패키지를 내려받습니다. 데모는 미리 준비한 응답을 사용하고 로컬에서만 통신합니다.
 
 ```sh
-git clone --branch noic-v0.3.0 --depth 1 https://github.com/TheBlueZones/NOIC.git
+git clone --branch noic-v0.3.1 --depth 1 https://github.com/TheBlueZones/NOIC.git
 cd NOIC
 uv run --locked --python 3.12 python scripts/try_noic.py
 ```
