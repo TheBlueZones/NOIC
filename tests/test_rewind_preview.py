@@ -147,3 +147,27 @@ def test_a_late_forced_rewind_cannot_erase_an_edit_after_review(project):
     assert status == 409 and "changed since" in result["error"]
     assert file.read_text() == "newer private changes" and (c.messages(), c.snaps.entries()) == saved
     assert c.snaps.overwritten is None and not c.agent.notes
+
+
+def test_rewind_rechecks_the_shown_history_and_respects_a_terminal_writer(project):
+    import fcntl
+    c = conversation(project)
+    path = f"/api/sessions/{c.dir.name}"
+    first = message(c, "First question")
+    finish(c, first)
+    seen = project.request(path)[1]
+    second = message(c, "New question")
+    finish(c, second)
+    saved = c.messages(), c.snaps.entries()
+    request = {"n": 0, "what": "conversation", "history_revision": seen.get("history_revision")}
+    status, body = project.request(path + "/rewind", request)
+    assert status == 409 and body["code"] == "history_changed"
+    assert (c.messages(), c.snaps.entries()) == saved
+    request["history_revision"] = project.request(path)[1]["history_revision"]
+    (c.dir / ".state").mkdir(exist_ok=True)
+    with (c.dir / ".state" / "session.lock").open("a+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        assert project.request(path + "/rewind", request)[0] == 409
+        assert (c.messages(), c.snaps.entries()) == saved
+    assert project.request(path + "/rewind", request)[0] == 200
+    assert not c.messages()

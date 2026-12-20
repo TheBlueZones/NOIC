@@ -179,3 +179,18 @@ def test_manual_save_reports_the_failure_and_only_confirms_a_successful_retry(cl
     assert page.eval("dialog.querySelector('.draft-warning').hidden")
     assert json.loads(wb.get(client, "state")[1]["noic.drafts"])[sid] == "Still writing"
     assert not page.exceptions
+
+
+@pytest.mark.parametrize("action", ["rewind", "tryAgain"])
+def test_old_button_refreshes_new_questions_before_rewind_or_retry(stopped, client, action):
+    page = stopped
+    c = client.hub.controller(page.eval("view.session"))
+    c.agent.journal("user", text="An edit on the other computer")
+    c.mine()
+    hold_requests(page, "path.endsWith('/message') || path.endsWith('/rewind')")
+    page.eval("input.value = 'My unsent note'")
+    page.eval(f"void {action}(0, view.sent[0])")
+    page.wait_for("dialog.open || held.length || view.sent.length === 2")
+    assert page.eval("!dialog.open && !held.length && input.value === 'My unsent note'")
+    assert page.eval("view.sent[1]") == "An edit on the other computer"
+    page.wait_for("$('notice').textContent.includes('new messages')")

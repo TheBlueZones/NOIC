@@ -111,6 +111,32 @@ class ApiError(Exception):
         self.status, self.payload = status, {"error": message, "code": code, **extra}
 
 
+def history_revision(c: Controller) -> str:
+    try:
+        return session.review_revision(c.dir)
+    except OSError:
+        raise ApiError(409, "This conversation changed. Check for new messages before rewinding.",
+                       "history_changed") from None
+
+
+@contextmanager
+def history_edit(c: Controller, request: dict) -> Iterator[None]:
+    # A checkpoint can need c.lock to complete. Wait first, then rule out a new turn or checkpoint.
+    c._wait_snapshot()
+    with c.lock, ExitStack() as locks:
+        c.idle()
+        if c.shell_proc is not None or (c._last_snap is not None and not c._last_snap.is_set()):
+            raise ApiError(409, "This conversation is still working. Try again in a moment.")
+        try:
+            locks.enter_context(session.edit_lock(c.dir, action="rewinding"))
+        except (OSError, RuntimeError) as exc:
+            raise ApiError(409, str(exc)) from None
+        if "history_revision" in request and request["history_revision"] != history_revision(c):
+            raise ApiError(409, "This conversation changed. Check for new messages before rewinding.",
+                           "history_changed")
+        yield
+
+
 def saved_picture(c: Controller, name: str, limit: int) -> bytes:
     path = export.stored_image(c.dir, name)
     if path is not None:
@@ -865,9 +891,9 @@ class Hub:
         with c.lock:
             self.removable(c)
             try:
-                before = session.removal_revision(c.dir)
+                before = session.review_revision(c.dir)
                 record = session.info(c.dir)
-                if not record or before != session.removal_revision(c.dir):
+                if not record or before != session.review_revision(c.dir):
                     raise session.RemovalChanged()
             except (OSError, session.RemovalChanged):
                 raise ApiError(409, str(session.RemovalChanged()), "session_changed") from None
@@ -1172,7 +1198,7 @@ class Handler(BaseHTTPRequestHandler):
                                  for t in tools]})
         elif len(parts) == 3 and parts[:2] == ["api", "sessions"]:
             c = view(parts[2])
-            self.json({**c.snapshot(),
+            self.json({"history_revision": history_revision(c), **c.snapshot(),
                        "asset_ticket": hub.issue_ticket(f"/api/sessions/{parts[2]}/"),
                        "asset_ticket_expires_in": TICKET_TTL_S})
         elif len(parts) == 5 and parts[:2] == ["api", "sessions"] and parts[3] in ("images", "queued-images"):
@@ -1500,12 +1526,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(409, "Another conversation is working in this folder. "
                                        "Uncheck ‘Revert file changes’ to undo the conversation only, "
                                        "or stop that conversation first.", code="folder_busy") from None
-                n = int(data.get("n", -1))
-                asked = [e for e in history(c.dir) if e["type"] == "user" and e.get("n") == n]
-                done = c.rewind(n, str(data.get("what")), force=data.get("force") is True, review=review)
-                # the message's images, for the input (or to send again): they stay in the session's folder
-                pictures = asked[0].get("pictures", []) if asked and done["conversation"] else []
-                return {**done, "pictures": pictures, "state": c.state(), "history": history(c.dir)}
+                with history_edit(c, data):
+                    n = int(data.get("n", -1))
+                    asked = [e for e in history(c.dir) if e["type"] == "user" and e.get("n") == n]
+                    done = c.rewind(n, str(data.get("what")), force=data.get("force") is True, review=review)
+                    # the message's images, for the input (or to send again): they stay in the session's folder
+                    pictures = asked[0].get("pictures", []) if asked and done["conversation"] else []
+                    return {**done, "pictures": pictures, "state": c.state(), "history": history(c.dir)}
             if action == "flag":
                 name = str(data.get("name"))
                 if name not in ("pinned", "archived"):

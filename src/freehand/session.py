@@ -848,8 +848,8 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
 
 
 @contextlib.contextmanager
-def removal_lock(d: Path) -> Iterator[None]:
-    """Keep the turn lock until the session has moved or been removed, even for a branch that never ran."""
+def edit_lock(d: Path, *, action: str = "deleting") -> Iterator[None]:
+    """Protect destructive edits against a separate terminal or server, even for a branch that never ran."""
     if d.is_symlink() or not (d / "session.json").is_file():
         raise RuntimeError("This session is no longer here.")
     if not fcntl:
@@ -860,7 +860,7 @@ def removal_lock(d: Path) -> Iterator[None]:
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError("Another process is working in this session. Stop it before deleting it.") from None
+            raise RuntimeError(f"Another process is working in this session. Stop it before {action} it.") from None
         yield
 
 
@@ -885,13 +885,15 @@ class RemovalChanged(RuntimeError):
         super().__init__("This conversation changed. Review it before moving it to Trash.")
 
 
-def removal_revision(d: Path) -> str:
+def review_revision(d: Path) -> str:
     # Include the marker left by Restore. No title or transcript change is needed to expire an old confirmation.
-    try:
-        marker = file_revision(d / TRASHED_AT)
-    except FileNotFoundError:
-        marker = ()
-    return hashlib.sha256(repr((d.name, _index_revision(str(d)), marker)).encode()).hexdigest()
+    files = list(_index_revision(str(d)))
+    for name in (TRASHED_AT, "log/journal.jsonl"):
+        try:
+            files.append(file_revision(d / name))
+        except FileNotFoundError:
+            files.append(())
+    return hashlib.sha256(repr((d.name, files)).encode()).hexdigest()
 
 
 def trash_metadata(folder: Path) -> dict:
@@ -912,8 +914,8 @@ def trash(d: Path) -> Path:
 def trash_with_receipt(d: Path, expected: str | None = None, *, preserve_id: bool = False) -> tuple[Path, str]:
     """Identify this exact move for Undo before another client can restore or replace it."""
     import shutil
-    with trash_lock(), removal_lock(d):
-        if expected is not None and expected != removal_revision(d):
+    with trash_lock(), edit_lock(d):
+        if expected is not None and expected != review_revision(d):
             raise RemovalChanged()
         target = auth.home() / "trash" / d.name
         if target.parent.is_symlink():

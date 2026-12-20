@@ -5843,11 +5843,9 @@ async function restoreRewound(id, text, pictures) {
   if (pictures?.length) await attachStored(pictures, id);
 }
 
-const rewind = guard(async (n, text) => {
-  if (!view.state) return;
-  const id = view.session, load = sessionLoad;
-  const current = () => load === sessionLoad && view.session === id;
-  // The event stream can lag behind Stop (or a turn started in another window).
+async function reviewHistory(id, current) {
+  // The event stream can lag behind Stop or a turn started in another window. Compare with what was on screen.
+  const seen = view.sent.slice();
   const latest = await api(`/api/sessions/${id}`);
   if (!current()) return;
   setState(latest.state);
@@ -5855,11 +5853,26 @@ const rewind = guard(async (n, text) => {
     toast(latest.state.stopping ? "still stopping — try again in a moment" : "this waits until the model is done");
     return;
   }
+  const questions = latest.history.filter((e) => e.type === "user");
+  if (questions.length !== seen.length || questions.some((e, i) => e.text !== seen[i])) {
+    drawHistory(latest.history);
+    notice("This conversation changed. Check for new messages before rewinding.");
+    return;
+  }
+  return latest;
+}
+
+const rewind = guard(async (n, text) => {
+  if (!view.state) return;
+  const id = view.session, load = sessionLoad;
+  const current = () => load === sessionLoad && view.session === id;
+  const latest = await reviewHistory(id, current);
+  if (!latest || !current()) return;
   notice("");
   const choice = await confirmRewind(id, n);
   if (!choice || !current()) return;
   const done = await api(`/api/sessions/${id}/rewind`, { n, what: choice.what, force: choice.force,
-    ...(choice.review ? { review: choice.review } : {}) });
+    history_revision: latest.history_revision, ...(choice.review ? { review: choice.review } : {}) });
   if (current()) {
     if (done.conversation) drawHistory(done.history);
     setState(done.state);
@@ -5893,7 +5906,9 @@ const tryAgain = guard(async (n, text) => {
   if (view.state && atWork(view.state)) { toast("this waits until the model is done"); return; }
   const id = view.session, load = sessionLoad;
   const current = () => view.session === id && sessionLoad === load;
-  const done = await api(at("rewind"), { n, what: "conversation" });
+  const latest = await reviewHistory(id, current);
+  if (!latest || !current()) return;
+  const done = await api(at("rewind"), { n, what: "conversation", history_revision: latest.history_revision });
   if (!current()) return restoreRewound(id, text, done.pictures);
   drawHistory(done.history);
   setState(done.state);

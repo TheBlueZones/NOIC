@@ -754,7 +754,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             return 1
         from freehand.runtime import calltrace
         try:
-            with session.removal_lock(d):
+            with session.edit_lock(d):
                 shutil.rmtree(d)
         except (OSError, RuntimeError) as exc:
             print(f"Could not delete session: {one_line(exc)}", file=sys.stderr)

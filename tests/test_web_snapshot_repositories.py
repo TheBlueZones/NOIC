@@ -170,3 +170,28 @@ def test_a_rewind_conflict_cannot_be_forced_after_the_file_changed_again(project
     page.wait_for("!dialog.open && $('notice').textContent.includes('重新核对')")
     assert file.read_text() == "third change\n"
     assert (c.messages(), c.snaps.entries()) == before and not page.exceptions
+
+
+def test_history_only_confirmation_protects_a_message_added_in_another_window(project, chrome_page):
+    from test_rewind_preview import conversation, message
+    c, page = conversation(project), chrome_page
+    first = message(c, "我要核对这段话")
+    c.report_changes(first)
+    c.mine()
+    start(page, project, c.dir.name)
+    page.wait_for("view.stream?.readyState === EventSource.OPEN && sessionReady === null && "
+                  "Boolean(document.querySelector('.you .back'))")
+    set_language(page, "zh")
+    page.eval("document.querySelector('.you .back').focus()")
+    click(page, ".you .back")
+    page.wait_for("dialog.querySelector('[name=revert-files]')?.disabled && "
+                  "!dialog.querySelector('.rewind-confirm').disabled")
+    later = message(c, "保留这条最新消息")
+    c.report_changes(later)
+    c.mine()
+    saved = c.messages()
+    click(page, ".rewind-confirm")
+    page.wait_for("!dialog.open && (input.value || $('notice').textContent)")
+    assert c.messages() == saved
+    page.wait_for("$('notice').textContent.includes('新的消息')")
+    assert not page.eval("input.value") and not page.exceptions
