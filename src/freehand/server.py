@@ -1003,6 +1003,8 @@ def unexpected(exc: Exception) -> dict[str, Any]:
 class Handler(BaseHTTPRequestHandler):
     server_version = "freehand"
     protocol_version = "HTTP/1.1"
+    # The desktop reuses a loopback connection. Don't hold a small JSON body until the headers' ACK arrives.
+    disable_nagle_algorithm = True
     hub: Hub
 
     def log_message(self, *args: Any) -> None:     # the terminal that started the server stays quiet

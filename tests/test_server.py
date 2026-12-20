@@ -1992,3 +1992,29 @@ def test_returned_images_keep_the_original_positions_of_textless_questions(proje
     assert returned["texts"] == ["(see the image)", "(see the image)", "keep this", "(see the image)"]
     assert returned["image_only_indices"] == [1, 3]
     assert [item["name"] for item in returned["images"]] == ["first.png", "second.png", "third.png"]
+
+
+def test_reused_desktop_connection_flushes_small_replies_without_waiting_for_an_ack(client, monkeypatch):
+    import http.client
+    import socket
+
+    # The platform's delayed-ACK interval varies. Check the accepted sockets, not a wall-clock threshold.
+    sockets = []
+    handler = client.httpd.RequestHandlerClass
+    ping = handler.do_GET
+
+    def observe(self):
+        sockets.append((self.connection, self.connection.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)))
+        return ping(self)
+
+    monkeypatch.setattr(handler, "do_GET", observe)
+    conn = http.client.HTTPConnection("127.0.0.1", client.httpd.server_address[1], timeout=10)
+    try:
+        for _ in range(3):
+            conn.request("GET", "/api/ping", headers={"Authorization": "Bearer " + client.hub.token})
+            response = conn.getresponse()
+            assert response.status == 200 and json.loads(response.read())["busy"] is False
+        assert len(sockets) == 3
+        assert all(sock is sockets[0][0] and enabled for sock, enabled in sockets)
+    finally:
+        conn.close()
