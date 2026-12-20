@@ -20,6 +20,7 @@ pub(super) struct Preferences {
     focus: Option<egui::Id>,
     refresh: Option<&'static str>,
     pub(super) picker: connection_picker::Picker,
+    pub(super) check: chatgpt_check::Check,
 }
 
 const REFRESHING: &str = "刷新中…";
@@ -31,6 +32,7 @@ impl Preferences {
         }
         self.open = true;
         self.checked_service = false;
+        self.check.cancel();
         self.picker.dismiss();
         self.refresh = None;
         self.tab = if shortcuts { Tab::Shortcuts } else { Tab::General };
@@ -168,6 +170,7 @@ impl App {
             && !self.signin.busy()
             && !self.export.saving()
             && !self.preferences.picker.busy()
+            && !self.preferences.check.busy()
             && !self.workbench.is_open()
             && !matches!(self.models.list, List::Loading)
             && !matches!(self.archive.list, List::Loading)
@@ -271,6 +274,7 @@ impl App {
             && self.pending.is_none()
             && !self.signin.busy()
             && !self.preferences.picker.busy()
+            && !self.preferences.check.busy()
             && self.preferences.refresh != Some(REFRESHING);
         let more = self.has_other_connection();
         ui.horizontal(|ui| {
@@ -279,6 +283,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(10.);
                     if ui.add_enabled(can_switch, Button::new("切换连接…")).clicked() {
+                        self.preferences.check.cancel();
                         self.preferences.picker.begin();
                         self.preferences.refresh = None;
                     }
@@ -311,6 +316,9 @@ impl App {
             note(ui, "刷新只读取本机设置。切换默认连接不影响已有对话。");
         }
         ui.add_space(8.);
+        if !self.disconnected {
+            self.preferences.check.message(ui);
+        }
         ui.horizontal_wrapped(|ui| {
             if self.disconnected {
                 if ui.button("重新连接").clicked() {
@@ -321,7 +329,12 @@ impl App {
                 if ui.add_enabled(enabled, Button::new("刷新连接状态")).clicked()
                     && self.dispatch(Action::RefreshDefaults)
                 {
+                    self.preferences.check.cancel();
                     self.preferences.refresh = Some(REFRESHING);
+                }
+                if let Some(offer) = self.preferences.check.controls(ui, &self.home, can_switch) {
+                    self.dispatch(Action::VerifyChatGPT(offer));
+                    self.preferences.refresh = None;
                 }
                 if let Some(message) = self.preferences.refresh {
                     note(ui, message);
@@ -354,6 +367,7 @@ impl App {
                 // The first pass can contain just a spinner. Reserve the same space on every tab and zoom.
                 ui.set_height(height);
                 if self.preferences.tab != Tab::Connection {
+                    self.preferences.check.cancel();
                     self.preferences.picker.dismiss();
                 } else if self.preferences.picker.open {
                     let enabled =
@@ -383,6 +397,7 @@ impl App {
         if close {
             self.hide_shelf();
             self.preferences.picker.dismiss();
+            self.preferences.check.cancel();
             self.preferences.open = false;
             if let Some(id) = self.preferences.focus.take() {
                 self.restore_focus(id);

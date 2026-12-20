@@ -495,6 +495,73 @@
     box.append(figure, legend);
     return box;
   }
+  function checkResult(result) {
+    if (result?.status === "ok" && Number.isSafeInteger(result.elapsed_ms) && result.elapsed_ms >= 0) {
+      const seconds = (result.elapsed_ms / 1000).toFixed(2);
+      return tr('Received "OK" in ' + seconds + " s", "已收到 OK · " + seconds + " 秒");
+    }
+    switch (result?.status) {
+      case "unauthorized": return tr("Sign in to ChatGPT again.", "登录已失效，请重新登录 ChatGPT。");
+      case "forbidden": return tr("Check your plan and model access.", "请检查订阅和模型权限。");
+      case "refresh": return tr("Sign-in refresh failed. Check your network.", "登录刷新失败，请检查网络。");
+      case "unavailable":
+      case "changed": return tr("The connection or account changed. Reopen Models.",
+        "登录或默认连接已变更，请重新打开模型设置。");
+      case "limit": return tr("Usage limit reached. Check your plan or try later.", "已达到使用限制，请稍后重试或检查额度。");
+      case "model": return tr("Model unavailable. Check your default model.", "模型不可用，请检查默认模型。");
+      case "network": return tr("Cannot reach ChatGPT. Check your network.", "无法连接到 ChatGPT，请检查网络。");
+      case "timeout": return tr("Timed out waiting for ChatGPT. Try later.", "等待回复超时，请稍后重试。");
+      case "busy": return tr("A check is already in progress.", "已有验证在进行。");
+      case "cooldown": return tr("Wait a few seconds before trying again.", "请稍等几秒再试。");
+      case "unexpected": return tr('No complete "OK" reply. Try again later.', "没有收到完整的 OK 回复，请稍后重试。");
+      case "service": return tr("ChatGPT is unavailable. Try again later.", "ChatGPT 服务暂不可用，请稍后重试。");
+      default: return tr("Unable to verify. Check your sign-in and network.", "暂时无法验证，请检查登录与网络。");
+    }
+  }
+
+  function replyCheck(offer) {
+    const box = el("div", "chatgpt-check"), controls = el("div"), status = el("span");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-atomic", "true");
+    box.append(status, controls);
+    const same = () => view.overview?.chatgpt_check?.id === offer.id;
+    const reset = (focus = true) => {
+      const verify = button(tr("Verify ChatGPT reply…", "验证 ChatGPT 回复…"), ask, "quiet-btn");
+      controls.replaceChildren(verify);
+      status.textContent = "";
+      if (focus) verify.focus();
+    };
+    const changed = () => {
+      controls.replaceChildren();
+      status.textContent = checkResult({status: "changed"});
+    };
+    const ask = () => {
+      if (!same()) return changed();
+      status.textContent = tr('Send only “请只回复 OK。” to ' + offer.model
+        + "? This uses your ChatGPT allowance. No files, history or tools are included.",
+        "仅向 " + offer.model + " 发送「请只回复 OK。」会使用 ChatGPT 额度。不附带对话、项目文件或工具。");
+      const cancel = button(tr("Cancel", "取消"), () => reset());
+      controls.replaceChildren(cancel, button(tr("Send once", "发送一次"), send, "ink"));
+      cancel.focus();
+    };
+    const send = async () => {
+      if (!active(box) || !same()) return changed();
+      controls.replaceChildren();
+      status.textContent = tr("Waiting for ChatGPT…", "等待 ChatGPT 回复…");
+      status.tabIndex = -1;
+      status.focus();
+      let result;
+      try { result = await api("/api/login/check", offer); } catch { result = null; }
+      if (!active(box)) return;
+      if (!same() || ["unavailable", "changed"].includes(result?.status)) return changed();
+      reset(document.activeElement === status);
+      status.textContent = checkResult(result);
+    };
+    box.addEventListener("connection-changed", () => { if (!same()) changed(); });
+    reset(false);
+    return box;
+  }
+
   const panels = {
     async files(body, sid) {
       // where the list was, per conversation: back from a file, or the tab opened again, it is there still
@@ -1470,7 +1537,11 @@
         // what new conversations use, and whether it works yet
         const hero = el("div", "models-hero");
         if (current) {
-          const [tone, said] = state(current);
+          const overview = view.overview, offer = overview?.chatgpt_check;
+          const check = overview?.ready && overview.login_method === "chatgpt"
+            && current.id === overview.connection && current.credential?.ready && offer?.id
+            && offer.model === modelOf(current) && offer.question === "请只回复 OK。";
+          const [tone, said] = check ? ["local", tr("Configured locally", "本机已配置")] : state(current);
           const words = el("div", "what");
           const id = modelOf(current), title = el("b", "raw", id ? modelLabel(id) : current.name);
           title.title = id;
@@ -1480,6 +1551,7 @@
           const tile = brandTile([id], ((current.name || "?").trim() || "?").slice(0, 1).toUpperCase());
           tile.classList.add("large");
           hero.append(tile, words);
+          if (check && !modelsView.adding) hero.append(replyCheck(offer));
         } else {
           hero.append(el("div", "what", tr("No model is set up yet. Pick a service below to start.",
             "还没有可用的模型。在下面选择一个服务开始。")));
@@ -2861,6 +2933,8 @@
     else if (adding) modelsView.adding = adding;
   };
   window.freehandWorkbench = { open, render, feedback, editor, resetModels, selected: () => selected,
+    checkChanged: () => document.querySelectorAll(".chatgpt-check")
+      .forEach((box) => box.dispatchEvent(new Event("connection-changed"))),
     actions: () => sections.map((s) => ({
       label: label(s[0]), detail: settingsTab[s[0]] ? tr("Settings", "设置") : tr("Side panel", "侧边面板"),
       run: () => open(s[0]),

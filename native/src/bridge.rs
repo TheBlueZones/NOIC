@@ -90,6 +90,7 @@ pub enum Action {
     Inspect(u64, Page),
     Write(u64, Write),
     SignIn(Login),
+    VerifyChatGPT(Value),
     Activate(Connection),
     RefreshDefaults,
     Refresh,
@@ -113,6 +114,7 @@ pub enum Update {
     Trash(Trash, Reply),
     Tasks(Reply),
     SignIn(Login, Reply),
+    ChatGPTCheck(Value, Reply),
     Activated(String, Activation),
     DefaultsFailed,
     Sent,
@@ -605,6 +607,23 @@ impl Worker {
                     self.sink.send_global(Update::SignIn(op, Err("登录服务不可用".into())));
                 }
             }
+            Action::VerifyChatGPT(offer) => {
+                // A slow sign-in refresh must not queue up pictures, navigation or the stop button.
+                let api = self.api.clone();
+                let sink = self.sink.clone();
+                let proposal = offer.clone();
+                if std::thread::Builder::new()
+                    .name("chatgpt-check".into())
+                    .spawn(move || {
+                        let result = api.post("login/check", &proposal);
+                        sink.send_global(Update::ChatGPTCheck(proposal, result));
+                    })
+                    .is_err()
+                {
+                    self.sink
+                        .send_global(Update::ChatGPTCheck(offer, Err("暂时无法验证".into())));
+                }
+            }
             Action::Activate(choice) => self.activate(choice),
             Action::RefreshDefaults => match self.overview() {
                 Ok(data) => self.sink.send(Update::Overview(data)),
@@ -747,6 +766,16 @@ mod tests {
 
     #[test]
     fn slow_workbench_request_does_not_block_interactive_session_actions() {
+        assert_interrupts_work(Action::Models);
+    }
+
+    #[test]
+    fn chatgpt_check_does_not_block_interactive_session_actions() {
+        assert_interrupts_work(Action::VerifyChatGPT(json!({"id":"offer"})));
+    }
+
+    fn assert_interrupts_work(action: Action) {
+        let check = matches!(action, Action::VerifyChatGPT(_));
         use std::io::{Read, Write};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -761,7 +790,7 @@ mod tests {
                     let mut buf = [0u8; 1024];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    if req.contains("/api/sessions/s1/models") {
+                    if req.contains("/api/sessions/s1/models") || req.contains("/api/login/check") {
                         while !gate.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_millis(10));
                         }
@@ -797,17 +826,19 @@ mod tests {
             search: mpsc::channel().0,
         };
         let started = std::time::Instant::now();
-        worker.handle(Action::Models).unwrap();
+        worker.handle(action).unwrap();
         worker.handle(Action::Session("interrupt", json!({}))).unwrap();
+        release.store(true, Ordering::Release);
         assert!(
             started.elapsed() < Duration::from_secs(1),
-            "slow Models blocked interrupt"
+            "slow action blocked interrupt"
         );
-        release.store(true, Ordering::Release);
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Ok((1, Update::Models(_)))
-        ));
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        if check {
+            assert!(matches!(result, Ok((u64::MAX, Update::ChatGPTCheck(p, Ok(_)))) if p["id"] == "offer"));
+        } else {
+            assert!(matches!(result, Ok((1, Update::Models(_)))));
+        }
         server.join().unwrap();
     }
 }

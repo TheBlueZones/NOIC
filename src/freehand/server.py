@@ -35,6 +35,7 @@ from typing import Any, Iterator
 
 from freehand import (__version__, attachments, connections, export, mcp, model_lists, modelicons, presentation,
                       session, usercommands, workbench)
+from freehand.chatgpt_check import ChatGPTCheck
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.conversation_search import SearchCache
 from freehand.html_preview import HTML_FILES, HTMLPreviews
@@ -314,6 +315,7 @@ class Hub:
         self._recent: dict[Controller, int] = {}
         self._resume_at: dict[str, int] = {}
         self.lock = threading.Lock()
+        self.chatgpt_check = ChatGPTCheck()
         self._signin_lock = threading.Lock()
         self._signin_sequence = 0
         self._signin_cancel = threading.Event()
@@ -617,6 +619,7 @@ class Hub:
         rows = next((p["sessions"] for p in projects if p["path"] == str(cwd)), []) if cwd else no_project["sessions"]
         settings = session.load_settings()
         fresh = session.new_config(cwd or self.cwd, interactive=True)
+        ready, method = self.ready(settings), login_method(fresh)
         extra = {}
         if include_choices:
             extra["connection_choices"] = [item for cid, p in settings.get("connections", {}).items()
@@ -639,7 +642,8 @@ class Hub:
                 # not set, the page shows thoughts as text (the terminal, short of room, shows their titles); the
                 # work of a turn is folded into one line either way
                 "show_thinking": settings.get("show_thinking") or "full",
-                "ready": self.ready(settings), "login_method": login_method(fresh),
+                "ready": ready, "login_method": method,
+                "chatgpt_check": self.chatgpt_check.offer(fresh) if ready and method == "chatgpt" else None,
                 "git": bool(cwd and session.git_root(cwd) is not None)}
 
     def ready(self, settings: dict[str, Any]) -> bool:
@@ -1430,6 +1434,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 session.save_setting(key, value)
             return hub.settings(hub.location(data))
+        if parts == ["api", "login", "check"]:
+            return hub.chatgpt_check.run(data, lambda: session.new_config(hub.cwd, interactive=True))
         if parts == ["api", "login", "cancel"]:
             return {"signin": hub.cancel_signin(data.get("attempt"))}
         if parts == ["api", "login"]:

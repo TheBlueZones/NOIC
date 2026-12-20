@@ -17,6 +17,8 @@ mod attachment_ui;
 use attachment_ui::{Album, Preview};
 #[path = "branch.rs"]
 mod branch;
+#[path = "chatgpt_check.rs"]
+mod chatgpt_check;
 #[path = "closing.rs"]
 mod closing;
 #[path = "connection_picker.rs"]
@@ -315,6 +317,7 @@ impl App {
         self.models = Default::default();
         self.signin = Default::default();
         self.preferences.picker.offline();
+        self.preferences.check = Default::default();
         self.preferences.refreshed(false);
         self.library.close();
         self.fail_opening(&err);
@@ -419,6 +422,7 @@ impl App {
                     {
                         self.error.clear();
                     }
+                    self.preferences.check.sync(&data);
                     self.home = data;
                     self.next_poll = Instant::now();
                     if self.loading {
@@ -469,6 +473,7 @@ impl App {
                 }
                 Update::Tasks(Err(e)) => self.task_error = e,
                 Update::SignIn(op, reply) => self.signin_reply(ctx, op, reply),
+                Update::ChatGPTCheck(offer, reply) => self.preferences.check.finish(&offer, reply),
                 Update::Activated(id, result) => {
                     if self.preferences.picker.complete(&id, result)
                         && !self.preferences.open

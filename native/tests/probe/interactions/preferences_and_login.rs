@@ -219,3 +219,96 @@ fn offline_walkthrough_stays_optional_and_works_in_a_compact_window() {
     assert!(app.accepts_composer_input(&ctx));
     assert!(rx.try_recv().is_err());
 }
+
+fn check_offer(id: &str) -> Value {
+    json!({"id":id, "model":"gpt-sample", "question":"请只回复 OK。"})
+}
+
+fn check_home(id: &str) -> Value {
+    json!({"ready":true, "model":"gpt-sample", "login_method":"chatgpt", "chatgpt_check":check_offer(id)})
+}
+
+fn connection_tab(ctx: &Context, app: &mut App) -> View {
+    app.preferences.show(ctx, false);
+    frame(ctx, app, vec![]);
+    let first = frame(ctx, app, vec![]);
+    click(ctx, app, first.get("连接").center())
+}
+
+#[test]
+fn chatgpt_check_requires_two_clicks_and_never_sends_a_draft() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    app.home = check_home("initial");
+    app.draft.text = "未保存的内容".into();
+    let view = connection_tab(&ctx, &mut app);
+    assert!(view.has("本机已配置") && !view.has("已收到 OK"));
+    let confirm = click(&ctx, &mut app, view.get("验证 ChatGPT 回复…").center());
+    assert!(confirm.has("请只回复 OK。") && confirm.has("额度"));
+    assert!(rx.try_recv().is_err());
+    let cancelled = click(&ctx, &mut app, confirm.get("取消").center());
+    assert!(!cancelled.has("发送一次"));
+    let confirm = click(&ctx, &mut app, cancelled.get("验证 ChatGPT 回复…").center());
+    assert!(rx.try_recv().is_err());
+    let waiting = click(&ctx, &mut app, confirm.get("发送一次").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::VerifyChatGPT(v))) if v == check_offer("initial")));
+    assert!(waiting.has("等待 ChatGPT 回复") && !waiting.has("发送一次"));
+    let result = json!({"status":"ok","elapsed_ms":1250});
+    tx.send((u64::MAX, Update::ChatGPTCheck(check_offer("initial"), Ok(result))))
+        .unwrap();
+    let finished = frame(&ctx, &mut app, vec![]);
+    assert!(finished.has("已收到 OK") && finished.has("1.25 秒"));
+    assert!(rx.try_recv().is_err() && app.pending.is_none());
+    assert_eq!(app.draft.text, "未保存的内容");
+    tx.send((0, Update::Overview(check_home("different")))).unwrap();
+    assert!(!frame(&ctx, &mut app, vec![]).has("已收到 OK"));
+}
+
+#[test]
+fn chatgpt_check_discards_stale_confirmations_and_late_replies() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = check_home("one");
+    let view = connection_tab(&ctx, &mut app);
+    click(&ctx, &mut app, view.get("验证 ChatGPT 回复…").center());
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    let view = connection_tab(&ctx, &mut app);
+    assert!(!view.has("发送一次") && rx.try_recv().is_err());
+    click(&ctx, &mut app, view.get("验证 ChatGPT 回复…").center());
+    tx.send((0, Update::Overview(check_home("two")))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("发送一次") && rx.try_recv().is_err());
+    let confirm = click(&ctx, &mut app, view.get("验证 ChatGPT 回复…").center());
+    click(&ctx, &mut app, confirm.get("发送一次").center());
+    assert!(matches!(rx.try_recv(), Ok((_, Action::VerifyChatGPT(_)))));
+    tx.send((0, Update::Overview(check_home("three")))).unwrap();
+    let result = json!({"status":"ok","elapsed_ms":400});
+    tx.send((u64::MAX, Update::ChatGPTCheck(check_offer("two"), Ok(result))))
+        .unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.has("已收到 OK") && view.has("验证 ChatGPT 回复…"));
+    let mut other = check_home("three");
+    other["login_method"] = json!("openai");
+    tx.send((0, Update::Overview(other))).unwrap();
+    assert!(!frame(&ctx, &mut app, vec![]).has("验证 ChatGPT 回复…"));
+}
+
+#[test]
+fn chatgpt_check_keeps_the_question_and_quota_notice_above_send_in_a_short_window() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = check_home("short");
+    app.preferences.show(&ctx, false);
+    let size = vec2(800., 530.);
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    let tab = click_at(&ctx, &mut app, view.get("连接").center(), size);
+    let prompt = click_at(&ctx, &mut app, tab.get("验证 ChatGPT 回复…").center(), size);
+    let send = prompt.get("发送一次");
+    for label in ["额度", "请只回复 OK。"] {
+        let rect = prompt.0.iter().find(|(s, _)| s.contains(label)).unwrap().1;
+        assert!(rect.bottom() < send.top() && rect.top() > 0.);
+    }
+    assert!(send.bottom() < size.y && rx.try_recv().is_err());
+}

@@ -3022,7 +3022,9 @@ async function loadOverview(cwd, current = () => true) {
   if (req !== loadOverview.req || !current()) return data;
   noticeFinished(data);
   const previousName = pickerName();
+  const previousCheck = view.overview?.chatgpt_check?.id;
   view.overview = data;
+  if (previousCheck !== data.chatgpt_check?.id) window.freehandWorkbench?.checkChanged?.();
   if (view.next?.model && view.next.models_scope !== data.models_scope) {
     delete view.next.model;                          // a draft's model belongs to the connection it was picked on
     delete view.next.models_scope;

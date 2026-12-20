@@ -154,8 +154,12 @@ impl Api {
                 .post(format!("{}/api/{path}", self.origin))
                 .header("Origin", &self.origin)
                 .json(body),
-            // A Git hook, push or merge has a longer service-side timeout than a normal API call.
-            if path == "workbench/git" { 300 } else { 40 },
+            // A check can include one sign-in refresh before the model call.
+            match path {
+                "workbench/git" => 300,
+                "login/check" => 120,
+                _ => 40,
+            },
         )
     }
 

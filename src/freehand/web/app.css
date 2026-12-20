@@ -1693,6 +1693,13 @@ dialog.settings .models-hero .status { display: inline-flex; align-items: center
 dialog.settings .models-hero .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%;
   background: var(--ok); }
 dialog.settings .models-hero .status.warn::before { background: var(--amber); }
+dialog.settings .models-hero .status.local::before { background: var(--muted); }
+dialog.settings .models-hero:has(.chatgpt-check) { flex-wrap: wrap; gap: 12px 16px; }
+dialog.settings .chatgpt-check { display: flex; flex: 0 0 100%; align-items: center; flex-wrap: wrap;
+  gap: 10px; border-top: 1px solid var(--set-line); padding-top: 10px; font-size: 13px; color: var(--soft); }
+dialog.settings .chatgpt-check span { flex: 1 1 210px; overflow-wrap: anywhere; }
+dialog.settings .chatgpt-check div { display: flex; flex-wrap: wrap; gap: 8px; }
+dialog.settings .chatgpt-check :empty { display: none; }
 dialog.settings .svc-mark.large { width: 40px; height: 40px; font-size: 18px; }
 dialog.settings .svc-mark.large .model-logo { width: 34px; height: 34px; }
 dialog.settings .svc-mark.large .initial { width: 36px; height: 36px; font-size: 16px; }
