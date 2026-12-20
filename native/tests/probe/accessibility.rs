@@ -363,3 +363,34 @@ fn switching_from_connection_help_to_send_invalidates_an_old_assistive_click() {
     assert!(app.pending.is_none() && rx.try_recv().is_err());
     assert_eq!(app.draft.text, "still editing");
 }
+
+#[test]
+fn queued_actions_name_the_slot_and_delivery_mode_but_stay_bound_to_the_message() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.chat.apply(&json!({"type":"user","text":"Question","n":0}));
+    app.chat.state = json!({"id":"run","busy":true,"queued_messages":[
+        {"id":"one","mode":"steer","text":"Duplicate"},
+        {"id":"two","mode":"queue","text":"Duplicate"}
+    ]});
+    draw(&ctx, &mut app, vec![]);
+    let main = draw(&ctx, &mut app, vec![]);
+    let open = button(&main, "1 条排队");
+    assert_eq!(
+        main.nodes.iter().find(|(id, _)| *id == open).unwrap().1.is_expanded(),
+        Some(false)
+    );
+    draw(&ctx, &mut app, vec![activate(open)]);
+    let list = draw(&ctx, &mut app, vec![]);
+    button(&list, "撤回编辑，第 1 条，补充本轮");
+    let old = button(&list, "撤回编辑，第 2 条，下一轮");
+    app.chat.state["queued_messages"][1]["id"] = json!("three");
+    let current = draw(&ctx, &mut app, vec![activate(old)]);
+    assert!(app.pending.is_none() && rx.try_recv().is_err());
+    let next = button(&current, "撤回编辑，第 2 条，下一轮");
+    assert_ne!(next, old);
+    draw(&ctx, &mut app, vec![activate(next)]);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Unqueue(e))) if e["id"] == "three"));
+    assert!(rx.try_recv().is_err());
+}

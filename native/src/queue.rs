@@ -12,9 +12,12 @@ pub(super) fn controls(ui: &mut Ui, chat: &Conversation, open: &mut bool) {
             .size(13.)
             .color(ripple::palette(ui).accent);
         let button = Button::new(label).frame_when_inactive(false).selected(*open);
-        if ui.add(button).on_hover_text("查看或撤回待发送的消息").clicked() {
+        let control = ui.add(button).on_hover_text("查看或撤回待发送的消息");
+        if control.clicked() {
             *open = !*open;
         }
+        ui.ctx()
+            .accesskit_node_builder(control.id, |node| node.set_expanded(*open));
     }
 }
 
@@ -77,7 +80,7 @@ impl App {
                     .id_salt("pending-messages")
                     .max_height(height)
                     .show(ui, |ui| {
-                        for entry in entries {
+                        for (i, entry) in entries.iter().enumerate() {
                             let id = text(&entry["id"]);
                             let (prompt, documents) = attachments::split_text(clean_prompt(text(&entry["text"])));
                             let images = rows(&entry["images"]);
@@ -112,7 +115,12 @@ impl App {
                                     });
                                     let enabled = self.pending.is_none() && !self.disconnected && !id.is_empty();
                                     let button = Button::new("撤回编辑").frame_when_inactive(false);
-                                    if ui.add_enabled(enabled, button).clicked() {
+                                    let action = ui.add_enabled(enabled, button);
+                                    if entries.len() > 1 {
+                                        let name = format!("撤回编辑，第 {} 条，{mode}", i + 1);
+                                        ripple::name_control(&action, &name);
+                                    }
+                                    if action.clicked() {
                                         take_back = Some((entry.clone(), documents.len(), images.len()));
                                     }
                                 })
