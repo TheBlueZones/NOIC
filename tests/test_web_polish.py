@@ -160,7 +160,7 @@ def test_a_right_click_on_a_session_or_a_project_opens_its_menu(page):
     right_click(page, "#project-list .row")
     page.wait_for("Boolean(document.querySelector('.pop'))")
     items = page.eval("[...document.querySelectorAll('.pop button')].map(b => b.textContent)")
-    assert "Rename" in items and "Delete" in items
+    assert "Rename" in items and "Move to Trash" in items and "Delete" not in items
     assert page.eval("view.session") is None                     # its menu, not the session opened
     page.eval("closeMenus()")
     right_click(page, "#project-list .proj-head")
