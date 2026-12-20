@@ -940,3 +940,42 @@ def test_legacy_overlapping_peer_is_still_considered_while_in_trash(client):
     with pytest.raises(SnapshotError, match="overlapped"):
         a.snaps.undo()
     assert (a.cwd / "shared.txt").read_text() == "overlap"
+
+
+def test_storage_scan_is_explicit_bounded_to_the_profile_and_does_not_change_a_session(client, tmp_path, monkeypatch):
+    from freehand import storage_report
+    sid = create(client)
+    calls = []
+    original = storage_report.collect
+
+    def run():
+        calls.append(1)
+        return original()
+
+    monkeypatch.setattr(storage_report, "collect", run)
+    assert get(client, "health")[0] == 200
+    assert not calls
+    assert get(client, "storage", path=str(tmp_path))[0] == 400
+    assert get(client, "storage", sid, write=True)[0] == 400
+    before = get(client, "state")[1]
+    status, data = get(client, "storage", sid)
+    assert calls == [1] and status == 200 and data["sizes"]["sessions"] > 0
+    assert sid not in json.dumps(data) and str(tmp_path) not in json.dumps(data)
+    assert get(client, "state")[1] == before
+    assert not client.request(f"/api/sessions/{sid}")[1]["history"] and not client.hub.busy()
+
+
+def test_storage_scan_does_not_queue_and_a_failed_scan_can_be_retried(client, monkeypatch):
+    from freehand import storage_report
+    service = client.hub.workbench
+    original = storage_report.collect
+
+    def blocked():
+        assert get(client, "storage")[0] == 409
+        raise OSError("private-name")
+
+    monkeypatch.setattr(storage_report, "collect", blocked)
+    status, body = get(client, "storage")
+    assert status == 503 and "private-name" not in json.dumps(body)
+    monkeypatch.setattr(storage_report, "collect", original)
+    assert service.get("storage", {})["history"]["stores"] == 0

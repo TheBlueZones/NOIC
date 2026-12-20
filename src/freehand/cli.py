@@ -1101,13 +1101,32 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     row(True, "tools", f"editor={editor}, clipboard={clip}, node={'yes' if shutil.which('node') else 'no'}")
     # 5. Disk usage under ~/.noic
     from freehand import local_storage as storage
-    names = ("sessions", "trace", "snapshots", "trash", "web.log", "native-drafts")
-    sizes = {name: storage.size(home / name) for name in names}
+    report = None
+    if getattr(args, "snapshots", False):
+        from freehand import storage_report
+        report = storage_report.collect()
+        sizes = report["sizes"]
+    else:
+        names = ("sessions", "trace", "snapshots", "trash", "web.log", "native-drafts")
+        sizes = {name: storage.size(home / name) for name in names}
     total = sum(sizes.values())
     parts = ", ".join(f"{k} {_fmt_bytes(v)}" for k, v in sizes.items() if v)
     detail = f"{_fmt_bytes(total)} ({parts})" if parts else "0 B (empty)"
     row(None if total > 1_000_000_000 else True, "disk", detail + (" — try `noic gc --dry-run`" if total > 1e9 else ""))
-    text_count, copies = storage.drafts(home)
+    if report:
+        history = report["history"]
+        detail = (f"{history['stores']} stores, {history['nested']} nested, {history['found']} with profile paths, "
+                  f"{history['busy']} busy, {history['unknown']} unverified")
+        if report["partial"]:
+            detail += " (partial scan)"
+        warning = report["partial"] or history["nested"] or history["busy"] or history["unknown"]
+        row(None if warning else True, "snapshot history", detail)
+        if history["nested"]:
+            print("    Keep NOIC_HOME outside project folders. Old snapshots can contain private files.")
+        print("    Checks current profile paths in local snapshot commits and reflogs only. No history was changed.")
+        text_count, copies = report["drafts"]["text"], report["drafts"]["complete"]
+    else:
+        text_count, copies = storage.drafts(home)
     if text_count or copies:
         row(True, "local drafts", f"{text_count} text, {copies} complete — manage in desktop Settings → Drafts")
     return 0 if ok else 1
@@ -1406,8 +1425,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=float, default=7, help="period in days (default 7)")
     p.add_argument("--by-model", action="store_true", help="one row per tool and model")
     p.set_defaults(func=cmd_stats)
-    sub.add_parser("doctor", help="offline environment and security self-check (no API calls)").set_defaults(
-        func=cmd_doctor)
+    p = sub.add_parser("doctor", help="offline environment and security self-check (no API calls)")
+    p.add_argument("--snapshots", action="store_true", help="check private snapshot history for profile paths")
+    p.set_defaults(func=cmd_doctor)
     p = sub.add_parser("gc", help="reclaim disk space under ~/.noic (old trash, orphan traces, snapshots)")
     p.add_argument("--days", type=float, default=30,
                    help="clean trash and outputs older than this many days (default 30)")

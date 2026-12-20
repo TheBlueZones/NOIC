@@ -588,6 +588,7 @@ class Workbench:
         self.started = time.time()
         self.terminals: dict[str, Terminal] = {}
         self.lock = threading.RLock()
+        self._storage_scan = threading.Lock()
 
     def context(self, data: dict) -> tuple[Any, Path]:
         sid = data.get("session")
@@ -639,6 +640,17 @@ class Workbench:
             return connections.overview()
         if action == "state":
             return workbench_state.read()
+        if action == "storage":
+            from freehand import storage_report
+            require(set(data) <= {"session"}, "Storage checks always use the current local profile.")
+            if not self._storage_scan.acquire(blocking=False):
+                raise WorkbenchError("A local storage check is already in progress.", 409)
+            try:
+                return storage_report.collect()
+            except OSError:
+                raise WorkbenchError("Could not inspect local storage. Check permissions and retry.", 503) from None
+            finally:
+                self._storage_scan.release()
         if action == "health":
             return {"version": __version__, "pid": os.getpid(), "started": self.started,
                     "busy": self.hub.busy(), "build": self.hub.build, "home": str(auth.home()),
