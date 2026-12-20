@@ -26,6 +26,27 @@ pub(in crate::app) struct Tour {
 }
 
 impl Tour {
+    fn next_pointer(&mut self) -> bool {
+        if let Some(pos) = self.press.take() {
+            self.events.push(button(pos, true));
+            // A busy compositor can take longer than egui's click timeout between input batches.
+            if self.drag.is_none() {
+                self.events.push(button(pos, false));
+            }
+            return true;
+        }
+        if let Some(pos) = self.drag.take() {
+            self.events.push(Event::PointerMoved(pos));
+            self.release = Some(pos);
+            return true;
+        }
+        if let Some(pos) = self.release.take() {
+            self.events.push(button(pos, false));
+            return true;
+        }
+        false
+    }
+
     fn press_key(&mut self, key: Key) {
         for pressed in [true, false] {
             self.events.push(Event::Key {
@@ -566,18 +587,7 @@ impl App {
     pub(super) fn tour(&mut self, ctx: &Context, dir: &str) {
         ctx.request_repaint();
         let tour = &mut self.probe.tour;
-        if let Some(pos) = tour.press.take() {
-            tour.events.push(button(pos, true));
-            tour.release = Some(pos);
-            return;
-        }
-        if let Some(pos) = tour.drag.take() {
-            tour.events.push(Event::PointerMoved(pos));
-            tour.release = Some(pos);
-            return;
-        }
-        if let Some(pos) = tour.release.take() {
-            tour.events.push(button(pos, false));
+        if tour.next_pointer() {
             return;
         }
         if tour.delay > 0 && self.closing != closing::State::Confirmed {
@@ -1142,5 +1152,54 @@ impl App {
         tour.retries = 0;
         tour.next += 1;
         tour.delay = if matches!(step, Resize | Hover(_)) { 20 } else { 3 };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_redraw_does_not_turn_a_scripted_tap_into_a_hold() {
+        let ctx = Context::default();
+        let mut tour = Tour::default();
+        let mut center = Pos2::ZERO;
+        let mut clicks = 0;
+        for frame in 0..5 {
+            if frame == 1 {
+                tour.events.push(Event::PointerMoved(center));
+                tour.press = Some(center);
+            } else {
+                tour.next_pointer();
+            }
+            let input = egui::RawInput {
+                time: Some(frame as f64),
+                events: std::mem::take(&mut tour.events),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = ui.button("Drafts");
+                    center = response.rect.center();
+                    clicks += usize::from(response.clicked());
+                });
+            });
+        }
+        assert_eq!(clicks, 1);
+    }
+
+    #[test]
+    fn a_drag_has_distinct_press_move_and_release_frames() {
+        let (a, b) = (egui::pos2(1., 2.), egui::pos2(300., 2.));
+        let mut tour = Tour {
+            press: Some(a),
+            drag: Some(b),
+            ..Tour::default()
+        };
+        for event in [button(a, true), Event::PointerMoved(b), button(b, false)] {
+            assert!(tour.next_pointer());
+            assert_eq!(std::mem::take(&mut tour.events), [event]);
+        }
+        assert!(!tour.next_pointer());
     }
 }
