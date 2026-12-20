@@ -145,8 +145,7 @@ def test_a_picker_open_during_a_turn_is_drawn_again_as_the_log_grows(tmp_path, m
         drv.send("work\r")
         wait_until(lambda: (tmp_path / "pid").exists(), what="the command")
         drv.send("/theme\r")
-        asked(drv, "Theme")
-        question = tui._questions[-1]
+        question = drv.wait_question("Theme")
         seen = []
         monkeypatch.setattr(question, "invalidate", lambda: seen.append(1))
         drv.app.refresh()                                               # what a print into the log calls

@@ -10,7 +10,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 
-from freehand import ui
+from freehand import tui, ui
 
 
 def wait_until(cond, timeout=20.0, what="condition"):
@@ -50,6 +50,19 @@ class Driver:
         self.send(text + "\r")
         wait_until(lambda: self.app.turns_started > started, timeout, "the turn to start")
         self.wait_idle(timeout)
+
+    def wait_question(self, title):
+        # asking is set before the picker exists. Wait for this input's application to receive keys.
+        question = None
+
+        def ready():
+            nonlocal question
+            if self.app.asking == title:
+                question = next((q for q in reversed(tui._questions) if q.input is self.inp and q.is_running), None)
+            return question is not None
+
+        wait_until(ready, what=f"the active question {title!r}")
+        return question
 
     def wait_idle(self, timeout=20.0):
         wait_until(lambda: not self.app.busy and not (self.app.worker and self.app.worker.is_alive()), timeout, "idle")

@@ -142,16 +142,17 @@ def test_notifications_preserve_a_draft_and_work_while_a_picker_is_open(tmp_path
     drv = Driver(configure(tmp_path), tmp_path)
     try:
         drv.send("draft text\x1b[D")
-        wait_until(lambda: drv.app.prompt.buffer.cursor_position == 9)
-        before = drv.app.prompt.buffer.document
+        before = Document("draft text", cursor_position=9)
+        wait_until(lambda: drv.app.prompt.buffer.document == before, what="the full draft and left arrow")
         drv.send("\x1b[?997;2n")
         wait_until(lambda: drv.app.renderer.theme == "light")
         assert drv.app.prompt.buffer.document == before
         drv.send("\x15\x05\x15/theme\r")
-        wait_until(lambda: drv.app.asking == "Theme")
-        question = tui._questions[-1]
+        question = drv.wait_question("Theme")
+        light = question.style
         drv.send("\x1b[?997;1n")
-        wait_until(lambda: drv.app.renderer.theme == "dark")
+        wait_until(lambda: drv.app.renderer.theme == "dark" and question.style is not light,
+                   what="the picker to receive the new theme")
         assert drv.app.asking == "Theme"
         assert question.style.get_attrs_for_style_str("class:dim").color.lower() == "9c9ca1"
         drv.send("\x1b")
