@@ -207,6 +207,14 @@ def test_final_record_uses_the_verified_release_archive(tmp_path, monkeypatch, s
                     {**proof, "gatekeeper": "rejected"}, {**proof, "notarized": "false"}]:
         with pytest.raises(ValueError):
             receipt.finalize(candidate, release, invalid, window)
+    changed = data["sha256"] if signed else "a" * 64
+    for patch in ({"candidate": None}, {"candidate": "invalid"}, {"candidate": changed}, {"signature": None},
+                  {"signature": signature(not signed)}, {"signature": {**proof, "minimumOS": "12.0"}},
+                  {"signature": {**proof, "arm64": True}}, {"signature": {**proof, "gatekeeper": "rejected"}}):
+        report.write_text(json.dumps({**data, **patch}))
+        with pytest.raises(ValueError):
+            receipt.verify(release)
+    report.write_text(json.dumps(data))
     candidate.write_bytes(b"unrelated")
     with pytest.raises(ValueError):
         receipt.finalize(candidate, release, proof, window)

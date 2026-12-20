@@ -307,7 +307,9 @@ def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_s
     env = dict(PATH=os.defpath, GITHUB_REF_NAME=tag, GITHUB_SERVER_URL="https://github.com",
                GITHUB_REPOSITORY="sample/noic", GITHUB_RUN_ID="1234", GITHUB_SHA="a" * 40, RUNNER_TEMP=str(tmp_path))
 
-    def run():
+    def run(*, update=True):
+        if update:
+            env["REPORT_SHA256"] = hashlib.sha256((tmp_path / report).read_bytes()).hexdigest()
         return subprocess.run(["bash", "-eu", "-c", stub + script], env=env, cwd=tmp_path).returncode
 
     archive = f"NOIC-{__version__}-macos-arm64.zip"
@@ -336,6 +338,8 @@ def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_s
                   f"sample/noic/blob/{tag}/native/README.md", "sample/noic/actions/runs/1234"):
         assert token in notes
     (tmp_path / "arguments").unlink()
+    (tmp_path / report).write_text(json.dumps({**checks, "extra": "unexpected"}))
+    assert run(update=False) != 0 and not (tmp_path / "arguments").exists()
     for patch in [{"commit": "c" * 40}, {"run": "2000"}, {"archive": "other.zip"}, {"sha256": "b" * 64},
                   {"signature": {**signature, "notarized": not signed}},
                   {"signature": {**signature, "gatekeeper": "rejected"}},
@@ -396,6 +400,9 @@ def test_only_a_tag_can_sign_in_the_clean_second_job():
     assert after.index("ditto -x") < after.index("--check-install") < after.index("receipt.py finalize")
     assert after.index("verify_window.swift") < after.index("native/macos/landing.js") < after.index("receipt.py finalize")
     assert after.index("receipt.py finalize") < after.index("actions/upload-artifact")
+    assert 'report_sha256: ${{ steps.verified.outputs.report_sha256 }}' in distribution
+    assert after.index('verify "release/$PACKAGE"') < after.index("report_sha256=") < after.index("upload-artifact")
+    assert "REPORT_SHA256: ${{ needs.distribution.outputs.report_sha256 }}" in job(flow, "draft")
 
 
 def test_mac_window_check_typechecks_on_the_main_actor_before_the_long_build():

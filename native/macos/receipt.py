@@ -194,22 +194,31 @@ def verify(package: Path) -> dict:
             PACKAGED_CHECKS.issubset(rust["packaged"]), "Invalid native check totals")
     if any(field in data for field in ("signature", "window", "candidate")):
         installed_checks(package, data.get("window"))
+        distribution_proof(data.get("signature"), data.get("candidate"), data["sha256"])
     return data
 
 
-def finalize(candidate: Path, release: Path, proof: dict, window: dict) -> None:
-    data = verify(candidate)
-    samples = installed_checks(release, window)
+def distribution_proof(proof: dict, original: str, final: str) -> dict:
+    require(isinstance(proof, dict) and isinstance(original, str) and re.fullmatch(r"[a-f0-9]{64}", original),
+            "Missing signature or candidate digest")
     signed, count = proof.get("notarized"), proof.get("arm64")
     require(type(signed) is bool and type(count) is int and count > 0, "Invalid signing result")
     expected = {"identity": "Developer ID Application" if signed else "ad-hoc", "notarized": signed,
                 "gatekeeper": "accepted" if signed else "not assessed", "hardened": "all" if signed else "shell",
                 "arm64": count, "minimumOS": "13.0"}
     require(proof == expected, "Incomplete signing verification")
+    # Only a successful signing and stapling step may change the tested archive.
+    require((final != original) == signed, "Unexpected change to candidate archive")
+    return expected
+
+
+def finalize(candidate: Path, release: Path, proof: dict, window: dict) -> None:
+    data = verify(candidate)
+    samples = installed_checks(release, window)
     require(candidate.name == release.name, "Release file name changed")
     final_hash = digest(release)
-    # Only a successful signing and stapling step may change the tested archive.
-    require((final_hash != data["sha256"]) == signed, "Unexpected change to candidate archive")
+    expected = distribution_proof(proof, data["sha256"], final_hash)
+    signed, count = expected["notarized"], expected["arm64"]
     data.update(signature=expected, window=window, candidate=data["sha256"], sha256=final_hash)
     release.with_suffix(".checks.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     release.with_suffix(".zip.sha256").write_text(f"{final_hash}  {release.name}\n", encoding="utf-8")
