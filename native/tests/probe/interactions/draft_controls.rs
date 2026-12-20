@@ -1,0 +1,285 @@
+use super::*;
+
+fn edit_and_undo(ctx: &Context, app: &mut App, id: egui::Id, edit: &str) {
+    frame(ctx, app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(ctx, app, vec![Event::Text(edit.into())]);
+    assert!(app.draft.text.contains(edit) || app.draft.replies.iter().any(|(_, r)| r.contains(edit)));
+    frame(ctx, app, vec![key(Key::Z, Modifiers::COMMAND)]);
+}
+
+#[test]
+fn undo_cannot_return_a_message_from_a_different_conversation() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"private"});
+    app.restore_draft();
+    app.draft.text = "private text".into();
+    let id = egui::Id::new("input-message");
+    edit_and_undo(&ctx, &mut app, id, " in A");
+    assert_eq!(app.draft.text, "private text");
+    assert!(app.navigate(Action::Open("work".into())));
+    tx.send((1, Update::Snapshot(json!({"state":{"id":"work"}})))).unwrap();
+    tx.send((1, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.draft.text.is_empty());
+    edit_and_undo(&ctx, &mut app, id, "in B");
+    assert!(app.draft.text.is_empty(), "{:?}", app.draft.text);
+    for _ in 0..3 {
+        frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)]);
+        assert!(app.draft.text.is_empty());
+    }
+}
+
+#[test]
+fn undo_starts_empty_after_a_successful_send_in_the_same_conversation() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "sent text".into();
+    let id = egui::Id::new("input-message");
+    edit_and_undo(&ctx, &mut app, id, " one");
+    app.send(Submit::Steer);
+    tx.send((0, Update::Sent)).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.draft.text.is_empty());
+    edit_and_undo(&ctx, &mut app, id, "second");
+    assert!(app.draft.text.is_empty(), "{:?}", app.draft.text);
+}
+
+#[test]
+fn removing_a_quote_never_transfers_its_answer_to_the_next_quote_via_undo() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.replies = vec![("First".into(), "private answer".into())];
+    let id = egui::Id::new(("quote-reply", 0usize));
+    edit_and_undo(&ctx, &mut app, id, " old");
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("×").center());
+    assert!(app.draft.replies.is_empty());
+    app.draft.replies.push(("Second".into(), "public".into()));
+    edit_and_undo(&ctx, &mut app, id, " new");
+    assert_eq!(app.draft.replies[0].1, "public");
+}
+
+#[test]
+fn undo_tracks_the_same_answer_after_a_row_shift_and_expanded_edit() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.replies = vec![("First".into(), "private".into()), ("Second".into(), "public".into())];
+    frame(&ctx, &mut app, vec![]);
+    let second = egui::Id::new(("quote-reply", 1usize));
+    ctx.memory_mut(|m| m.request_focus(second));
+    frame(&ctx, &mut app, vec![Event::Text(" edited".into())]);
+    assert_eq!(app.draft.replies[1].1, "public edited");
+    app.draft.remove_reply(&ctx, 0);
+    let size = vec2(605., 420.);
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    click_at(&ctx, &mut app, view.get("1 条引用").center(), size);
+    frame_at(&ctx, &mut app, vec![], size);
+    assert!(app.editor.is_some());
+    frame_at(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)], size);
+    assert_eq!(app.draft.replies[0].1, "public");
+    frame_at(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)], size);
+    assert!(app.editor.is_none());
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("quote-reply", 0usize))));
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]);
+    assert_eq!(app.draft.replies[0].1, "public edited");
+}
+
+#[test]
+fn refreshing_the_same_chat_or_rejecting_a_send_keeps_local_undo() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "draft".into();
+    let id = egui::Id::new("input-message");
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![Event::Text(" edit".into())]);
+    app.send(Submit::Steer);
+    tx.send((0, Update::Snapshot(json!({"state":{"id":"one"}})))).unwrap();
+    tx.send((0, Update::Rejected("rejected".into()))).unwrap();
+    frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.draft.text, "draft edit");
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(app.draft.text, "draft");
+}
+
+#[test]
+fn inline_and_expanded_body_editors_share_history_within_one_draft() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.draft.text = "first\nsecond".into();
+    let id = egui::Id::new("input-message");
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![Event::Text(" line".into())]);
+    let view = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, view.get("@expand").center());
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND)]);
+    assert_eq!(app.draft.text, "first\nsecond");
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    frame(&ctx, &mut app, vec![]);
+    ctx.memory_mut(|m| m.request_focus(id));
+    frame(&ctx, &mut app, vec![key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT)]);
+    assert_eq!(app.draft.text, "first\nsecond line");
+}
+
+#[test]
+fn comparing_draft_versions_is_explicit_and_rechecks_both_sides_before_replacing_text() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.local.flush("initial");
+    let path = std::fs::read_dir(dir.path().join("native-drafts"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "txt"))
+        .unwrap();
+    app.draft.text = "my edit".into();
+    app.draft.replies.push(("note".into(), "keep my answer".into()));
+    std::fs::write(&path, "from the other window").unwrap();
+    app.local.flush(&app.draft.text);
+    let act = |a: &mut App, label: &str| {
+        frame(&ctx, a, vec![]);
+        let view = frame(&ctx, a, vec![]);
+        assert!(view.has(label), "missing {label}");
+        click(&ctx, a, view.get(label).center());
+        frame(&ctx, a, vec![])
+    };
+    let view = act(&mut app, "查看两个版本");
+    assert!(view.has("草稿冲突") && view.has("my edit"));
+    let view = act(&mut app, "本机已存");
+    assert!(view.has("from the other window"));
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "from the other window");
+    assert_eq!(app.draft.text, "my edit");
+    act(&mut app, "查看两个版本");
+    act(&mut app, "本机已存");
+    std::fs::write(&path, "newer text").unwrap();
+    let view = act(&mut app, "载入已存正文");
+    assert!(view.has("内容又有变化") && view.has("newer text"));
+    assert_eq!(app.draft.text, "my edit");
+    let view = act(&mut app, "合并预览");
+    assert!(view.has("my edit") && view.has("newer text"));
+    act(&mut app, "合并并保存");
+    assert_eq!(app.draft.text, "newer text\n\nmy edit");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), app.draft.text);
+    assert_eq!(app.draft.replies[0].1, "keep my answer");
+    assert_eq!(app.local.hint(&app.draft.text), Some("正文已暂存"));
+    assert!(!rx.try_iter().any(|(_, m)| matches!(m, Action::Send(..))));
+}
+
+fn draft_control(ctx: &Context, app: &mut App, label: &str) -> Rect {
+    // The directory scan runs on a worker. A headless test can render dozens of frames before it gets a timeslice.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let view = frame(ctx, app, vec![]);
+        if let Some((_, rect)) = view.0.iter().find(|(s, _)| s == label) {
+            return *rect;
+        }
+        assert!(std::time::Instant::now() < deadline, "missing {label}: {:?}", view.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn saved_drafts_are_previewed_only_on_selection_and_removed_only_after_confirmation() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.tasks = json!({"items":[{"id":"one","title":"Dashboard design"},{"id":"two","title":"Other notes"}]});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    app.draft.text = "saved copy of other conversation".into();
+    app.leave_draft();
+    app.chat.state = json!({"id":"two"});
+    app.restore_draft();
+    app.draft.text = "keep typing".into();
+    app.draft.replies.push(("Quote".into(), "Answer".into()));
+    app.local.flush(&app.draft.text);
+    let folder = dir.path().join("native-drafts");
+    let unknown = folder.join("manual.txt");
+    std::fs::write(&unknown, "unrelated").unwrap();
+    let count = || {
+        std::fs::read_dir(&folder)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|s| s == "txt"))
+            .count()
+    };
+    assert_eq!(count(), 3);
+    app.sidebar = false;
+    frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
+    let act = |a: &mut App, label: &str| {
+        let rect = draft_control(&ctx, a, label);
+        click(&ctx, a, rect.center());
+        frame(&ctx, a, vec![])
+    };
+    let view = act(&mut app, "草稿");
+    assert!(!view.has("unrelated") && !view.has("saved copy of other conversation"));
+    let view = act(&mut app, "Dashboard design");
+    assert!(view.has("saved copy of other conversation"));
+    act(&mut app, "删除…");
+    act(&mut app, "取消");
+    assert_eq!(count(), 3);
+    act(&mut app, "删除…");
+    act(&mut app, "确认删除");
+    assert_eq!(count(), 2);
+    assert_eq!(app.draft.text, "keep typing");
+    act(&mut app, "Other notes");
+    act(&mut app, "删除…");
+    act(&mut app, "确认删除");
+    assert!(app.draft.text.is_empty());
+    assert_eq!(app.draft.replies[0].1, "Answer");
+    eframe::App::on_exit(&mut app, None);
+    assert_eq!(count(), 1);
+    assert_eq!(std::fs::read_to_string(unknown).unwrap(), "unrelated");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn saved_draft_list_uses_the_full_settings_height_after_loading() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.sidebar = false;
+    let mut rows = vec![];
+    for n in 0..18 {
+        let id = format!("chat{n}");
+        app.chat.state = json!({"id":id});
+        app.restore_draft();
+        app.draft.text = "pending".into();
+        app.leave_draft();
+        rows.push(json!({"id":id,"title":format!("Saved conversation {n}")}));
+    }
+    app.tasks = json!({"items":rows});
+    frame(&ctx, &mut app, vec![key(Key::Comma, Modifiers::COMMAND)]);
+    let settings = frame(&ctx, &mut app, vec![]);
+    click(&ctx, &mut app, settings.get("草稿").center());
+    draft_control(&ctx, &mut app, "已保存 18 份 · 选择后查看正文");
+    let view = frame(&ctx, &mut app, vec![]);
+    let shown = view
+        .0
+        .iter()
+        .filter(|(name, _)| name.starts_with("Saved conversation "))
+        .count();
+    assert!(shown > 5, "only {shown} draft rows at desktop size");
+    assert!(shown < 18, "only visible rows should be laid out");
+}
