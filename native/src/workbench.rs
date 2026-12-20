@@ -324,6 +324,12 @@ impl Workbench {
         self.editor.as_ref()?.local_copy()
     }
 
+    pub(crate) fn original_matches(&self, expected: &str) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|editor| editor.original_digest() == expected)
+    }
+
     pub(crate) fn restore_copy(&mut self, ctx: &egui::Context, path: &str, base: &str, body: String) -> bool {
         self.local_copy().is_some()
             && self

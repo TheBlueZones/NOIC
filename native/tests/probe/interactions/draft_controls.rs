@@ -344,10 +344,16 @@ fn a_complete_copy_survives_restart_but_never_replaces_work_or_sends_itself() {
     draft_action(&ctx, &mut app, "对话 · 草稿演练");
     draft_control(&ctx, &mut app, "填入输入框");
     app.draft.text = "另外的正文".into();
+    let blocked = frame(&ctx, &mut app, vec![]);
+    assert!(blocked.has("输入框已有其他内容") && blocked.has("复制正文"));
+    assert!(!blocked.has("填入输入框后可继续编辑"));
     draft_action(&ctx, &mut app, "填入输入框");
     assert_eq!(app.draft.text, "另外的正文");
     assert!(app.draft.attachments.is_empty());
     app.draft.text = "下个问题".into();
+    let ready = frame(&ctx, &mut app, vec![]);
+    assert!(!ready.has("输入框已有其他内容"));
+    assert!(ready.has("填入输入框后可继续编辑"));
     draft_action(&ctx, &mut app, "填入输入框");
     let deadline = Instant::now() + std::time::Duration::from_secs(5);
     while app.preferences.open {
@@ -422,7 +428,12 @@ fn a_file_copy_only_returns_to_the_matching_editor_and_requires_an_explicit_disk
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "start");
     draft_action(&ctx, &mut app, "返回保存确认");
     draft_action(&ctx, &mut app, "确认保存");
-    draft_control(&ctx, &mut app, "文件 · notes.md");
+    draft_action(&ctx, &mut app, "文件 · notes.md");
+    draft_control(&ctx, &mut app, "恢复到编辑器");
+    assert!(frame(&ctx, &mut app, vec![]).has("编辑器里有未保存的修改"));
+    draft_action(&ctx, &mut app, "恢复到编辑器");
+    assert_eq!(app.workbench.local_copy().unwrap().1, "edit");
+    assert!(app.preferences.open);
     frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
     for source in ["other revision", "start"] {
         open(&mut app, source);
@@ -430,6 +441,11 @@ fn a_file_copy_only_returns_to_the_matching_editor_and_requires_an_explicit_disk
         draft_action(&ctx, &mut app, "草稿");
         draft_action(&ctx, &mut app, "完整副本");
         draft_action(&ctx, &mut app, "文件 · notes.md");
+        draft_control(&ctx, &mut app, "恢复到编辑器");
+        let preview = frame(&ctx, &mut app, vec![]);
+        assert!(preview.has("复制正文"));
+        assert_eq!(preview.has("原文件内容已变化"), source != "start");
+        assert_eq!(preview.has("恢复到工作台"), source == "start");
         draft_action(&ctx, &mut app, "恢复到编辑器");
         if source == "start" {
             let deadline = Instant::now() + std::time::Duration::from_secs(5);

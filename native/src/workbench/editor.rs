@@ -56,6 +56,7 @@ pub(super) struct Editor {
     pub path: String,
     pub body: String,
     base: String,
+    base_digest: std::cell::OnceCell<String>,
     revision: Option<String>,
     fresh: bool,
     find: Find,
@@ -75,6 +76,7 @@ impl Editor {
             path,
             body: String::new(),
             base: String::new(),
+            base_digest: Default::default(),
             revision: None,
             format: FileFormat { eol: "\n", bom: false },
             copy: None,
@@ -90,6 +92,7 @@ impl Editor {
         Ok(Self {
             path: text(&data["path"]).to_owned(),
             base: body.clone(),
+            base_digest: Default::default(),
             format: FileFormat::read(data),
             copy: None,
             fresh: true,
@@ -114,6 +117,13 @@ impl Editor {
 
     pub fn dirty(&self) -> bool {
         self.revision.is_none() || self.body != self.base
+    }
+
+    pub(super) fn original_digest(&self) -> &str {
+        use sha2::{Digest, Sha256};
+        // The restore preview repaints on hover. Only hash the original once per revision.
+        self.base_digest
+            .get_or_init(|| format!("{:x}", Sha256::digest(&self.base)))
     }
 
     pub(super) fn local_copy(&self) -> Option<(&str, &str, &str)> {
@@ -191,6 +201,7 @@ impl Editor {
             self.find = Find::default();
         }
         self.revision = Some(revision.to_owned());
+        self.base_digest.take();
         if self.normalized() == sent {
             self.base.clone_from(&self.body);
         } else {
@@ -231,6 +242,7 @@ impl Editor {
             self.checkpoint(ctx);
             self.body = new;
             self.base = base.text;
+            self.base_digest.take();
             self.format = base.format;
             self.revision = Some(base.revision);
             self.find.invalidate();
@@ -544,6 +556,27 @@ mod tests {
     }
 
     #[test]
+    fn copy_preview_uses_the_last_saved_text_even_when_typing_continues() {
+        let mut editor = Editor::new_file("/repo/note".into());
+        let blank = editor.original_digest().to_owned();
+        editor.body = "sent".into();
+        let sent = editor.save();
+        editor.body = "edited again".into();
+        assert_eq!(editor.original_digest(), blank);
+        editor
+            .saved(&sent, &json!({"path":"/repo/note","revision":"1"}))
+            .unwrap();
+        let saved = Editor::load(&json!({"path":"/repo/note","revision":"1","text":"sent"})).unwrap();
+        assert_eq!(editor.original_digest(), saved.original_digest());
+        assert_ne!(editor.original_digest(), blank);
+        let current = editor.save();
+        editor
+            .saved(&current, &json!({"path":"/repo/note","revision":"2"}))
+            .unwrap();
+        assert_ne!(editor.original_digest(), saved.original_digest());
+    }
+
+    #[test]
     fn applying_a_review_is_an_undoable_edit_and_keeps_the_latest_revision_guard() {
         let ctx = egui::Context::default();
         let doc = json!({"path":"/log","revision":"v1","text":"a\nb\nc"});
@@ -554,7 +587,9 @@ mod tests {
         editor.received(Ok(json!({"path":"/log","revision":"v2","text":"A\nb\nc"})));
         assert_eq!(editor.save().body["revision"], "v1");
         assert_eq!(editor.body, "a\nb\ncd");
+        let before = editor.original_digest().to_owned();
         editor.apply_review(&ctx);
+        assert_ne!(editor.original_digest(), before);
         assert!(editor.dirty());
         assert_eq!(editor.body, "A\nb\ncd");
         assert_eq!(editor.save().body["revision"], "v2");

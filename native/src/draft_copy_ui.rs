@@ -33,8 +33,14 @@ impl Saved {
         }
         if let Some(expected) = &self.header.base {
             let (path, body, base) = app.workbench.local_copy().ok_or("请先在工作台打开原文件。")?;
-            if digest(path) != self.header.target || digest(base) != *expected || body != base {
-                return Err("文件或原稿已变化。请复制正文手动核对。");
+            if digest(path) != self.header.target {
+                return Err("工作台打开的是另一个文件。请先打开原文件。");
+            }
+            if body != base {
+                return Err("编辑器里有未保存的修改，请先保存或另存副本。");
+            }
+            if !app.workbench.original_matches(expected) {
+                return Err("原文件内容已变化。请复制正文手动核对。");
             }
         } else {
             if !app.draft.attachments.is_empty()
@@ -71,9 +77,11 @@ impl Saved {
         Ok(())
     }
 
-    fn preview(&self, ui: &mut Ui, app: &App) {
+    fn preview(&self, ui: &mut Ui, app: &App, blocked: Option<&str>) {
         ui.strong(&self.header.title);
-        if self.header.base.is_some() {
+        if let Some(reason) = blocked {
+            ui.colored_label(ui.visuals().warn_fg_color, reason);
+        } else if self.header.base.is_some() {
             ui.weak("恢复到工作台，核对后再手动保存文件。");
         } else if digest(app.draft_key()) != self.header.target {
             ui.colored_label(
@@ -175,8 +183,8 @@ impl Panel {
                     return;
                 }
                 let Some(saved) = self.selected.take() else { return };
-                if let Err(e) = saved.can_apply(app) {
-                    self.error = Some(e);
+                if saved.can_apply(app).is_err() {
+                    // The preview reports the live reason. A transient blocker can disappear on the next frame.
                     self.selected = Some(saved);
                 } else if let Err(e) = saved.apply(ctx, app) {
                     self.error = Some(e);
@@ -298,6 +306,7 @@ impl Panel {
             });
             return;
         }
+        let blocked = saved.can_apply(app).err();
         let mut apply = false;
         let mut back = false;
         ui.horizontal_wrapped(|ui| {
@@ -311,23 +320,19 @@ impl Panel {
             } else {
                 "填入输入框"
             };
-            apply = ripple::primary(ui, action, true);
+            apply = ripple::primary(ui, action, blocked.is_none());
         });
         if back {
             self.selected = None;
             self.error = None;
         } else if apply {
-            if let Err(e) = saved.can_apply(app) {
-                self.error = Some(e);
-                return;
-            }
             let destination = app.draft_key();
             self.start(ui.ctx(), false, move || {
                 verified(&folder, &path)?;
                 Ok(Finished::Checked(destination))
             });
         } else {
-            saved.preview(ui, app);
+            saved.preview(ui, app, blocked);
         }
     }
 
