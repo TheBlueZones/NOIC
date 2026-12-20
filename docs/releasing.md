@@ -11,17 +11,22 @@ resources. A skip in either suite blocks packaging. The checks include case-inse
 two-client demo, AppKit accessibility and private pasteboards, six simultaneous draft writers and a
 fresh reader in each theme. Terminal handoff uses the same packaged CLI as the app. The app needs macOS 13
 or later. Its installation check starts and stops a local service in a fresh profile and renders 12
-offline diagrams.
+offline diagrams. Only the disposable GitHub-hosted build runner enables Safari WebDriver. It opens the
+bundled service in an isolated automation window and checks the sign-in tile, multilingual input, actual
+keystrokes and clearing the composer. The test never signs in or submits a message. Keep this job separate
+from the signing runner. AppKit checks use accessibility actions and status values. A person using VoiceOver
+can also check speech timing and pronunciation on their own setup.
 
 A second Mac checks the candidate against its receipt, signs it when configured, unpacks the final archive
 outside the checkout, verifies its binaries and launches the actual app in three fresh profiles. The receipt's
 `window.samples` records observed window and service startup times, then memory after two seconds. A separate
 WKWebView checks the logged-out web client without sending a message. No signing credentials are passed to
 the launch tests.
-Linux verifies the final digest and receipt before attaching three files to a new draft prerelease.
+The second Mac passes the digest of the verified receipt directly to the draft job. Linux checks both
+the receipt and the archive before attaching three files to a new draft prerelease.
 Keep the ZIP, `.zip.sha256` and `.checks.json` together. The receipt binds the source commit, run,
-test names, platform, signature and window checks to the digest of that ZIP. It is a build record,
-not an independent assertion of the publisher's identity.
+test names, Safari version, platform, signature and window checks to the digest of that ZIP. Use Developer ID
+and notarization to verify the publisher's identity.
 
 Manual runs and matching pushes to `noic-freehand-style` produce artifacts only, with ad hoc signing.
 A numbered `+build.2` tag selects the alternate ARM64 runner if a build needs to be retried. Never move an

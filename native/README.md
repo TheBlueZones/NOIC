@@ -306,8 +306,12 @@ cargo test --locked --manifest-path native/Cargo.toml --all-features -- app::int
 `noic-vX.Y.Z` 标签，版本号需与客户端一致。工作流在 macOS ARM64 上从当前源码重新安装 NOIC，
 运行会话分支、消息撤回、跨窗口回退、文件恢复、版本和原生端测试，随后打包并校验 `NOIC.app`。
 工作流会把 ZIP 解压到路径包含空格和中文的目录，复查签名，用空白配置从解压目录启动核心、本地服务和离线绘图自检。
-第二台 Mac 核验打包内容，启动最终解压出的应用，用全新资料测试窗口与服务，并在 WKWebView 验证登录前输入。
-检查通过后，GitHub 预发布草稿会附上 ZIP、SHA-256 校验文件和 `.checks.json`，列出签名状态和本次构建链接。
+第一台临时 Mac 还会用独立的 Safari 自动化窗口打开解压包里的服务，检查登录入口、输入和清空。它不会提交消息。
+第二台 Mac 会核验打包内容，从最终 ZIP 中启动应用。它用三份全新资料测量窗口和本地服务的启动时间，
+记录启动后的内存占用，再用 WKWebView 验证登录前的输入。
+创建 GitHub 预发布草稿前会分别核对 ZIP 和测试报告的 SHA-256。草稿附上 ZIP、校验文件和 `.checks.json`。
+报告列出源码提交、构建编号、测试、Safari 版本、启动测量和签名状态。AppKit 检查涵盖控件名称和交互，
+仍建议在常用设备上用 VoiceOver 试听输入、查找和回复提醒。
 [签名与公证](../docs/releasing.md#apple-silicon-native-preview)只在标签构建时按配置启用。新版本使用新标签，保留旧包。
 如果 macOS 15 构建机排队超时，可用同一版本的 `noic-vX.Y.Z+build.2` 标签在 macOS 26 ARM64 上重试。
 工作流进入默认分支后，也可在 Actions 中手动运行，仅生成构建产物。
