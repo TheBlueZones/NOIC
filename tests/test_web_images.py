@@ -7,7 +7,6 @@ import json
 import pytest
 
 from browser_ui import click, key, review_screenshots
-from repl_driver import wait_until
 import test_web_timeline as timeline
 
 page = timeline.page
@@ -502,7 +501,7 @@ def test_image_actions_copy_original_pixels_and_save_current_attachment(page, tm
     # Inspect the actual PNG and the download without touching the user's clipboard or Downloads folder.
     downloads = tmp_path / 'downloads'
     downloads.mkdir()
-    page.call('Browser.setDownloadBehavior', {'behavior': 'allow', 'downloadPath': str(downloads)})
+    page.allow_downloads(downloads)
     page.eval("""window.copies = [];
       navigator.clipboard.write = async ([item]) => {
         const bitmap = await createImageBitmap(await item.getType('image/png'));
@@ -516,14 +515,14 @@ def test_image_actions_copy_original_pixels_and_save_current_attachment(page, tm
     click(page, '.picture-copy')
     page.wait_for("copies.length === 1 && $('toasts').textContent.includes('Image copied')")
     key(page, 's', modifiers=2)
-    wait_until((downloads / 'wide.png').is_file, what='first picture download')
+    page.wait_for_downloads()
     click(page, '.picture-next')
     picture_rect(page)
     key(page, 'c', modifiers=4)
     click(page, '.picture-save')
     page.wait_for('copies.length === 2')
     assert page.eval('copies') == [[1600, 900], [320, 480]]
-    wait_until((downloads / 'portrait.png').is_file, what='next picture download')
+    page.wait_for_downloads(2)
     for name, data in page.eval('view.images.map(i => [i.name, i.data])'):
         assert (downloads / name).read_bytes() == base64.b64decode(data)
     page.eval("freehandLanguage('zh')")

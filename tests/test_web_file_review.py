@@ -234,7 +234,7 @@ def test_file_matrix_previews_menus_downloads_copy_and_finder(review, launches, 
     page, sid, folder = review
     downloads = tmp_path / 'downloads'
     downloads.mkdir()
-    page.call('Browser.setDownloadBehavior', {'behavior': 'allow', 'downloadPath': str(downloads)})
+    page.allow_downloads(downloads)
     page.eval("window.copiedPath=''; Object.defineProperty(navigator,'clipboard',"
               "{configurable:true,value:{writeText:async t=>{window.copiedPath=t}}})")
     for n, (name, label, kind) in enumerate(CASES, 1):
@@ -282,7 +282,7 @@ def test_file_matrix_previews_menus_downloads_copy_and_finder(review, launches, 
         page.wait_for('copiedPath === ' + json.dumps(str(folder / name)))
         right_click(page, selector)
         menu_item(page, 'Download')
-        wait_until(lambda: (downloads / name).exists(), what=f'{name} download')
+        page.wait_for_downloads(n)
         assert (downloads / name).read_bytes() == (folder / name).read_bytes()
         right_click(page, selector)
         menu_item(page, 'Show in Finder')

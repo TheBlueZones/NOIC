@@ -347,15 +347,13 @@ def test_file_links_in_saved_and_streaming_replies(chrome_page, tmp_path, launch
         assert launches[-1][0][1] == "-R"
         downloads = tmp_path / "downloads"
         downloads.mkdir()
-        chrome_page.call("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": str(downloads)})
+        chrome_page.allow_downloads(downloads)
         chrome_page.eval("log.querySelector('.file-more').click()")
         chrome_page.wait_for("Boolean(document.querySelector('.pop'))")
         chrome_page.eval("[...document.querySelectorAll('.pop button')].find(b => b.textContent === 'Download')"
                          ".click()")
         saved = downloads / "评审稿 (7 pages).pdf"
-        # Chrome can create the final filename before writing the downloaded bytes.
-        wait_until(lambda: saved.is_file() and saved.stat().st_size == len(b"%PDF-1.4"),
-                   what="complete PDF download")
+        chrome_page.wait_for_downloads()
         assert saved.read_bytes() == b"%PDF-1.4"
         chrome_page.eval("navigator.clipboard.writeText = async text => { window.copiedPath = text; }; "
                          "log.querySelector('.file-more').click()")

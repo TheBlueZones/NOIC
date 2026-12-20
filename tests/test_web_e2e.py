@@ -70,6 +70,7 @@ class CDPPage:
             self.actions = []
             self.exceptions: list[str] = []
             self.console_errors: list[str] = []
+            self.downloads: set[str] = set()
             self.call("Runtime.enable")
             self.call("Page.enable")
             self.call("Log.enable")
@@ -115,7 +116,9 @@ class CDPPage:
     def _handle_event(self, msg: dict[str, Any]) -> None:
         m = msg.get("method")
         p = msg.get("params") or {}
-        if m == "Runtime.exceptionThrown":
+        if m == "Browser.downloadProgress" and p.get("state") == "completed":
+            self.downloads.add(p["guid"])
+        elif m == "Runtime.exceptionThrown":
             details = p.get("exceptionDetails") or {}
             exc = details.get("exception") or {}
             self.exceptions.append(str(exc.get("description") or details.get("text") or details))
@@ -138,6 +141,20 @@ class CDPPage:
                 if msg.get("error"):
                     raise RuntimeError(f"CDP {method} failed: {msg['error']}")
                 return dict(msg.get("result") or {})
+
+    def allow_downloads(self, folder: Path) -> None:
+        self.downloads.clear()
+        self.call("Browser.setDownloadBehavior", {
+            "behavior": "allow", "downloadPath": str(folder), "eventsEnabled": True,
+        })
+
+    def wait_for_downloads(self, count: int = 1) -> None:
+        # Chrome can expose an empty file at the final path. Let call() process events until the writes finish.
+        deadline = time.monotonic() + 20
+        while len(self.downloads) < count:
+            if time.monotonic() > deadline:
+                raise AssertionError(f"Only {len(self.downloads)} of {count} downloads completed")
+            self.eval("new Promise(done => setTimeout(done, 20))")
 
     def navigate(self, url: str) -> None:
         self.call("Page.navigate", {"url": url})
