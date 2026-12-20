@@ -85,6 +85,18 @@ jobs:
             tests/test_startup_dependencies.py tests/test_mac_receipt.py tests/test_mac_signing.py \
             tests/test_mac_safari.py tests/test_noic_demo.py tests/test_check_snapshots.py tests/test_chatgpt_check.py \
             tests/test_storage_report.py tests/test_local_storage.py tests/test_daemon.py \
+            tests/test_acp.py::test_session_mcp_stdio_is_real_private_and_literal \
+            tests/test_acp.py::test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp \
+            tests/test_mcp.py::test_the_model_reaches_a_server_with_a_command \
+            tests/test_terminal.py::test_mcp_lists_the_servers_and_the_tools_of_the_one_picked \
+            tests/test_terminal_theme.py::test_repainting_history_preserves_scroll_selection_search_and_partial_stream \
+            tests/test_server.py::test_identical_markdown_followups_keep_distinct_reply_boundaries_for_other_windows \
+            tests/test_server.py::test_reply_boundaries_follow_unsent_active_text_and_queued_photos_on_stop \
+            tests/test_server.py::test_invalid_reply_lengths_do_not_enter_the_queue \
+            tests/test_server.py::test_reply_boundaries_are_local_to_the_pending_queue_and_never_reach_the_provider \
+            tests/test_server.py::test_a_closed_browser_stops_the_original_reply_without_a_second_error_response \
+            tests/test_server.py::test_reply_still_reports_non_connection_errors \
+            tests/test_server.py::test_browser_leaving_an_idle_connection_while_waiting_for_the_next_request \
             tests/test_hardening.py::test_gc_preserves_unmounted_snapshots_and_trashed_traces \
             tests/test_server.py::test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command \
             tests/test_workbench.py::test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder \

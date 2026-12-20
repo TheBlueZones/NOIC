@@ -38,7 +38,7 @@ def saved_text(home):
     return paths[0].read_text(encoding="utf-8")
 
 
-def copies(home):
+def copies(home, winner):
     saved = {}
     for file in (home / "native-drafts").glob("*.copy"):
         assert not file.stat().st_mode & 0o077
@@ -46,6 +46,8 @@ def copies(home):
         assert file.stem == hashlib.sha256(data).hexdigest()
         header, body = map(json.loads, data.split(b"\n", 1))
         assert header["base"] is None and not body["replies"]
+        title = "本机已存的草稿" if body["text"] == winner else body["text"].splitlines()[0]
+        assert header["title"] == title
         assert body["text"] not in saved
         saved[body["text"]] = body["attachments"]
     return saved
@@ -92,26 +94,27 @@ def exercise(binary, root, model, theme):
             (folder / "saved.txt").write_text(saved, encoding="utf-8")
         proceed(writers, "written")
         all_ready(writers, "review")
-        assert not copies(home)
+        assert not copies(home, saved)
         proceed(writers, "review")
         all_ready(writers, "copied")
-        assert saved_text(home) == saved and copies(home) == expected
+        assert saved_text(home) == saved and copies(home, saved) == expected
         proceed(writers, "copied")
         for folder, process in writers.items():
             assert process.wait(timeout=30) == 0 and (folder / "tour.ok").is_file()
         reader = root / "reader"
         reader.mkdir()
         (reader / "saved.txt").write_text(saved, encoding="utf-8")
+        (reader / "note.txt").write_text(expected[saved][0][1]["Text"], encoding="utf-8")
         after = dict(env, NOIC_WINDOW_TEST=str(reader), NOIC_UI_TOUR="draft-reader")
         subprocess.run([binary], env=after, cwd=root, check=True, timeout=45)
-        assert (reader / "tour.ok").is_file() and saved_text(home) == saved and copies(home) == expected
+        assert (reader / "tour.ok").is_file() and saved_text(home) == saved and copies(home, saved) == expected
         assert not model.requests and not list((home / "sessions").glob("*/messages.json"))
         for view in ("copy", "storage"):
             shot = reader / f"{view}.png"
             assert shot.stat().st_size > 12000
             (ROOT / f"build/native-{theme}-{view}.png").write_bytes(shot.read_bytes())
         print(f"{theme}: 6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, "
-              "storage verified, 0 messages", flush=True)
+              "copy previewed and restored with exact attachment, storage verified, 0 messages", flush=True)
     finally:
         if guard:
             guard.close()

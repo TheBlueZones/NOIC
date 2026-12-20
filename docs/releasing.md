@@ -8,8 +8,11 @@ Use a fresh `noic-vX.Y.Z` tag matching the version in Python, Rust, both desktop
 the clone commands in every root README. Run `uv run pytest -q tests/test_release_workflows.py` to check the links.
 The first Mac builds the app, runs the Python and Rust checks, then runs deferred checks against bundled
 resources. A skip in either suite blocks packaging. The checks include case-insensitive Git paths, the
-two-client demo, AppKit accessibility and private pasteboards, six simultaneous draft writers and a
-fresh reader in each theme. Terminal handoff uses the same packaged CLI as the app. The app needs macOS 13
+two-client demo, AppKit accessibility and private pasteboards. The Mac also runs the ACP and MCP
+regressions for parallel sessions, working directories and tool discovery, plus terminal scrollback
+and cross-window queue tests. In each theme six concurrent writers preview and save separate copies.
+A seventh window restores a copy and checks the text and attachment without sending a message.
+Terminal handoff uses the same packaged CLI as the app. The app needs macOS 13
 or later. Its installation check starts and stops a local service in a fresh profile and renders 12
 offline diagrams. Only the disposable GitHub-hosted build runner enables Safari WebDriver. It opens the
 bundled service in an isolated automation window and checks the sign-in tile, multilingual input, actual

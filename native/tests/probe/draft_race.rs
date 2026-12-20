@@ -9,9 +9,12 @@ pub(super) enum Check {
     Compare,
     Disk,
     Attach,
+    Preview,
+    Name,
     Save,
     Finish,
     Reopen,
+    Recovered,
 }
 
 use Check::*;
@@ -32,6 +35,12 @@ pub(super) const WRITER: &[Step] = &[
     See("关闭前检查"),
     Click("保存副本…"),
     See("保存到本机？"),
+    Click("核对内容"),
+    See("随附笔记.txt"),
+    Race(Preview),
+    Click("返回保存确认"),
+    Click("新对话"),
+    Race(Name),
     Race(Save),
     Click("确认保存"),
     See("副本已保存。原稿和文件保持不变。"),
@@ -46,12 +55,18 @@ pub(super) const READER: &[Step] = &[
     Shortcut(Key::Comma),
     Click("草稿"),
     Click("完整副本"),
-    Click("对话 · 新对话"),
+    Click("对话 · 本机已存的草稿"),
     Shot("copy", "随附笔记.txt"),
+    Click("填入输入框"),
+    AttachmentCount(1),
+    Race(Recovered),
+    Shortcut(Key::Comma),
     Click("存储"),
     Click("检查本机存储"),
     Shot("storage", "1 份文字草稿 · 6 份完整副本"),
     Press(Key::Escape),
+    WindowClose,
+    Click("仍然关闭"),
 ];
 
 fn barrier(ctx: &Context, dir: &Path, stage: &str) -> bool {
@@ -115,6 +130,22 @@ impl Check {
                     ..Default::default()
                 });
             }
+            Preview => {
+                let note = fs::read_to_string(dir.join("随附笔记.txt")).unwrap();
+                let labels = visible(ctx, false);
+                for text in [expected(), note] {
+                    assert!(labels.iter().any(|(shown, _)| *shown == text));
+                }
+                assert!(!labels.iter().any(|(shown, _)| shown == "确认保存"));
+            }
+            Name => {
+                let label = if draft.text == saved() {
+                    "本机已存的草稿"
+                } else {
+                    draft.text.lines().next().unwrap()
+                };
+                tour.events.push(Event::Text(label.to_owned()));
+            }
             Save => return barrier(ctx, dir, "review"),
             Finish => {
                 assert_eq!(draft.text, expected());
@@ -125,6 +156,13 @@ impl Check {
                 assert_eq!(draft.text, saved());
                 assert_eq!(local.hint(&draft.text), Some("已恢复正文"));
                 assert!(draft.attachments.is_empty());
+            }
+            Recovered => {
+                let note = fs::read_to_string(dir.join("note.txt")).unwrap();
+                assert_eq!(draft.text, saved());
+                let file = &draft.attachments[0];
+                assert_eq!(file.name, "随附笔记.txt");
+                assert!(matches!(&file.result, Some(Ok(Content::Text(data))) if **data == note));
             }
         }
         true

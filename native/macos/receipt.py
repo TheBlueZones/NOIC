@@ -81,7 +81,8 @@ def expected_desktop() -> dict:
                                     "replyStatus", "quote", "replyFocus", "removeQuote"],
             "terminalHandoff": "bidirectional", "terminalClient": "bundled", **{theme: {
         "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
-        "drafts": {"writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True, "messages": 0},
+        "drafts": {"writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True,
+                   "previewed": 6, "restoredAttachment": True, "messages": 0},
         "checks": ["chat", "diagrams", "archiveRestore", "editor", "staging", "commitDialog", "workingCopies",
                    "split", "canvas", "code", "composer", "replay", "file", "table", "remove", "preview", "reopen",
                    "storage"],
@@ -108,7 +109,8 @@ def desktop_results(temp: Path, build: Path) -> dict:
         require(f"{theme}: 2 sends, 3 exact image parts, file, table, remove, preview and reopen OK" in paste,
                 f"Incomplete {theme} pasteboard test")
         require(f"{theme}: 6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, "
-                "storage verified, 0 messages" in concurrent, f"Incomplete {theme} concurrent draft test")
+                "copy previewed and restored with exact attachment, storage verified, 0 messages" in concurrent,
+                f"Incomplete {theme} concurrent draft test")
         for view in CAPTURES:
             path = build / f"native-{theme}-{view}.png"
             require(path.is_file() and not path.is_symlink(), f"Missing {theme} {view} capture")

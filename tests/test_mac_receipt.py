@@ -84,7 +84,8 @@ def gui_results(tmp_path):
             for theme in ("dark", "light")), encoding="utf-8")
     (tmp_path / "noic-multiwindow.txt").write_text("".join(
         f"{theme}: 6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, "
-        "storage verified, 0 messages\n" for theme in ("dark", "light")), encoding="utf-8")
+        "copy previewed and restored with exact attachment, storage verified, 0 messages\n"
+        for theme in ("dark", "light")), encoding="utf-8")
     (tmp_path / "noic-paste.txt").write_text("Private AppKit pasteboard\n" + "".join(
         f"{theme}: 2 sends, 3 exact image parts, file, table, remove, preview and reopen OK\n"
         for theme in ("dark", "light")), encoding="utf-8")
@@ -131,7 +132,8 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     for theme in ("dark", "light"):
         assert report["desktop"][theme]["captures"] == 22
         assert report["desktop"][theme]["drafts"] == {
-            "writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True, "messages": 0}
+            "writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True,
+            "previewed": 6, "restoredAttachment": True, "messages": 0}
         assert "storage" in report["desktop"][theme]["checks"]
         assert report["desktop"][theme]["pasteboard"] == "AppKit (isolated)"
         assert report["desktop"][theme]["exactImages"] == 3
@@ -299,4 +301,13 @@ def test_require_the_mac_accessibility_adapter_to_complete_each_interaction(tmp_
     missing = window.read_text(encoding="utf-8").replace(f"AppKit accessibility: {name} OK", "")
     window.write_text(missing, encoding="utf-8")
     with pytest.raises(ValueError, match=issue):
+        receipt.desktop_results(tmp_path, tmp_path / "build")
+
+
+def test_a_fresh_reader_must_restore_the_saved_attachment_not_only_open_the_shelf(tmp_path):
+    gui_results(tmp_path)
+    log = tmp_path / "noic-multiwindow.txt"
+    old = log.read_text(encoding="utf-8").replace("copy previewed and restored with exact attachment, ", "", 1)
+    log.write_text(old, encoding="utf-8")
+    with pytest.raises(ValueError, match="dark concurrent"):
         receipt.desktop_results(tmp_path, tmp_path / "build")

@@ -252,6 +252,18 @@ def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_
     assert "test_a_reply_branches_into_a_new_chat_that_holds_the_conversation_up_to_it" in build
     assert "test_queue_state_ids_attachment_recovery_and_exact_withdrawal" in build
     for check in ("tests/test_noic_demo.py", "tests/test_check_snapshots.py",
+                  "test_session_mcp_stdio_is_real_private_and_literal",
+                  "test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp",
+                  "test_the_model_reaches_a_server_with_a_command",
+                  "test_mcp_lists_the_servers_and_the_tools_of_the_one_picked",
+                  "test_repainting_history_preserves_scroll_selection_search_and_partial_stream",
+                  "test_identical_markdown_followups_keep_distinct_reply_boundaries_for_other_windows",
+                  "test_reply_boundaries_follow_unsent_active_text_and_queued_photos_on_stop",
+                  "test_invalid_reply_lengths_do_not_enter_the_queue",
+                  "test_reply_boundaries_are_local_to_the_pending_queue_and_never_reach_the_provider",
+                  "test_a_closed_browser_stops_the_original_reply_without_a_second_error_response",
+                  "test_reply_still_reports_non_connection_errors",
+                  "test_browser_leaving_an_idle_connection_while_waiting_for_the_next_request",
                   "test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder",
                   "test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command",
                   "test_list_worktrees_keeps_real_paths_and_rejects_incomplete_records"):
@@ -398,7 +410,8 @@ def test_only_a_tag_can_sign_in_the_clean_second_job():
     assert "--check-install" not in signing and "noic-desktop" not in signing
     assert "signing.py verify" in after and "--notarized" in after
     assert after.index("ditto -x") < after.index("--check-install") < after.index("receipt.py finalize")
-    assert after.index("verify_window.swift") < after.index("native/macos/landing.js") < after.index("receipt.py finalize")
+    landing = after.index("native/macos/landing.js")
+    assert after.index("verify_window.swift") < landing < after.index("receipt.py finalize")
     assert after.index("receipt.py finalize") < after.index("actions/upload-artifact")
     assert 'report_sha256: ${{ steps.verified.outputs.report_sha256 }}' in distribution
     assert after.index('verify "release/$PACKAGE"') < after.index("report_sha256=") < after.index("upload-artifact")
