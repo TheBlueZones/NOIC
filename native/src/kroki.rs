@@ -151,6 +151,16 @@ pub fn render(server: &mut Option<Service>, drawing: &Drawing) -> Result<Image, 
     }
 }
 
+fn render_error(engine: Engine, status: reqwest::StatusCode) -> String {
+    let detail = match status.as_u16() {
+        408 | 504 => "绘制超时，请稍后重试",
+        413 => "图表过大，请拆分后预览",
+        400 | 422 => "无法绘制，请检查源码和语法",
+        _ => "本机绘图服务异常，请稍后重试",
+    };
+    format!("{} {detail} ({})", engine.label(), status.as_u16())
+}
+
 pub struct Service {
     child: Child,
     http: Client,
@@ -218,6 +228,8 @@ impl Service {
             .env("NOIC_KROKI", &root)
             .env("KROKI_LISTEN", format!("unix://{}", socket.display()))
             .env("KROKI_SAFE_MODE", "secure")
+            // Kroki's separate 5s subprocess default can kill a cold JVM well before the conversion limit.
+            .env("KROKI_COMMAND_TIMEOUT", "20s")
             .env("KROKI_CONVERT_TIMEOUT", "20s")
             .env("KROKI_PLANTUML_SECURITY_PROFILE", "SANDBOX")
             .env("KROKI_PLANTUML_ALLOW_INCLUDE", "false")
@@ -267,11 +279,7 @@ impl Service {
             .send()
             .map_err(|_| "本地渲染超时或中断，请重试")?;
         if !response.status().is_success() {
-            return Err(format!(
-                "{} 渲染失败 ({})，检查源码和语法",
-                drawing.engine.label(),
-                response.status()
-            ));
+            return Err(render_error(drawing.engine, response.status()));
         }
         let mut bytes = Vec::new();
         response
@@ -318,6 +326,20 @@ impl Drop for Service {
 mod tests {
     use super::*;
     use crate::diagram::Engine::*;
+    #[test]
+    fn renderer_timeouts_and_service_errors_do_not_blame_the_diagram() {
+        use reqwest::StatusCode;
+        for status in [StatusCode::GATEWAY_TIMEOUT, StatusCode::REQUEST_TIMEOUT] {
+            let error = render_error(PlantUml, status);
+            assert!(error.contains("PlantUML") && error.contains("超时") && error.contains("重试"));
+            assert!(!error.contains("语法"));
+        }
+        let failed = render_error(D2, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(failed.contains("500") && !failed.contains("语法"));
+        assert!(render_error(PlantUml, StatusCode::PAYLOAD_TOO_LARGE).contains("拆分"));
+        assert!(render_error(D2, StatusCode::BAD_REQUEST).contains("语法"));
+    }
+
     #[test]
     fn fail_closed_on_invalid_input_or_unbundled_runtime() {
         assert!(Service::launch(std::path::Path::new("missing-kroki-resources")).is_err());
@@ -446,6 +468,28 @@ mod tests {
         assert_ne!(next, dir);
         drop(service);
         assert!(!dir.exists() && !next.exists());
+    }
+
+    #[test]
+    fn cold_commands_get_the_conversion_budget_without_relaxing_the_sandbox() {
+        let root = tempfile::tempdir().unwrap();
+        let java = root.path().join("jre/bin/java");
+        std::fs::create_dir_all(java.parent().unwrap()).unwrap();
+        std::fs::write(
+            &java,
+            r#"#!/bin/sh
+printf '%s\n' "$KROKI_COMMAND_TIMEOUT" "$KROKI_CONVERT_TIMEOUT" "$KROKI_SAFE_MODE" \
+  "$KROKI_PLANTUML_SECURITY_PROFILE" "$KROKI_PLANTUML_ALLOW_INCLUDE" "$KROKI_BODY_LIMIT" > "$NOIC_KROKI/limits"
+exit 1
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(java, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(Service::launch(root.path()).is_err());
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("limits")).unwrap(),
+            "20s\n20s\nsecure\nSANDBOX\nfalse\n65536\n"
+        );
     }
 
     #[test]

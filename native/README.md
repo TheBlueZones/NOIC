@@ -217,7 +217,8 @@ shasum -a 256 -c NOIC-X.Y.Z-macos-arm64.zip.sha256
 | PlantUML / `puml`、D2、C4PlantUML / `c4`、Structurizr、Ditaa | 随包 Kroki 和本地组件 |
 | 其他识别出的 Kroki 类型（如 BPMN、Graphviz、Vega） | 仅源码卡片、编辑和复制，未内置对应引擎 |
 
-只在助手回复形成完整围栏后渲染。失败时可改源码或重试，不回退到公共渲染服务。
+只在助手回复形成完整围栏后渲染。遇到超时，稍后点「重新绘制」即可，不用重新发送消息。
+若提示语法错误，可切换到源码检查。图表始终在本机渲染。
 配置 `"native_diagram_guide": false` 可关闭发送时附加的绘图偏好，不影响展示。斜杠命令和纯图片不追加。
 聊天沿用原先的 PlantUML / D2 格式偏好；要让回复生成可拖动图，明确要求简单 Mermaid 流程图。
 

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Kroki invokes this as an executable, never as a shell command assembled from the diagram.
 set -eu
+# Each diagram gets a fresh JVM. Avoid optimizing code that won't run again before the process exits.
 exec "$NOIC_KROKI/jre/bin/java" -Djava.awt.headless=true -DPLANTUML_SECURITY_PROFILE=SANDBOX \
-  -Xmx256m -jar "$NOIC_KROKI/plantuml.jar" -nometadata -Sdpi=168 -Playout=smetana "$@"
+  -XX:TieredStopAtLevel=1 -Xmx256m -jar "$NOIC_KROKI/plantuml.jar" -nometadata -Sdpi=168 -Playout=smetana "$@"
