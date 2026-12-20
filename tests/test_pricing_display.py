@@ -7,7 +7,7 @@ import pytest
 from rich.console import Console
 
 from fakes import load_runtime
-from freehand import ui
+from freehand import terminal_render, ui
 
 
 def charge(tmp_path, model, usage, pricing=None):
@@ -79,7 +79,7 @@ def test_a_summary_without_a_title_shows_its_first_line():
     ("Agreeing on names", "Agreed on names"), ("Pricing details", "Pricing details"), ("Next steps", "Next steps"),
 ])
 def test_finished_reasoning_titles_are_put_in_the_past_tense(title, done):
-    assert ui.past_tense(title) == done
+    assert terminal_render.past_tense(title) == done
 
 
 def test_an_interrupted_reasoning_step_keeps_its_title():
@@ -102,6 +102,6 @@ def test_plan_sign_in_cost_is_labelled_as_api_equivalent(tmp_path):
     mod = load_runtime(tmp_path / "s")
     agent = mod.Agent(tmp_path / "s")
     agent.meta.update(input_tokens=1000, cost_usd=0.42, auth="chatgpt")
-    assert "≈$0.42 at API prices" in ui.status_text(agent)
+    assert "≈$0.42 at API prices" in terminal_render.status_text(agent)
     agent.meta["auth"] = "api_key"
-    assert "· $0.42" in ui.status_text(agent) and "API prices" not in ui.status_text(agent)
+    assert "· $0.42" in terminal_render.status_text(agent) and "API prices" not in terminal_render.status_text(agent)

@@ -58,3 +58,54 @@ def test_browsing_models_does_not_load_terminal_renderers(tmp_path):
         assert found["models"] == ["tiny"]
     """)
     assert modules.isdisjoint({"freehand.tui", "prompt_toolkit", "rich", "markdown_it"})
+
+
+def print_dependencies(tmp_path, options):
+    return loaded(tmp_path, f"""
+        import contextlib
+        import io
+        from freehand import cli, session
+        from freehand.runtime.agent import Agent
+
+        def run(agent):
+            agent.load_config()
+            agent.observer("model_call", {{"turn": 1}})
+            agent.meta.update(status="completed", finish_summary="ok")
+            return 0
+
+        Agent.run = run
+        session.save_setting("auth", "none")
+        session.save_setting("api_base", "http://127.0.0.1:1")
+        with contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+            assert cli.main(["-p", "hi", *{options!r}]) == 0
+        if "--json" in {options!r}:
+            assert [json.loads(line)["type"] for line in output.getvalue().splitlines()] == [
+                "session", "model_call", "result"]
+        else:
+            assert output.getvalue() == "ok\\n"
+    """)
+
+
+def test_print_does_not_start_the_interactive_terminal(tmp_path):
+    assert print_dependencies(tmp_path, []).isdisjoint({"freehand.tui", "prompt_toolkit"})
+
+
+def test_json_does_not_start_any_terminal_renderer(tmp_path):
+    assert print_dependencies(tmp_path, ["--json"]).isdisjoint({"prompt_toolkit", "rich", "markdown_it"})
+
+
+def test_shared_session_needs_no_full_screen_terminal(tmp_path):
+    modules = loaded(tmp_path, """
+        from pathlib import Path
+        from freehand import cli, daemon, live, session
+
+        d = session.create(Path.cwd(), interactive=True)
+        sys.stdin.isatty = lambda: True
+        daemon.read_state = lambda: None
+        live.run = lambda directory, first, state: 23 if directory == d else 42
+        assert cli.main(["--live", "--resume", d.name]) == 23
+        assert live.local_only("/diff")
+        assert live.local_only("/branch")
+        assert not live.local_only("/review")
+    """)
+    assert modules.isdisjoint({"prompt_toolkit", "rich", "markdown_it"})

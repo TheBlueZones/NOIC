@@ -449,6 +449,7 @@ dependencies = [
     { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "prompt-toolkit" },
     { name = "rich" },
+    { name = "wcwidth" },
 ]
 
 [package.optional-dependencies]
@@ -473,6 +474,7 @@ requires-dist = [
     { name = "pyflakes", marker = "extra == 'dev'", specifier = ">=3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "rich", specifier = ">=13.7" },
+    { name = "wcwidth", specifier = ">=0.2.5" },
 ]
 provides-extras = ["dev", "copilot", "vertex"]
 

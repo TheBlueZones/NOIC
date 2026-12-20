@@ -139,3 +139,11 @@ def test_a_contended_session_returns_the_unsent_message_and_its_paste_to_the_ter
     assert app.prefill == "first [Image #1]\n\nsecond draft"
     assert app.images[1] == ("dot.png", PNG)
     assert app.fresh and not app.messages() and not export.stored_images(d)
+
+
+def test_cell_limit_includes_the_ellipsis_and_does_not_split_wide_characters():
+    assert tui.fit("A中B", 4) == "A中B"
+    assert tui.fit("A中B", 3) == "A…"
+    assert tui.fit("A中B", 2) == "A…"
+    assert tui.fit("e\u0301好x", 3) == "e\u0301…"
+    assert tui.fit("字" * 100_000, 5) == "字字…"

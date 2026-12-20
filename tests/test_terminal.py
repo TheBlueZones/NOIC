@@ -25,7 +25,7 @@ from rich.text import Text
 from fakes import FakeResponses, call, say
 from repl_driver import Driver, wait_until
 from test_mcp import STDIO_SERVER
-from freehand import brand, meter, session, style, tui, ui
+from freehand import brand, meter, session, style, terminal_render, tui, ui
 from freehand.runtime import auth, providers
 
 DARK, LIGHT = style.PALETTES["dark"], style.PALETTES["light"]
@@ -728,7 +728,7 @@ def test_a_new_session_keeps_the_folders_trust_and_a_mistyped_command_is_not_sen
 def test_a_link_in_a_reply_reads_as_its_words_and_address_not_as_escape_codes():
     log = tui.ScreenLog()
     c = Console(file=log, force_terminal=True, width=80)
-    c.print(ui.Md("See [the docs](https://example.com/docs) now."))
+    c.print(terminal_render.Md("See [the docs](https://example.com/docs) now."))
     c.print("[link=https://x.example]linked[/link] words")                 # a hyperlink from anywhere else
     shown = ["".join(t for _, t in log._parse(line)).rstrip() for line in log.lines if line.strip()]
     assert shown == ["See the docs (https://example.com/docs) now.", "linked words"]

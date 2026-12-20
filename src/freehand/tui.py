@@ -47,6 +47,7 @@ from prompt_toolkit.selection import PasteMode, SelectionState, SelectionType
 from prompt_toolkit.utils import get_cwidth
 
 from freehand import meter
+from freehand.terminal_layout import SPIN, TEXT_START, WRAP_JOIN, WRAP_SPACE, CopyableLog, duration, fit
 
 Fragments = list[tuple[str, str]]
 SHORTCUTS = [("/", "commands"), ("@", "mention a file"), ("!", "shell command"),
@@ -62,7 +63,6 @@ OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 for _mod in "235":
     ANSI_SEQUENCES[f"\x1b[13;{_mod}u"] = ANSI_SEQUENCES[f"\x1b[27;{_mod};13~"] = Keys.ControlJ
 BAR_MIN = 8                                           # cells: a context bar shorter than this is a percentage instead
-SPIN = "◜◠◝◞◡◟"                                       # a pen going round, for something being waited for
 REWIND = "\x00rewind"                                 # what read() returns for Esc Esc on an empty input
 HISTORY = "\x00history"                               # for Ctrl-R: search what was sent (self.left holds the input)
 MODEL = "\x00model"                                   # Alt-P: open the model picker
@@ -70,10 +70,6 @@ MODEL = "\x00model"                                   # Alt-P: open the model pi
 PLACEHOLDER = re.compile(r"\[Pasted text #\d+ \+\d+ lines\]|\[Image #\d+\]")
 # the thread's marks at the start of a log line: left out of what a drag copies
 GUTTER = re.compile(r"^ (?:[├╰]─ |│ {0,2}|› )")
-# Marks the full screen's log carries for a copy and never shows (no cell wide): where what is drawn beside the text
-# ends (the thread, the › of your message), and the end of a line wrapped to the width, whose text goes on in the
-# next one after a space or inside a word. A copy then takes the text as it was written, not as it was laid out.
-TEXT_START, WRAP_SPACE, WRAP_JOIN = "\u2064", "\u2063", "\u2062"
 MARKS = re.compile("[\u2062\u2063\u2064]")
 LEAD = re.compile(r"\s*[^\w\s]*\s*")              # a wrapped line drawn again before each part
 WORD = re.compile(r"[\w./~:@%+=-]+")                  # what a double click selects
@@ -126,19 +122,6 @@ class Host(Protocol):
     def take_back(self) -> str | None: ...
 
 
-def fit(text: str, width: int) -> str:
-    """Cut *text* to *width* terminal cells, ending with … when cut."""
-    if get_cwidth(text) <= width:
-        return text
-    out, used = "", 0
-    for ch in text:
-        w = get_cwidth(ch)
-        if used + w > width - 1:
-            break
-        out, used = out + ch, used + w
-    return out + "…"
-
-
 def hold_screen(app: Application[Any]) -> None:
     """Keep the alternate screen when `app` ends: the session's apps run one after another on one fixed screen,
     and the host leaves it once, at the end. Erasing goes to the top left by absolute position: after a resize the
@@ -169,7 +152,7 @@ def hold_screen(app: Application[Any]) -> None:
 Pos = tuple[int, int]                          # (line in the log, cell in the line)
 
 
-class ScreenLog:
+class ScreenLog(CopyableLog):
     """Everything the session prints, for the full screen: the Console writes here as to a terminal and the pane
     above the input shows the newest lines, or earlier ones while scrolled back (wheel, PgUp/PgDn). Dragging over
     it selects text, copied when the button is released."""
@@ -1803,8 +1786,3 @@ def ago(ts: float, now: Callable[[], float] = time.time) -> str:
     if s < 2 * 86400:
         return "yesterday"
     return f"{s // 86400}d ago" if s < 30 * 86400 else time.strftime("%Y-%m-%d", time.localtime(ts))
-
-
-def duration(seconds: float) -> str:
-    s = int(seconds)
-    return f"{s}s" if s < 60 else f"{s // 60}m {s % 60:02d}s" if s < 3600 else f"{s // 3600}h {s % 3600 // 60:02d}m"

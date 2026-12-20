@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from fakes import FakeResponses, call, say
-from freehand import live, session
+from freehand import live, session, ui
 from repl_driver import wait_until
 from test_server import Client
 
@@ -90,7 +90,7 @@ def test_cli_resumes_live_but_honors_explicit_local_mode(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon, 'read_state', lambda: {'url': 'http://127.0.0.1:1234', 'token': ''})
     monkeypatch.setattr(daemon, 'ping', lambda _: {'busy': False})
     monkeypatch.setattr(live, 'run', lambda directory, first, state: 23 if directory == d else 42)
-    monkeypatch.setattr(live.ui.Interactive, 'run', lambda self: 25)
+    monkeypatch.setattr(ui.Interactive, 'run', lambda self: 25)
     assert cli.main(['--resume', d.name]) == 23
     assert cli.main(['--local', '--resume', d.name]) == 25
     assert cli.main(['--live', '--resume', 'missing-session']) == 2
@@ -165,7 +165,7 @@ def test_explicit_resume_never_sends_a_first_message_to_a_new_session(tmp_path, 
     root = session.sessions_dir()
     for name in ('ambiguous-first', 'ambiguous-second'):
         (root / name).mkdir(parents=True)
-    monkeypatch.setattr(live.ui.Interactive, 'run', lambda self: pytest.fail('started a different local session'))
+    monkeypatch.setattr(ui.Interactive, 'run', lambda self: pytest.fail('started a different local session'))
     monkeypatch.setattr(live, 'run', lambda *args: pytest.fail('started a different shared session'))
     assert cli.main([*options, '--resume', wanted, 'continue here']) == 2
     error = capsys.readouterr().err

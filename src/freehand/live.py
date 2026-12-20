@@ -10,8 +10,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from freehand import daemon, ui
+from freehand import daemon
 from freehand.live_screen import Screen
+from freehand.terminal_commands import ALIASES, COMMANDS
+from freehand.terminal_text import clean
 
 
 def events(stream: http.client.HTTPResponse) -> Iterator[dict]:
@@ -124,7 +126,7 @@ class Connection:
 
 def local_only(message: str) -> bool:
     command = message.split(maxsplit=1)[0]
-    return message.startswith('!') or (command != '/stop' and (command in ui.COMMANDS or command in ui.ALIASES))
+    return message.startswith('!') or (command != '/stop' and (command in COMMANDS or command in ALIASES))
 
 
 def run(directory: Path, first: str | None, state: dict | None) -> int:
@@ -178,7 +180,7 @@ def run(directory: Path, first: str | None, state: dict | None) -> int:
                 try:
                     connection.send(message)
                 except RequestRejected as exc:
-                    print(ui.clean(str(exc)))
+                    print(clean(str(exc)))
                     draft = message
                 except (OSError, http.client.HTTPException):
                     print('未确认发送结果，请先核对会话。不会自动重发。')

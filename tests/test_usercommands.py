@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 from rich.console import Console
 
-from freehand import hooks, session, ui, usercommands
+from freehand import headless, hooks, session, usercommands
 from freehand.runtime import agent as rt, auth
 
 
@@ -47,7 +47,7 @@ def test_run_headless_uses_session_workdir_for_hooks_renderer_and_commands(tmp_p
         "submit",
         lambda self, text, images=None, **_: (seen.setdefault("submitted", text), ("replied", "ok"))[1],
     )
-    rc, summary = ui.run_headless(session_dir, console=Console(file=io.StringIO()), message="/greet world")
+    rc, summary = headless.run_headless(session_dir, console=Console(file=io.StringIO()), message="/greet world")
     assert rc == 0 and summary == "ok"
     assert seen["hook_cwd"] == project
     assert seen["submitted"] == "Say hello to world"

@@ -16,7 +16,7 @@ from rich.console import Console
 
 from fakes import FakeResponses, call, developer_texts, load_runtime, make_session, say, transcript
 from repl_driver import Driver, wait_until
-from freehand import cli, session, ui
+from freehand import cli, session, terminal_render, ui
 from freehand.runtime import agent as runtime, progress
 
 
@@ -258,7 +258,8 @@ def test_live_commands_fold_into_one_summary_line_and_thinking_stays_out():
     assert failed[0].startswith(" │    $ pytest -q") and failed[0].endswith("exit 1 · 2.0s")
     assert failed[1] == " │      boom"
     assert out.index("ran 1 shell command") < out.index("Done.")
-    assert ui.command_kind("rg -n foo src") == "search" and ui.command_kind("python3 x.py") == "run"
+    assert terminal_render.command_kind("rg -n foo src") == "search"
+    assert terminal_render.command_kind("python3 x.py") == "run"
 
 
 @pytest.mark.parametrize("command, kind", [
@@ -269,7 +270,7 @@ def test_live_commands_fold_into_one_summary_line_and_thinking_stays_out():
     ("sed -n 1,5p f.py", "run"), ("ls -la", "list"),
 ])
 def test_a_command_that_writes_a_file_is_not_summed_up_as_reading_it(command, kind):
-    assert ui.command_kind(command) == kind
+    assert terminal_render.command_kind(command) == kind
 
 
 # ---- REPL and CLI ------------------------------------------------------------------------------------------------------- #

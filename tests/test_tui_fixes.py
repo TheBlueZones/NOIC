@@ -26,7 +26,7 @@ from rich.console import Console
 from rich.text import Text
 
 from fakes import FakeResponses, call, say
-from freehand import inputs, model_lists, session, shell_commands, style, tui, ui
+from freehand import headless, inputs, model_lists, session, shell_commands, style, tui, ui
 from freehand.runtime import agent as runtime
 from repl_driver import Driver, wait_until
 
@@ -662,7 +662,7 @@ def test_the_headless_summary_is_one_line_the_terminal_wraps(tmp_path):
         session.save_setting("api_base", srv.url)
         d = session.create(tmp_path, interactive=False)
         buf = io.StringIO()
-        ui.run_headless(d, console=Console(file=buf, width=60, force_terminal=False), message="go")
+        headless.run_headless(d, console=Console(file=buf, width=60, force_terminal=False), message="go")
     finally:
         srv.close()
     last = [line for line in buf.getvalue().splitlines() if "session " in line]

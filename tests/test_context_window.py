@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from fakes import FakeAuth, FakeResponses, call, developer_texts, say, load_runtime, make_session, send_json, transcript
-from freehand import session, ui
+from freehand import session, terminal_render
 from freehand.runtime import providers
 from test_runtime import serve
 
@@ -157,7 +157,7 @@ def test_status_bar_shows_used_over_window(tmp_path):
     agent = load_runtime(h).Agent(h)
     agent.start()
     agent.meta["last_context_tokens"] = 450000
-    assert "context 450.0K/500.0K (90%)" in ui.status_text(agent)
+    assert "context 450.0K/500.0K (90%)" in terminal_render.status_text(agent)
 
 
 def test_every_current_claude_model_through_a_gateway_has_its_window():

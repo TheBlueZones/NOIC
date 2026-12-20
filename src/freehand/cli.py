@@ -571,9 +571,10 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
               resume: str | None = None) -> int:
     """Headless: one task, activity on stderr, the model's final reply on stdout. With *cont* or *resume* the
     task is the next message of an earlier session; `-` reads the task from standard input."""
-    from rich.console import Console
+    from freehand import session, usercommands
+    from freehand.headless import run_headless
+    from freehand.terminal_commands import COMMANDS
 
-    from freehand import session, ui, usercommands
     if task.strip() == "-":
         task = sys.stdin.read()
     if not task.strip():
@@ -591,15 +592,14 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
             d = found[0]["path"]
         else:
             print("No earlier session in this directory; starting a new one.", file=sys.stderr)
-    console = Console(stderr=True, highlight=False)
     json_out = sys.stdout if as_json else None
     if d is not None:
         bound = [k for k in ("provider", "api_base", "api_key_env") if k in overrides]
         if bound:                                    # a session keeps the API it was started with
             flags = ", ".join("--" + k.replace("_", "-") for k in bound)
             print(f"Ignored for a resumed session: {flags}.", file=sys.stderr)
-        rc, summary = ui.run_headless(d, console=console, json_out=json_out, message=task.strip(),
-                                      overrides={k: v for k, v in overrides.items() if k not in bound})
+        rc, summary = run_headless(d, json_out=json_out, message=task.strip(),
+                                   overrides={k: v for k, v in overrides.items() if k not in bound})
     else:
         trusted = session.trust(cwd) is True
         if not trusted and (session.project_files(cwd) or session.skills(cwd) != session.skills(cwd, project=False)):
@@ -619,10 +619,10 @@ def run_print(task: str, cwd: Path, overrides: dict[str, Any], as_json: bool = F
             return 2
         # a slash command that is a message (yours, a trusted project's, a skill, /init, /review) is sent as the
         # text it stands for, as the terminal sends it
-        task = usercommands.expand(cwd, task.strip(), project=trusted, taken=ui.COMMANDS) or task.strip()
+        task = usercommands.expand(cwd, task.strip(), project=trusted, taken=COMMANDS) or task.strip()
         (d / "task.md").write_text(session.context_block(cwd, project=trusted)
                                    + task + "\n", encoding="utf-8")
-        rc, summary = ui.run_headless(d, console=console, json_out=json_out)
+        rc, summary = run_headless(d, json_out=json_out)
     if summary:
         # the answer is what stdout is for: `x=$(noic -p ...)` must not take an error for one
         print(summary, file=sys.stdout if rc == 0 else sys.stderr)
@@ -690,7 +690,7 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
     if not sys.stdin.isatty():
         print("The interactive session needs a terminal; use `noic -p \"<task>\"` for scripts.", file=sys.stderr)
         return 2
-    from freehand import session, ui
+    from freehand import session
     d = pick_session(cwd, args.resume or None, args.cont) if (args.cont or args.resume is not None) else None
     resumed = d is not None
     if d is None and args.resume:
@@ -717,6 +717,7 @@ def run_interactive(cwd: Path, args: argparse.Namespace, overrides: dict[str, An
                 state = None
         if share or state:
             return live.run(d, getattr(args, "first", None), state)
+    from freehand import ui
     app = ui.Interactive(d, cwd, first=getattr(args, "first", None), overrides=overrides)
     if resumed:
         bound = [k for k in ("provider", "api_base", "api_key_env") if k in overrides]
