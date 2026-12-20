@@ -4,6 +4,9 @@ mod baseline;
 #[cfg(target_os = "macos")]
 #[path = "mac_accessibility.rs"]
 mod mac_accessibility;
+#[cfg(target_os = "macos")]
+#[path = "mac_input.rs"]
+mod mac_input;
 #[path = "ripple.rs"]
 mod ripple;
 mod tour;
@@ -86,6 +89,24 @@ impl App {
         assert_eq!(self.probe.settings["api_base"], fake);
         if std::env::var_os("NOIC_UI_TOUR").is_some() {
             return self.tour(ctx, &dir);
+        }
+        #[cfg(target_os = "macos")]
+        if self.probe.step == 1
+            && std::env::var_os("NOIC_APPKIT_CONTROLS").is_some()
+            && !self.probe.tour.text_input.done()
+        {
+            assert!(self.chat.state.is_null() && self.chat.messages.is_empty());
+            if !ctx.memory(|m| m.has_focus(egui::Id::new("input-message"))) {
+                self.focus_chat();
+                return;
+            }
+            if self.probe.tour.text_input.advance(&self.draft.text) {
+                self.draft.text.clear();
+                self.reset_draft_history();
+                self.local.flush(&self.draft.text);
+                std::fs::write(std::path::Path::new(&dir).join("appkit-text"), b"ok").unwrap();
+            }
+            return;
         }
         let drawing = self.chat.messages.iter().find_map(|m| match m {
             Message::Assistant(_, parts) => parts.iter().find_map(|p| match p {

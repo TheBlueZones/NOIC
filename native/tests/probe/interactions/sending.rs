@@ -362,3 +362,36 @@ fn a_return_intended_for_connection_help_cannot_send_on_login() {
     assert_eq!(app.draft.text, "登录后再决定");
     assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
 }
+
+#[test]
+fn appkit_preedit_replacement_and_commit_preserve_chinese_text_without_early_submission() {
+    use egui::ImeEvent::{Commit, Disabled, Enabled, Preedit};
+    for split in [false, true] {
+        let ctx = Context::default();
+        let (mut app, rx, _tx, _dir) = test_app(&ctx);
+        app.home = json!({"ready":true});
+        app.focus_chat();
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![Event::Text("答复 ".into())]);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::Ime(Enabled), Event::Ime(Preedit("ni".into()))],
+        );
+        assert_eq!(app.draft.text, "答复 ni");
+        frame(&ctx, &mut app, vec![Event::Ime(Preedit("nihao".into()))]);
+        assert_eq!(app.draft.text, "答复 nihao");
+        // Winit on macOS clears the marked range just before committing the candidate.
+        let mut changes = vec![Event::Ime(Disabled)];
+        if split {
+            frame(&ctx, &mut app, std::mem::take(&mut changes));
+        }
+        changes.push(Event::Ime(Commit("你好，世界".into())));
+        changes.push(key(Key::Enter, Modifiers::NONE));
+        frame(&ctx, &mut app, changes);
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.draft.text, "答复 你好，世界");
+        assert!(app.pending.is_none());
+        assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
+    }
+}

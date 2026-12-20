@@ -78,7 +78,8 @@ def gui_results(tmp_path):
         "private log\nbundled terminal → native → terminal: same session, both directions OK\n"
         "AppKit accessibility: composer, open search, search field, close search, return OK\n"
         "AppKit accessibility: reply status and value OK\n"
-        "AppKit accessibility: quote, focused reply, remove OK\n" + "".join(
+        "AppKit accessibility: quote, focused reply, remove OK\n"
+        "AppKit text input: preedit, Chinese commit, no send OK\n" + "".join(
             f"{theme}: working copies, split, canvas, code, composer and replay OK\n"
             f"{theme}: chat, diagrams, archive/restore, editor, staging and commit dialog OK\n"
             for theme in ("dark", "light")), encoding="utf-8")
@@ -126,6 +127,7 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     assert report["safari"] == SAFARI
     assert report["desktop"]["terminalHandoff"] == "bidirectional"
     assert report["desktop"]["terminalClient"] == "bundled"
+    assert report["desktop"]["appkitTextInput"] == ["preedit", "chineseCommit", "returnDidNotSend"]
     assert report["desktop"]["appkitAccessibility"] == [
         "composer", "openSearch", "searchField", "closeSearch", "returnToComposer", "replyStatus",
         "quote", "replyFocus", "removeQuote"]
@@ -302,6 +304,16 @@ def test_require_the_mac_accessibility_adapter_to_complete_each_interaction(tmp_
     window.write_text(missing, encoding="utf-8")
     with pytest.raises(ValueError, match=issue):
         receipt.desktop_results(tmp_path, tmp_path / "build")
+
+
+def test_mac_report_requires_a_complete_text_input_check_and_redacts_preedit_text(tmp_path):
+    gui_results(tmp_path)
+    window = tmp_path / "noic-window.txt"
+    missing = window.read_text(encoding="utf-8").replace("AppKit text input: preedit, Chinese commit, no send OK", "")
+    window.write_text(missing + "NOIC text input marked\nNOIC text input private\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="text input"):
+        receipt.desktop_results(tmp_path, tmp_path / "build")
+    assert receipt.annotations(tmp_path) == ["text input marked"]
 
 
 def test_a_fresh_reader_must_restore_the_saved_attachment_not_only_open_the_shelf(tmp_path):

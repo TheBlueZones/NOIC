@@ -102,6 +102,8 @@ def main():
                         assert (home / "appkit-controls").read_bytes() == b"ok"
                         print("AppKit accessibility: composer, open search, search field, close search, return OK",
                               flush=True)
+                        assert (home / "appkit-text").read_bytes() == b"ok"
+                        print("AppKit text input: preedit, Chinese commit, no send OK", flush=True)
                         assert (home / "appkit-status").read_bytes() == b"ok"
                         print("AppKit accessibility: reply status and value OK", flush=True)
                         assert (home / "appkit-quote").read_bytes() == b"ok"

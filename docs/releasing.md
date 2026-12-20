@@ -21,6 +21,11 @@ from the signing runner. AppKit opens and closes search, reads the completion st
 checks the reply field has focus and removes the quote using accessibility actions. A person using
 VoiceOver can also check speech timing and pronunciation on their own setup.
 
+The text input probe sends marked text and a Chinese candidate to the test window's AppKit text client.
+It adds Return to the same egui input batch as the AppKit commit. Both the exact committed text and the
+absence of a sent message are required. The probe leaves the system keyboard layout alone. Check candidate
+selection and correction with a physical keyboard and the user's preferred input method separately.
+
 A second Mac checks the candidate against its receipt, signs it when configured, unpacks the final archive
 outside the checkout, verifies its binaries and launches the actual app in three fresh profiles. The receipt's
 `window.samples` records observed window and service startup times, then memory after two seconds. A separate

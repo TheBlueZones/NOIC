@@ -369,7 +369,7 @@ def test_native_mac_pipeline_accounts_for_deferred_cases_and_runs_real_windows_w
     package = job(flow, "package")
     assert "branches: [noic-freehand-style]" in flow
     for probe in ("window.py", "paste.py", "multiwindow.py", "probe/tour.rs", "probe/window.rs",
-                  "probe/mac_paste.rs", "probe/mac_accessibility.rs", "probe/draft_race.rs"):
+                  "probe/mac_paste.rs", "probe/mac_accessibility.rs", "probe/mac_input.rs", "probe/draft_race.rs"):
         assert f"'native/tests/{probe}'" in flow.split("workflow_dispatch:")[0]
     assert "tests/test_mac_signing.py" in package and "tests/test_mac_receipt.py" in package
     assert '--junitxml="$RUNNER_TEMP/noic-pytest.xml"' in package

@@ -8,6 +8,8 @@ mod race;
 
 #[derive(Default)]
 pub(in crate::app) struct Tour {
+    #[cfg(target_os = "macos")]
+    pub(super) text_input: mac_input::Stage,
     next: usize,
     skipped: usize,
     clicks: usize,
@@ -71,6 +73,16 @@ impl Tour {
                         | Event::MouseWheel { .. }
                 )
             });
+        }
+        // Deliver Return in the very same input batch as the real AppKit commit.
+        #[cfg(target_os = "macos")]
+        if input
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Ime(egui::ImeEvent::Commit(_))))
+            && self.text_input.confirm()
+        {
+            self.press_key(Key::Enter);
         }
         input.events.append(&mut self.events);
         input.dropped_files.append(&mut self.drops);

@@ -79,6 +79,7 @@ CAPTURES = ("home chat studio editor git confirm reply split canvas renamed code
 def expected_desktop() -> dict:
     return {"appkitAccessibility": ["composer", "openSearch", "searchField", "closeSearch", "returnToComposer",
                                     "replyStatus", "quote", "replyFocus", "removeQuote"],
+            "appkitTextInput": ["preedit", "chineseCommit", "returnDidNotSend"],
             "terminalHandoff": "bidirectional", "terminalClient": "bundled", **{theme: {
         "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
         "drafts": {"writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True,
@@ -100,6 +101,7 @@ def desktop_results(temp: Path, build: Path) -> dict:
             "Missing AppKit accessibility round trip")
     require("AppKit accessibility: reply status and value OK" in window, "Missing AppKit reply status")
     require("AppKit accessibility: quote, focused reply, remove OK" in window, "Missing AppKit quote interaction")
+    require("AppKit text input: preedit, Chinese commit, no send OK" in window, "Missing AppKit text input check")
     require("Private AppKit pasteboard" in paste, "Missing isolated macOS pasteboard")
     for theme in ("dark", "light"):
         require(f"{theme}: working copies, split, canvas, code, composer and replay OK" in window,
@@ -155,7 +157,7 @@ def collect(package: Path) -> None:
     message = (f"Python {py['passed']} passed, Rust {rust['passed']} passed "
                f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64. "
                f"Verified Safari {report['safari']['version']}, AppKit controls and quote focus, terminal, "
-               f"pasteboard, six concurrent writers and "
+               f"Chinese text input, pasteboard, six concurrent writers and "
                f"{2 * len(CAPTURES)} window captures.")
     print(f"::notice title=NOIC tests::{message}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -272,6 +274,9 @@ def annotations(folder: Path) -> list[str]:
             controls = re.findall(r"^NOIC (accessibility step [1-4])$", log, re.M)
             if controls:
                 notes.add(controls[-1])
+            composition = re.findall(r"^NOIC (text input (?:started|marked|replaced|committed))$", log, re.M)
+            if composition:
+                notes.add(composition[-1])
             for panel in ("window", "card"):
                 stages = re.findall(rf"^NOIC ({panel} step [0-9]{{1,2}} capture=(?:true|false) loading=(?:true|false)"
                                     r" posting=(?:true|false) busy=(?:true|false))$", log, re.M)

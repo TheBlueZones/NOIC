@@ -17,6 +17,7 @@ on:
       - 'native/tests/probe/tour.rs'
       - 'native/tests/probe/mac_paste.rs'
       - 'native/tests/probe/mac_accessibility.rs'
+      - 'native/tests/probe/mac_input.rs'
   workflow_dispatch:
 
 permissions:
