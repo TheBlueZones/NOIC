@@ -90,9 +90,21 @@ def idle(first, last, elapsed):
             'idle_rss_mib': last['rss_mib'], 'client_rss_mib': last['ui_mib']}
 
 
-def sample(pid, daemon):
+def sample(pid, daemon, *, proc=Path('/proc')):
     rows = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,rss=,time='], text=True, env={'LC_ALL': 'C'})
-    return process_sample(rows, pid, daemon), time.perf_counter()
+    result = process_sample(rows, pid, daemon)
+    if sys.platform == 'linux':
+        # Linux ps rounds down to seconds. Our short sample windows need user + kernel ticks for just this tree.
+        ticks = 0
+        try:
+            for member in result['pids']:
+                # Field 2 is an arbitrary process name, which may itself contain a closing parenthesis.
+                fields = (proc / str(member) / 'stat').read_bytes().rpartition(b') ')[2].split()
+                ticks += int(fields[11]) + int(fields[12])
+        except (OSError, IndexError, ValueError) as exc:
+            raise RuntimeError('Could not sample CPU time for a client or service process') from exc
+        result['cpu_s'] = ticks / os.sysconf('SC_CLK_TCK')
+    return result, time.perf_counter()
 
 
 def summary(runs):

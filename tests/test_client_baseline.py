@@ -27,6 +27,25 @@ def test_process_sample_includes_detached_daemon_and_only_our_descendants():
         baseline.process_sample(rows, 42, 105)
 
 
+def test_linux_cpu_samples_include_fractional_seconds_and_exclude_waited_children(tmp_path, monkeypatch):
+    monkeypatch.setattr(baseline.sys, 'platform', 'linux')
+    monkeypatch.setattr(baseline.os, 'sysconf', lambda name: 100)
+    monkeypatch.setattr(baseline.subprocess, 'check_output',
+                        lambda *a, **kw: '42 1 2048 00:00:00\n46 42 1024 00:00:00\n99 1 8192 00:00:00')
+    for pid, ticks in [(42, '13 6'), (46, '2 3')]:
+        folder = tmp_path / str(pid)
+        folder.mkdir()
+        # A name can include parentheses, spaces and non-UTF-8 bytes. Child ticks must not be counted again.
+        (folder / 'stat').write_bytes(f'{pid} (Long ) '.encode() + b'\xff) S ' + b'0 ' * 10 +
+                                      f'{ticks} 400 800 5 7 9\n'.encode())
+    sample, _ = baseline.sample(42, None, proc=tmp_path)
+    assert sample['cpu_s'] == pytest.approx(.24)
+    assert sample['pids'] == {42, 46}
+    (tmp_path / '46/stat').unlink()
+    with pytest.raises(RuntimeError, match='CPU'):
+        baseline.sample(42, None, proc=tmp_path)
+
+
 def test_idle_cpu_uses_elapsed_time_not_lifetime_cpu():
     sample = {'rss_mib': 12, 'ui_mib': 8, 'cpu_s': 4.0}
     values = baseline.idle(sample, dict(sample, cpu_s=4.2), 2)
