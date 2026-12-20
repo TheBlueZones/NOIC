@@ -26,7 +26,7 @@ from rich.console import Console
 from rich.text import Text
 
 from fakes import FakeResponses, call, say
-from freehand import inputs, session, style, tui, ui
+from freehand import inputs, session, shell_commands, style, tui, ui
 from freehand.runtime import agent as runtime
 from repl_driver import Driver, wait_until
 
@@ -116,14 +116,14 @@ def test_ctrl_o_shows_a_running_command_whole_with_every_line_of_a_heredoc():
 def test_your_own_command_streams_its_output_to_the_screen(tmp_path):
     chunks: list[bytes] = []
     box = []
-    t = threading.Thread(target=lambda: box.append(inputs.run_shell(
+    t = threading.Thread(target=lambda: box.append(shell_commands.run(
         "echo first; sleep 1; echo second", tmp_path, output=chunks)), daemon=True)
     t.start()
-    wait_until(lambda: "first" in inputs.shown_so_far(chunks), what="the first line, before the end")
+    wait_until(lambda: "first" in shell_commands.shown_so_far(chunks), what="the first line, before the end")
     assert box == []
     t.join(10)
-    assert box[0][0] == 0 and inputs.shown_so_far(chunks).split() == ["first", "second"]
-    assert inputs.shown_so_far([b"50%\r75%\r100%\ndone\n"]) == "100%\ndone\n"   # a progress bar as it stands
+    assert box[0][0] == 0 and shell_commands.shown_so_far(chunks).split() == ["first", "second"]
+    assert shell_commands.shown_so_far([b"50%\r75%\r100%\ndone\n"]) == "100%\ndone\n"   # a progress bar as it stands
 
     tail = ["one", "two"]
     with create_pipe_input() as inp:

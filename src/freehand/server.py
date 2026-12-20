@@ -33,8 +33,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
 
-from freehand import (__version__, attachments, connections, export, mcp, modelicons, session, ui, usercommands,
-                      workbench)
+from freehand import (__version__, attachments, connections, export, mcp, modelicons, presentation, session,
+                      usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.conversation_search import SearchCache
 from freehand.html_preview import HTML_FILES, HTMLPreviews
@@ -626,14 +626,14 @@ class Hub:
                 "home": str(Path.home()), "sessions": rows,
                 "image_input_max": attachments.INPUT_MAX, "image_max_bytes": attachments.budget(fresh),
                 "model": fresh.get("model"), "reasoning_effort": fresh.get("reasoning_effort"),
-                "models_scope": ui.models_scope(fresh), "service": ui.service_text(fresh),
+                "models_scope": presentation.models_scope(fresh), "service": presentation.service_text(fresh),
                 "connection": fresh.get("connection_id") or "current",
                 # An open conversation can still use a different connection from the new-session default.
                 "connection_names": {cid: profile["name"] for cid, profile in settings.get("connections", {}).items()
                                      if isinstance(profile, dict) and isinstance(profile.get("name"), str)},
                 "projects": projects, "projects_total": total, "pinned": pinned,
                 "trust": session.trust(cwd) if cwd else None, "project": session.project_key(cwd) if cwd else None,
-                "efforts": session.model_efforts(fresh), "default_efforts": list(ui.EFFORTS),
+                "efforts": session.model_efforts(fresh), "default_efforts": list(presentation.EFFORTS),
                 "theme": settings.get("web_theme") or "dark",
                 "native_diagram_guide": settings.get("native_diagram_guide") is not False,
                 # not set, the page shows thoughts as text (the terminal, short of room, shows their titles); the
@@ -1164,6 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 cfg = session.new_config(hub.location(query) or hub.cwd, interactive=True)
             try:
+                from freehand import ui
                 self.json(ui.models_reply(cfg))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
@@ -1290,6 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
             c = view(parts[2])
             try:
                 cfg = c.agent.cfg.copy()
+                from freehand import ui
                 self.json(ui.models_reply(cfg))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
@@ -1410,7 +1412,7 @@ class Handler(BaseHTTPRequestHandler):
             # resulting session to the picker before sending content, in case settings change during creation.
             expected = data.get("expected_models_scope")
             if expected is not None:
-                current = ui.models_scope(session.new_config(cwd or hub.cwd, interactive=True))
+                current = presentation.models_scope(session.new_config(cwd or hub.cwd, interactive=True))
                 if expected != current:
                     raise ApiError(409, "The default connection changed. Check the connection before sending again.",
                                    code="connection_changed")

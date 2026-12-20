@@ -25,3 +25,21 @@ def test_background_launcher_does_not_load_the_server_in_the_parent(tmp_path):
         assert json.loads(output.getvalue()) == {"reused": True}
     """)
     assert modules.isdisjoint({"freehand.server", "freehand.control", "prompt_toolkit", "rich.markdown"})
+
+
+def test_session_navigation_and_shell_do_not_load_terminal_renderers(tmp_path):
+    modules = loaded(tmp_path, """
+        from pathlib import Path
+        from freehand import server, session
+
+        session.save_setting("auth", "none")
+        session.save_setting("api_base", "http://127.0.0.1:1")
+        hub = server.Hub(Path.cwd())
+        start = hub.overview(None, include_choices=True)
+        assert start["model"] and start["models_scope"]
+        chat = hub.create(None)
+        assert chat.state()["models_scope"] == start["models_scope"]
+        chat.shell("printf noic", share=False)
+        assert hub.overview(None)["models_scope"] == start["models_scope"]
+    """)
+    assert modules.isdisjoint({"freehand.tui", "prompt_toolkit", "rich", "markdown_it"})

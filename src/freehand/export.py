@@ -497,7 +497,7 @@ def usage(meta: dict[str, Any], zh: bool) -> list[tuple[str, str]]:
 
 
 def context_note(entry: dict[str, Any], zh: bool) -> str:
-    from freehand.ui import compaction_note, edit_note, viewed_note
+    from freehand.presentation import compaction_note, edit_note, viewed_note
 
     if entry["kind"] != "edit":
         if not zh:

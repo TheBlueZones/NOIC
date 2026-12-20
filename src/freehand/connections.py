@@ -134,7 +134,7 @@ def service_preset(name: str, spec: dict) -> dict:
 
 def choice(cid: str, profile: dict) -> dict | None:
     """Only the display fields and an opaque identity. No credentials or endpoint discovery."""
-    from freehand import ui
+    from freehand import presentation
     if not isinstance(profile, dict) or not isinstance(profile.get("name"), str):
         return None
     cfg = profile.get("config")
@@ -147,7 +147,7 @@ def choice(cid: str, profile: dict) -> dict | None:
         return None
     model = cfg.get("model") or session.DEFAULT_MODELS.get(provider)
     return {"id": cid, "name": profile["name"], "model": model if isinstance(model, str) else None,
-            "scope": ui.models_scope({**cfg, "connection_id": cid})}
+            "scope": presentation.models_scope({**cfg, "connection_id": cid})}
 
 
 def overview() -> dict:

@@ -658,7 +658,7 @@ class Workbench:
                              "partial": cut, "owners": owners.get(path.name, [])})
             return {"items": rows, "free": shutil.disk_usage(auth.home()).free}
         if action in ("usage", "tasks"):
-            from freehand import ui                 # here, not at the top: ui is heavy and imports half the package
+            from freehand import presentation
             rows = []
             folders: dict[str, list[dict]] = {}
             resolved: dict[str, str] = {}
@@ -682,11 +682,11 @@ class Workbench:
                             resolved[folder] = ""
                     if resolved[folder]:
                         folders.setdefault(resolved[folder], []).append(row)
-                service = ui.service_text(config, str(meta.get("auth") or ""))
+                service = presentation.service_text(config, str(meta.get("auth") or ""))
                 row.update({"updated": s["updated"], "cost": meta.get("cost_usd", 0),
                             "cost_known": meta.get("cost_known", True), "model": config.get("model", ""),
                             # a plan is not billed by the token: its cost is what the same use would cost by key
-                            "service": service, "plan": service in ui.PLAN_SERVICES,
+                            "service": service, "plan": service in presentation.PLAN_SERVICES,
                             "input": meta.get("input_tokens", 0), "output": meta.get("output_tokens", 0),
                             "status": state, "seen": seen.get(s["id"], 0),
                             "summary": str(ended.get("summary") or "") if outcome == state else ""})
