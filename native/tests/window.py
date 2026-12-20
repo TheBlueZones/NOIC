@@ -35,8 +35,10 @@ def exercise_peer(exe, root, home, env):
         while not signal.is_file() or not signal.read_text():
             assert process.poll() is None and time.monotonic() < deadline, "desktop never became ready"
             time.sleep(0.1)
-        env = {**env, "PYTHONPATH": str(ROOT / "src"), "TERM": "xterm-256color"}
-        terminal = Pty(["--resume", signal.read_text()], root, env)
+        # The handoff should fail if the shipped CLI or any of its terminal-only dependencies is missing.
+        cli = (ROOT / "build/native-resources/core/noic").resolve(strict=True)
+        env = {**env, "HOME": str(root), "TERM": "xterm-256color"}
+        terminal = Pty(["--resume", signal.read_text()], root, env, executable=cli)
         try:
             terminal.wait_for("共享模式")
             terminal.send("from terminal\r")
@@ -91,7 +93,7 @@ def main():
                     if os.environ.get("NOIC_WINDOW_COMPACT"):
                         env["NOIC_WINDOW_COMPACT"] = "1"
                     exercise_peer(exe, root, home, env)
-                    print("terminal → native → terminal: same session, both directions OK", flush=True)
+                    print("bundled terminal → native → terminal: same session, both directions OK", flush=True)
                 else:
                     if sys.platform == "darwin":
                         env["NOIC_APPKIT_CONTROLS"] = "1"

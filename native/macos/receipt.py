@@ -78,7 +78,7 @@ CAPTURES = ("home chat studio editor git confirm reply split canvas renamed code
 
 def expected_desktop() -> dict:
     return {"appkitAccessibility": ["composer", "openSearch", "searchField", "closeSearch", "returnToComposer"],
-            "terminalHandoff": "bidirectional", **{theme: {
+            "terminalHandoff": "bidirectional", "terminalClient": "bundled", **{theme: {
         "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
         "drafts": {"writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True, "messages": 0},
         "checks": ["chat", "diagrams", "archiveRestore", "editor", "staging", "commitDialog", "workingCopies",
@@ -92,7 +92,8 @@ def desktop_results(temp: Path, build: Path) -> dict:
     window = (temp / "noic-window.txt").read_text(encoding="utf-8", errors="replace").splitlines()
     paste = (temp / "noic-paste.txt").read_text(encoding="utf-8", errors="replace").splitlines()
     concurrent = (temp / "noic-multiwindow.txt").read_text(encoding="utf-8", errors="replace").splitlines()
-    require("terminal → native → terminal: same session, both directions OK" in window, "Missing terminal handoff")
+    require("bundled terminal → native → terminal: same session, both directions OK" in window,
+            "Missing bundled terminal handoff")
     require("AppKit accessibility: composer, open search, search field, close search, return OK" in window,
             "Missing AppKit accessibility round trip")
     require("Private AppKit pasteboard" in paste, "Missing isolated macOS pasteboard")

@@ -15,13 +15,20 @@ from pathlib import Path
 
 
 class Pty:
-    def __init__(self, args: list[str], cwd: Path, env: dict[str, str], cols: int = 100, rows: int = 30) -> None:
+    def __init__(self, args: list[str], cwd: Path, env: dict[str, str], cols: int = 100, rows: int = 30,
+                 *, executable: Path | None = None) -> None:
+        command = [executable] if executable is not None else [sys.executable, "-m", "freehand"]
         master, slave = os.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        try:
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+            self.proc = subprocess.Popen([*command, *args], cwd=cwd, env=env, stdin=slave, stdout=slave,
+                                         stderr=slave, start_new_session=True, close_fds=True)
+        except BaseException:
+            os.close(master)
+            raise
+        finally:
+            os.close(slave)
         self.master = master
-        self.proc = subprocess.Popen([sys.executable, "-m", "freehand", *args], cwd=cwd, env=env, stdin=slave,
-                                     stdout=slave, stderr=slave, start_new_session=True, close_fds=True)
-        os.close(slave)
         self._buf = bytearray()
         self._lock = threading.Lock()
         threading.Thread(target=self._read, daemon=True).start()

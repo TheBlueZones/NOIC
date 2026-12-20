@@ -71,7 +71,7 @@ def test_packaged_cases_must_be_the_ones_that_were_deferred(tmp_path):
 
 def gui_results(tmp_path):
     (tmp_path / "noic-window.txt").write_text(
-        "private log\nterminal → native → terminal: same session, both directions OK\n"
+        "private log\nbundled terminal → native → terminal: same session, both directions OK\n"
         "AppKit accessibility: composer, open search, search field, close search, return OK\n" + "".join(
             f"{theme}: working copies, split, canvas, code, composer and replay OK\n"
             f"{theme}: chat, diagrams, archive/restore, editor, staging and commit dialog OK\n"
@@ -117,6 +117,7 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     assert report["run"] == "1729" and report["commit"] == "a" * 40
     assert report["python"]["passed"] == 3 and report["rust"]["passed"] == 2
     assert report["desktop"]["terminalHandoff"] == "bidirectional"
+    assert report["desktop"]["terminalClient"] == "bundled"
     assert report["desktop"]["appkitAccessibility"] == [
         "composer", "openSearch", "searchField", "closeSearch", "returnToComposer"]
     for theme in ("dark", "light"):
@@ -208,7 +209,7 @@ def test_timeout_locations_only_record_last_safe_window_transition(tmp_path):
 
 
 @pytest.mark.parametrize("missing", ["handoff", "paste", "light", "dark", "capture", "png", "report", "accessibility",
-                                     "multiwindow", "storage", "copy"])
+                                     "multiwindow", "storage", "copy", "bundled"])
 def test_mac_report_requires_the_private_pasteboard_and_all_native_views(tmp_path, monkeypatch, missing):
     package = make_candidate(tmp_path, monkeypatch)
     if missing == "report":
@@ -229,7 +230,8 @@ def test_mac_report_requires_the_private_pasteboard_and_all_native_views(tmp_pat
         else:
             shot.unlink()
     else:
-        log = tmp_path / ("noic-window.txt" if missing in ("dark", "handoff", "accessibility") else "noic-paste.txt")
+        window = missing in ("dark", "handoff", "accessibility", "bundled")
+        log = tmp_path / ("noic-window.txt" if window else "noic-paste.txt")
         key = {"paste": "Private AppKit pasteboard", "handoff": "same session"}.get(missing, missing)
         log.write_text(log.read_text(encoding="utf-8").replace(key, "unverified"), encoding="utf-8")
     with pytest.raises(ValueError):
