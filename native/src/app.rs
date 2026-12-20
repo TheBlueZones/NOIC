@@ -1211,6 +1211,9 @@ impl App {
                                                                 &mut self.markdown,
                                                                 body,
                                                                 hit,
+                                                                |start, y, lines| {
+                                                                    window.paragraph(i, n, start, y, lines)
+                                                                },
                                                             )
                                                         });
                                                         regions.push(block.response.rect);

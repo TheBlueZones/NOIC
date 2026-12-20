@@ -97,7 +97,7 @@ mod tests {
         let text = "前言 [A short **heading** for a longer linked section about Z](one.md) 完 [B](two.md).";
         ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                super::super::markdown(ui, &mut Default::default(), text, None)
+                super::super::markdown(ui, &mut Default::default(), text, None, |_, _, _| {})
             });
         })
     }

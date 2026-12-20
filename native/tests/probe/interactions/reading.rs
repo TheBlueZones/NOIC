@@ -251,6 +251,7 @@ fn heading_and_bold_use_an_emphasis_face_while_inline_code_keeps_its_monospace_f
                     &mut CommonMarkCache::default(),
                     "## 核对结果\n\n当前 **状态** 是 `queued`。",
                     None,
+                    |_, _, _| {},
                 );
             });
         });
@@ -273,5 +274,88 @@ fn heading_and_bold_use_an_emphasis_face_while_inline_code_keeps_its_monospace_f
         assert_ne!(section("状态").family, section("当前 ").family);
         assert_eq!(section("核对结果").family, section("状态").family);
         assert_eq!(section("queued").family, egui::FontFamily::Monospace);
+    }
+}
+
+#[test]
+fn changing_the_window_width_keeps_the_paragraph_being_read_in_a_long_answer() {
+    let ctx = Context::default();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    let answer = (0..60)
+        .map(|i| {
+            format!(
+                "Section {i:02}\n\n{}\n\n",
+                "A delivery may arrive at a different time. ".repeat(6)
+            )
+        })
+        .collect::<String>();
+    let report = demo(json!([
+        {"type":"user","n":0,"text":"Follow the deliveries"},
+        {"type":"assistant","text":answer},
+        {"type":"user","n":1,"text":"The next question"},
+        {"type":"assistant","text":"Latest reply."}
+    ]));
+    tx.send((0, Update::Snapshot(report.clone()))).unwrap();
+    let narrow = vec2(540., 810.);
+    let wide = vec2(1340., 810.);
+    for _ in 0..3 {
+        frame_at(&ctx, &mut app, vec![], narrow);
+    }
+    frame_at(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)], narrow);
+    frame_at(&ctx, &mut app, vec![Event::Text("Section 39".into())], narrow);
+    frame_at(&ctx, &mut app, vec![], narrow);
+    frame_at(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)], narrow);
+    let initial = frame_at(&ctx, &mut app, vec![], narrow).get("Section 39").top();
+    assert!((48.0..300.0).contains(&initial));
+    let still_reading = |app: &mut App, size| {
+        let view = frame_at(&ctx, app, vec![], size);
+        let y = view.get("Section 39").top();
+        assert!((y - initial).abs() < 3., "shifted from {initial} to {y}");
+        assert!(app.navigation.away);
+    };
+    for width in [1340., 820., 711., 650., 565., 540.] {
+        still_reading(&mut app, vec2(width, 810.));
+    }
+    assert!(app.navigate(Action::Open("other".into())));
+    let other = json!({"state":{"id":"other"}, "history":[{"type":"user","text":"Another session"}]});
+    tx.send((1, Update::Snapshot(other))).unwrap();
+    let switched = frame_at(&ctx, &mut app, vec![], wide);
+    assert!(switched.has("Another session") && !switched.has("Section 39"));
+    assert!(app.navigate(Action::Open("s1".into())));
+    tx.send((2, Update::Snapshot(report))).unwrap();
+    for _ in 0..3 {
+        frame_at(&ctx, &mut app, vec![], wide);
+    }
+    still_reading(&mut app, wide);
+    app.navigation.latest = true;
+    let latest = frame_at(&ctx, &mut app, vec![], narrow);
+    assert!(!app.navigation.away && latest.has("Latest reply."));
+    assert!(!latest.has("Section 39"));
+}
+
+#[test]
+fn rewrapping_a_single_long_paragraph_keeps_the_visible_line_in_view() {
+    let ctx = Context::default();
+    let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+    app.sidebar = false;
+    let text = "复核可用时段。Check the **current** delivery window. ".repeat(140);
+    let answer = format!("{text}Arrival marker {text}");
+    app.chat.restore(&demo(json!([
+        {"type":"user", "text":"Read this", "n":0},
+        {"type":"assistant", "text":answer}
+    ])));
+    let size = vec2(1060., 810.);
+    for _ in 0..3 {
+        frame_at(&ctx, &mut app, vec![], size);
+    }
+    frame_at(&ctx, &mut app, vec![key(Key::F, Modifiers::COMMAND)], size);
+    frame_at(&ctx, &mut app, vec![Event::Text("Arrival".into())], size);
+    let top = frame_at(&ctx, &mut app, vec![], size).get("@find-match").top();
+    assert!((72.0..330.0).contains(&top));
+    for width in [558., 705., 1160., 496., 1060.] {
+        let view = frame_at(&ctx, &mut app, vec![], vec2(width, 810.));
+        let y = view.get("@find-match").top();
+        assert!((top - y).abs() <= 26., "match shifted from {top} to {y}");
     }
 }

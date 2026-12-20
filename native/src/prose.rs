@@ -4,6 +4,7 @@ use crate::ripple::palette;
 use eframe::egui::{self, Frame, RichText, Stroke, Ui, vec2};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::sync::Arc;
 
 // A reply can refer to a local picture or an external site. Leave loading to an explicit
 // click and keep the original source untouched for selection, quoting and search.
@@ -49,6 +50,7 @@ pub fn markdown(
     cache: &mut CommonMarkCache,
     source: &str,
     spot: Option<Spot<'_>>,
+    mut observe: impl FnMut(usize, f32, Option<&egui::Galley>),
 ) -> Option<egui::Rect> {
     let mut location = None;
     let common = |ui: &mut Ui, cache: &mut CommonMarkCache, text: &str| {
@@ -85,9 +87,10 @@ pub fn markdown(
         block.push(event);
         if depth == 0 {
             let mut selection = Block::new(spot, source, &span);
+            let mut lines = None;
             let area = ui.push_id(span.start, |ui| {
                 let mut draw = |ui: &mut Ui| {
-                    if prose(ui, &block, &mut selection).is_none() {
+                    if prose(ui, &block, &mut selection, &mut lines).is_none() {
                         // Preserve native link/image handling, lists, alerts and nested Markdown.
                         common(ui, cache, &source[span.clone()]);
                     }
@@ -109,6 +112,7 @@ pub fn markdown(
                     draw(ui);
                 }
             });
+            observe(span.start, area.response.rect.top(), lines.as_deref());
             if let Some(rect) = selection.target(area.response.rect) {
                 location = Some(rect);
             }
@@ -129,11 +133,12 @@ struct Paragraph<'a> {
 }
 
 impl Paragraph<'_> {
-    fn show(self, ui: &mut Ui, selection: &mut Block<'_>, wrap: egui::TextWrapMode) {
+    fn show(self, ui: &mut Ui, selection: &mut Block<'_>, wrap: egui::TextWrapMode) -> Arc<egui::Galley> {
         let (galley, label) = selection.label(ui, self.job, wrap);
         if !self.links.is_empty() {
             links::interact(ui, &galley, label, self.links);
         }
+        galley
     }
 }
 
@@ -158,7 +163,12 @@ fn task_marker(ui: &Ui, response: &egui::Response, done: bool, text: &str) {
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, false, done, text));
 }
 
-fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option<()> {
+fn prose(
+    ui: &mut Ui,
+    events: &[Event<'_>],
+    selection: &mut Block<'_>,
+    lines: &mut Option<Arc<egui::Galley>>,
+) -> Option<()> {
     let p = palette(ui);
     let [Event::Start(tag), content @ .., Event::End(_)] = events else {
         return None;
@@ -326,7 +336,7 @@ fn prose(ui: &mut Ui, events: &[Event<'_>], selection: &mut Block<'_>) -> Option
             ui.add_space(7.);
         }
         _ => {
-            paragraph.show(ui, selection, egui::TextWrapMode::Wrap);
+            *lines = Some(paragraph.show(ui, selection, egui::TextWrapMode::Wrap));
         }
     }
     Some(())
@@ -355,7 +365,7 @@ mod tests {
         let mut cache = CommonMarkCache::default();
         let source = "Before\n\n---\n\n- First\n- [Second](https://example.com)\n\n---\n\nAfter";
         let output = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None));
+            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None, |_, _, _| {}));
         });
         let rows = output
             .shapes
@@ -384,7 +394,7 @@ mod tests {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ripple::centered(ui, 300., |ui| {
                         assert_eq!(ui.available_width(), 300.);
-                        let reply = ui.scope(|ui| markdown(ui, &mut cache, &source, None));
+                        let reply = ui.scope(|ui| markdown(ui, &mut cache, &source, None, |_, _, _| {}));
                         assert!(reply.response.rect.width() <= 301.);
                     });
                 });
@@ -418,10 +428,10 @@ mod tests {
         let p = ripple::style(&ctx, true);
         let mut cache = CommonMarkCache::default();
         let _ = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None));
+            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None, |_, _, _| {}));
         });
         let output = ctx.run(Default::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None));
+            egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, source, None, |_, _, _| {}));
         });
         let lines: Vec<_> = output
             .shapes
@@ -465,7 +475,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut cache = CommonMarkCache::default();
             let output = ctx.run(Default::default(), |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, &source, None));
+                egui::CentralPanel::default().show(ctx, |ui| markdown(ui, &mut cache, &source, None, |_, _, _| {}));
             });
             let mut labels = Vec::new();
             let mut bullets = 0;

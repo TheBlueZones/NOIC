@@ -9,6 +9,17 @@ struct Position {
     in_turn: usize,
     row: usize,
     offset: f32,
+    passage: Option<Passage>,
+}
+
+// Track the source position within a tall answer. A pixel offset alone can skip
+// several screens when a sidebar or a resize changes the wrapping above it.
+#[derive(Clone, Copy)]
+struct Passage {
+    part: usize,
+    start: usize,
+    top: f32,
+    cursor: Option<egui::text::CCursor>,
 }
 
 fn reading_id(chat: &Conversation) -> Option<egui::Id> {
@@ -20,6 +31,7 @@ pub(super) struct Layout {
     // Cumulative heights allow a jump to any message without laying out its predecessors.
     ends: Vec<f32>,
     generation: u64,
+    passage: Option<(usize, Passage)>,
 }
 
 impl Layout {
@@ -27,6 +39,7 @@ impl Layout {
         let reset = self.generation != chat.generation || self.ends.is_empty();
         if reset {
             self.generation = chat.generation;
+            self.passage = None;
             self.ends.clear();
         }
         self.ends.truncate(chat.messages.len());
@@ -51,6 +64,7 @@ impl Layout {
         } else {
             saved.row
         };
+        self.passage = saved.passage.map(|p| (row, p));
         (row < self.ends.len()).then(|| (row, (self.top(row) + saved.offset).max(0.)))
     }
 
@@ -68,8 +82,13 @@ impl Layout {
             in_turn: turn.map_or(0, |t| row - t.start),
             row,
             offset: y - self.top(row),
+            passage: self.passage_at(row),
         };
         ctx.data_mut(|data| data.insert_temp(id, saved));
+    }
+
+    fn passage_at(&self, row: usize) -> Option<Passage> {
+        self.passage.filter(|(i, _)| *i == row).map(|(_, p)| p)
     }
 
     pub(super) fn height(&self) -> f32 {
@@ -92,7 +111,13 @@ impl Layout {
         // Overscan above the first visible row, so scrolling upwards into an as yet unmeasured
         // paragraph reveals its end first. Retain the old top to compensate when its height changes.
         let bottom = (self.height() - viewport.height()).max(0.);
-        let y = viewport.min.y.clamp(0., bottom);
+        // On restore a single tall answer may be much larger than the whole estimated history.
+        // Measure the requested row before clamping an explicit offset inside that answer.
+        let y = if target.is_some() {
+            viewport.min.y.max(0.)
+        } else {
+            viewport.min.y.clamp(0., bottom)
+        };
         let anchor = target.unwrap_or_else(|| self.at(y));
         let first = self.at(y - 180.).min(anchor);
         let origin = ui.next_widget_position().y;
@@ -103,6 +128,12 @@ impl Layout {
             origin,
             anchor,
             anchor_top: self.top(anchor),
+            previous: self
+                .passage_at(anchor)
+                .filter(|_| target.is_none() || y > self.top(anchor)),
+            reading_line: y - self.top(anchor) + 40.,
+            passage: None,
+            reflow: 0.,
             limit: y + viewport.height() + 180.,
             tail: y >= bottom && target.is_none(),
             shift: 0.,
@@ -117,6 +148,10 @@ pub(super) struct Window {
     origin: f32,
     anchor: usize,
     anchor_top: f32,
+    previous: Option<Passage>,
+    reading_line: f32,
+    passage: Option<Passage>,
+    reflow: f32,
     limit: f32,
     tail: bool,
     shift: f32,
@@ -130,7 +165,48 @@ impl Window {
         if index == self.anchor {
             self.shift = y - self.anchor_top;
         }
-        self.tail || index <= self.anchor || y < self.limit + self.shift
+        self.tail || index <= self.anchor || y < self.limit + self.shift + self.reflow
+    }
+
+    pub(super) fn paragraph(
+        &mut self,
+        row: usize,
+        part: usize,
+        start: usize,
+        y: f32,
+        lines: Option<&egui::Galley>,
+    ) {
+        if self.tail || row != self.anchor {
+            return;
+        }
+        let top = y - self.origin - self.anchor_top - self.shift;
+        // Wrapped lines can move by several screens even in a single paragraph. Keep only a
+        // character index from the actual selectable text, never the rendered text or its galley.
+        let position = |cursor: Option<egui::text::CCursor>| {
+            top + cursor.zip(lines).map_or(0., |(c, g)| g.pos_from_cursor(c).top())
+        };
+        let previous = self.previous.filter(|p| (p.part, p.start) == (part, start));
+        if let Some(old) = previous {
+            self.reflow = position(old.cursor) - old.top;
+        }
+        let line = self.reading_line + self.reflow;
+        let cursor = lines
+            .filter(|g| g.rows.len() > 1 && (top..top + g.size().y).contains(&line))
+            .map(|g| {
+                previous
+                    .filter(|p| (p.top - self.reading_line).abs() < 24.)
+                    .and_then(|p| p.cursor)
+                    .unwrap_or_else(|| g.cursor_from_pos(vec2(g.size().x * 0.5, line - top)))
+            });
+        let top = position(cursor);
+        if self.passage.is_none_or(|p| (line - top).abs() < (line - p.top).abs()) {
+            self.passage = Some(Passage {
+                part,
+                start,
+                top,
+                cursor,
+            });
+        }
     }
 
     pub(super) fn measure(&mut self, ui: &Ui, layout: &mut Layout, index: usize) {
@@ -151,8 +227,10 @@ impl Window {
         if gap > 0. {
             ui.add_space(gap);
         }
-        if self.shift.abs() > 0.1 && !self.tail && !revealing {
-            ui.scroll_with_delta(vec2(0., -self.shift));
+        layout.passage = self.passage.map(|p| (self.anchor, p));
+        let correction = self.shift + self.reflow;
+        if correction.abs() > 0.1 && !self.tail && !revealing {
+            ui.scroll_with_delta(vec2(0., -correction));
             ui.ctx().request_discard("measured messages before reading position");
         }
     }
