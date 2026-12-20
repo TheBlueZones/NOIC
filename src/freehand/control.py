@@ -745,7 +745,14 @@ class Controller:
                 texts = self.queued
                 photos = [returned_image(image["name"], self._waiting_images[image["picture"]])
                           for entry in self.waiting for image in entry["images"]]
+                # A batch flattens pictures. Preserve which messages were image-only so another question with
+                # identical literal text is never mistaken for a provider placeholder during recovery.
+                empty = [i for i, entry in enumerate(self.waiting)
+                         if entry["images"] and entry["text"] == "(see the image)"]
                 if stopped is not None:
+                    if photos:
+                        offset = len(stopped.get("give_back", []))
+                        stopped.setdefault("image_only_indices", []).extend(i + offset for i in empty)
                     # Shared shell output belongs in the receipt, never in the person's draft.
                     user_messages = {id(message) for message in self._steering.values()}
                     shared = [message[0] for message in pending if id(message) not in user_messages]
@@ -753,7 +760,8 @@ class Controller:
                     stopped.setdefault("give_back", []).extend(texts)
                     stopped.setdefault("returned_images", []).extend(photos)
                 elif texts or photos:
-                    self.emit({"type": "returned", "texts": texts, "images": photos})
+                    self.emit({"type": "returned", "texts": texts, "images": photos,
+                               **({"image_only_indices": empty} if photos else {})})
                 self.waiting.clear()
                 self._waiting_images.clear()
                 self._steering.clear()
@@ -797,7 +805,8 @@ class Controller:
             if accepted:
                 return {}
             returned = [returned_image(name, data) for name, data in images]
-            return {"not_sent": [asked], "give_back": [asked], "returned_images": returned}
+            return {"not_sent": [asked], "give_back": [asked], "returned_images": returned,
+                    **({"image_only_indices": [0] if asked == "(see the image)" else []} if returned else {})}
 
         def submitted() -> None:
             # Another process may have taken the lock. Only accepted turns get rewind records.

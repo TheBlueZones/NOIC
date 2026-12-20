@@ -1338,6 +1338,14 @@ function pictureOnly(ev) {
   return ev.text === "(see the image)" && Boolean(hasImage);
 }
 
+function returnedQuestions(ev, texts, images, label = "") {
+  const marked = Array.isArray(ev.image_only_indices) ? new Set(ev.image_only_indices) : null;
+  return texts.map((text, i) => {
+    const empty = marked ? marked.has(i) : texts.length === 1 && images?.length;
+    return empty && text === "(see the image)" ? label : text;
+  }).filter(Boolean);
+}
+
 function userNode(ev) {
   const node = el("div", "you" + (ev.queued ? " queued" : ""));
   if (ev.queued) node.append(el("span", "tag", "Sent while the model worked"));
@@ -1876,7 +1884,7 @@ function showEvent(ev) {
       break;
     case "returned": {
       if (view.replaying) break;
-      restoreUserMessage(ev.texts.join("\n\n"));
+      restoreUserMessage(returnedQuestions(ev, ev.texts, ev.images).join("\n\n"));
       view.images.push(...(ev.images || []).map((image) => ({
         ...image, url: image.url || `data:image/png;base64,${image.data}`,
       })));
@@ -2128,9 +2136,10 @@ function showEvent(ev) {
       }
       if (ev.not_sent && ev.not_sent.length) {
         const back = !view.replaying && ev.give_back && ev.give_back.length;
-        add(el("div", "note", "Not sent: " + ev.not_sent.join(" / ") + (back ? " · back in the input" : "")));
+        const unsent = returnedQuestions(ev, ev.not_sent, ev.returned_images, imageTitle());
+        add(el("div", "note", "Not sent: " + unsent.join(" / ") + (back ? " · back in the input" : "")));
         if (back) {
-          restoreUserMessage(ev.give_back.join("\n\n"));
+          restoreUserMessage(returnedQuestions(ev, ev.give_back, ev.returned_images).join("\n\n"));
           view.images.push(...(ev.returned_images || []));
           drawThumbs();
         }

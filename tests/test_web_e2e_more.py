@@ -703,7 +703,8 @@ def test_a_message_sent_while_a_chosen_project_loads_goes_there_and_its_conversa
         stop(httpd, srv)
 
 
-def test_an_image_queued_mid_turn_is_withdrawn_restored_and_delivered(tmp_path, isolated_home, page):
+@pytest.mark.parametrize("prompt", ["use this screenshot", ""])
+def test_an_image_queued_mid_turn_is_withdrawn_restored_and_delivered(tmp_path, isolated_home, page, prompt):
     entered, release = threading.Event(), threading.Event()
 
     def held(body):
@@ -720,11 +721,15 @@ def test_an_image_queued_mid_turn_is_withdrawn_restored_and_delivered(tmp_path, 
         page.eval(f"attach([new File([Uint8Array.from(atob('{data}'), c => c.charCodeAt(0))], "
                   "'shot.png', {type: 'image/png'})])")
         page.wait_for("!view.sending && view.images.length === 1 && !pendingAttachments().length")
-        send(page, "use this screenshot")
+        if prompt:
+            _type(page, prompt)
+        _press(page, "Enter", 13)
         page.wait_for("Boolean(document.querySelector('.note.queued .pics img'))")
+        assert "(see the image)" not in page.eval("document.querySelector('.note.queued').textContent")
         assert page.eval("view.images.length") == 0
         page.eval("document.querySelector('.note.queued .link').click()")
-        page.wait_for("!view.sending && view.images.length === 1 && $('input').value === 'use this screenshot'")
+        page.wait_for("!view.sending && view.images.length === 1")
+        assert page.eval("input.value") == prompt
         page.wait_for("!document.querySelector('.note.queued')")
         _press(page, "Enter", 13)
         page.wait_for("Boolean(document.querySelector('.note.queued .pics img'))")
@@ -741,7 +746,8 @@ def test_an_image_queued_mid_turn_is_withdrawn_restored_and_delivered(tmp_path, 
         stop(httpd, srv)
 
 
-def test_stopping_returns_a_queued_image_to_the_composer(tmp_path, isolated_home, page):
+@pytest.mark.parametrize("prompt", ["use this screenshot", ""])
+def test_stopping_returns_a_queued_image_to_the_composer(tmp_path, isolated_home, page, prompt):
     srv = FakeResponses([[call("bash", 1, command="echo begun; sleep 30")]])
     httpd, hub = serve(tmp_path, srv.url, page)
     try:
@@ -751,10 +757,15 @@ def test_stopping_returns_a_queued_image_to_the_composer(tmp_path, isolated_home
         page.eval(f"attach([new File([Uint8Array.from(atob('{data}'), c => c.charCodeAt(0))], "
                   "'shot.png', {type: 'image/png'})])")
         page.wait_for("!view.sending && view.images.length === 1 && !pendingAttachments().length")
-        send(page, "use this screenshot")
+        if prompt:
+            _type(page, prompt)
+        _press(page, "Enter", 13)
         page.wait_for("Boolean(document.querySelector('.note.queued .pics img'))")
+        assert "(see the image)" not in page.eval("document.querySelector('.note.queued').textContent")
         page.eval("api(at('interrupt'), {})")
-        page.wait_for(f"{IDLE} && view.images.length === 1 && $('input').value === 'use this screenshot'")
+        page.wait_for(f"{IDLE} && view.images.length === 1")
+        assert page.eval("input.value") == prompt
+        assert "(see the image)" not in page.eval("document.querySelector('#log').textContent")
         page.wait_for("document.querySelector('#thumbs img').naturalWidth === 1")
         assert page.eval("view.images[0].data") == data
         assert not page.eval("Boolean(document.querySelector('.note.queued'))")

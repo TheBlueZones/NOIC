@@ -143,7 +143,12 @@ impl App {
             file.name = name;
             files.push(file);
         }
-        self.return_to_composer(std::slice::from_ref(&entry["text"]), files);
+        let text = if !files.is_empty() && entry["text"] == "(see the image)" {
+            &[][..]
+        } else {
+            std::slice::from_ref(&entry["text"])
+        };
+        self.return_to_composer(text, files);
         self.pending = None;
         self.queue_open = false;
         self.focus_chat();

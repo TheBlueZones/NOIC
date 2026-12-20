@@ -1973,3 +1973,22 @@ def test_invalid_or_too_many_pictures_do_not_queue_a_partial_message(client):
         assert c.waiting == [] and c.agent.take_pending() == []
     finally:
         c.busy = False
+
+
+def test_returned_images_keep_the_original_positions_of_textless_questions(project, monkeypatch):
+    session.set_trust(project.hub.cwd, True)
+    sid = project.request("/api/sessions", {})[1]["id"]
+    c = project.hub.controller(sid)
+    seen = []
+    monkeypatch.setattr(c, "emit", seen.append)
+    monkeypatch.setattr(c, "turn", lambda text, images: False)
+    c.busy = True
+    c.send("(see the image)", mode="steer")
+    c.send("", [("first.png", b"first")], mode="queue")
+    c.send("keep this", [("second.png", b"second")], mode="steer")
+    c.send("", [("third.png", b"third")], mode="queue")
+    c.work("start", [])
+    returned = next(e for e in seen if e["type"] == "returned")
+    assert returned["texts"] == ["(see the image)", "(see the image)", "keep this", "(see the image)"]
+    assert returned["image_only_indices"] == [1, 3]
+    assert [item["name"] for item in returned["images"]] == ["first.png", "second.png", "third.png"]

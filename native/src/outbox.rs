@@ -125,6 +125,23 @@ impl App {
         if rows(&event[texts]).is_empty() && rows(&event[images]).is_empty() {
             return;
         }
+        if !rows(&event[images]).is_empty() {
+            // Older services flattened the batch without identifying which text went with which image.
+            let marked = event["image_only_indices"].take();
+            if let Some(items) = event[texts].as_array_mut() {
+                if let Some(indices) = marked.as_array() {
+                    for index in indices.iter().filter_map(Value::as_u64) {
+                        if let Some(item) = items.get_mut(index as usize)
+                            && item == "(see the image)"
+                        {
+                            *item = Value::Null;
+                        }
+                    }
+                } else {
+                    items.retain(|item| item != "(see the image)");
+                }
+            }
+        }
         // The event stream and the POST reply use separate connections. The draft still displays
         // the outgoing message until the POST completes; keep incoming returns out of that buffer.
         if let Some(Pending::Message(waiting)) = &mut self.pending {
@@ -211,7 +228,7 @@ impl App {
                 self.draft.replies.extend(replies);
                 body = text;
             }
-            if !body.is_empty() && (photos.is_empty() || body != "(see the image)") {
+            if !body.is_empty() {
                 parts.push(body);
             }
             for (name, text) in documents {
@@ -394,6 +411,32 @@ mod tests {
         assert!(app.draft.attachments.iter().any(|f| f.name == "notes.txt"));
         assert!(app.draft.check().unwrap_err().contains("16"));
         app.send(Submit::Steer);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_returned_photo_does_not_hide_another_questions_literal_placeholder() {
+        let ctx = Context::default();
+        let (mut app, rx, _tx, _dir) = test_app(&ctx);
+        for deferred in [false, true] {
+            app.draft = Draft::default();
+            if deferred {
+                app.pending = Some(Pending::Message(Vec::new()));
+            }
+            app.return_event(
+                json!({"texts":["(see the image)", "(see the image)", "another"],
+                       "image_only_indices":[1], "images":[{"name":"shot.png","data":"!"}]}),
+                "texts",
+                "images",
+            );
+            if deferred {
+                assert!(app.draft.is_empty());
+                app.sent(&ctx);
+            }
+            assert_eq!(app.draft.text, "(see the image)\n\nanother");
+            assert_eq!(app.draft.attachments.len(), 1);
+            assert_eq!(app.draft.attachments[0].name, "shot.png");
+        }
         assert!(rx.try_recv().is_err());
     }
 
