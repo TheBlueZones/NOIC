@@ -158,10 +158,23 @@ def test_final_record_uses_the_verified_release_archive(tmp_path, monkeypatch, s
     release.parent.mkdir()
     release.write_bytes(b"stapled" if signed else candidate.read_bytes())
     proof = signature(signed)
-    window = {"appKit": True, "webKit": True, "version": "0.3.1", "profile": "empty"}
+    sample = {"windowMs": 468, "serviceMs": 720, "appRssKiB": 86400, "serviceRssKiB": 42000}
+    window = {"appKit": True, "webKit": True, "version": "0.3.1", "profile": "empty",
+              "samples": [sample, {**sample, "windowMs": 400}, {**sample, "windowMs": 450}]}
     receipt.finalize(candidate, release, proof, window)
     data = receipt.verify(release)
     assert data["window"] == window
+    for samples in [None, [], [sample] * 2, [sample] * 4, [{**sample, "appRssKiB": True}] * 3,
+                    [{**sample, "serviceMs": -1}] * 3, [{**sample, "private": "/path"}] * 3,
+                    [{**sample, "serviceRssKiB": 0}] * 3, [sample, sample, None]]:
+        invalid = {**window, "samples": samples}
+        with pytest.raises(ValueError):
+            receipt.finalize(candidate, release, proof, invalid)
+        report = release.with_suffix(".checks.json")
+        report.write_text(json.dumps({**data, "window": invalid}))
+        with pytest.raises(ValueError):
+            receipt.verify(release)
+        report.write_text(json.dumps(data))
     for wrong in [{**window, "appKit": False}, {**window, "webKit": False}, {**window, "version": "0.1.0"}]:
         with pytest.raises(ValueError):
             receipt.finalize(candidate, release, proof, wrong)

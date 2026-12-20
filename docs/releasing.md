@@ -9,12 +9,15 @@ the clone commands in every root README. Run `uv run pytest -q tests/test_releas
 The first Mac builds the app, runs the Python and Rust checks, then runs deferred checks against bundled
 resources. A skip in either suite blocks packaging. The checks include case-insensitive Git paths, the
 two-client demo, AppKit accessibility and private pasteboards, six simultaneous draft writers and a
-fresh reader in each theme. The app needs macOS 13 or later. Its installation check starts and stops a
-local service in a fresh profile and renders 12 offline diagrams.
+fresh reader in each theme. Terminal handoff uses the same packaged CLI as the app. The app needs macOS 13
+or later. Its installation check starts and stops a local service in a fresh profile and renders 12
+offline diagrams.
 
 A second Mac checks the candidate against its receipt, signs it when configured, unpacks the final archive
-outside the checkout, verifies its binaries and launches the actual app. A separate WKWebView checks the
-logged-out web client without sending a message. No signing credentials are passed to the launch tests.
+outside the checkout, verifies its binaries and launches the actual app in three fresh profiles. The receipt's
+`window.samples` records observed window and service startup times, then memory after two seconds. A separate
+WKWebView checks the logged-out web client without sending a message. No signing credentials are passed to
+the launch tests.
 Linux verifies the final digest and receipt before attaching three files to a new draft prerelease.
 Keep the ZIP, `.zip.sha256` and `.checks.json` together. The receipt binds the source commit, run,
 test names, platform, signature and window checks to the digest of that ZIP. It is a build record,

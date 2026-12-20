@@ -150,6 +150,20 @@ def collect(package: Path) -> None:
                 print(f"- Passed `{name}`", file=out)
 
 
+def installed_checks(package: Path, window: dict) -> list[dict[str, int]]:
+    version = package.name.removeprefix("NOIC-").removesuffix("-macos-arm64.zip")
+    require(isinstance(window, dict) and set(window) == {"appKit", "webKit", "version", "profile", "samples"} and
+            window["appKit"] is True and window["webKit"] is True and window["version"] == version and
+            window["profile"] == "empty", "Missing application window or WebKit evidence for this version")
+    samples = window["samples"]
+    keys = {"windowMs", "serviceMs", "appRssKiB", "serviceRssKiB"}
+    require(isinstance(samples, list) and len(samples) == 3, "Expected three isolated launches")
+    for sample in samples:
+        require(isinstance(sample, dict) and set(sample) == keys and
+                all(type(n) is int and n > 0 for n in sample.values()), "Invalid launch measurement")
+    return samples
+
+
 def verify(package: Path) -> dict:
     data = json.loads(package.with_suffix(".checks.json").read_text(encoding="utf-8"))
     require(data.get("schema") == 1 and data.get("architecture") == "arm64", "Invalid release report")
@@ -165,14 +179,14 @@ def verify(package: Path) -> dict:
     cases = rust["checks"] + rust["packaged"]
     require(rust["passed"] == len(cases) == len(set(cases)) and
             PACKAGED_CHECKS.issubset(rust["packaged"]), "Invalid native check totals")
+    if any(field in data for field in ("signature", "window", "candidate")):
+        installed_checks(package, data.get("window"))
     return data
 
 
 def finalize(candidate: Path, release: Path, proof: dict, window: dict) -> None:
     data = verify(candidate)
-    version = release.name.removeprefix("NOIC-").removesuffix("-macos-arm64.zip")
-    require(window == {"appKit": True, "webKit": True, "version": version, "profile": "empty"},
-            "Missing application window or WebKit evidence for this version")
+    samples = installed_checks(release, window)
     signed, count = proof.get("notarized"), proof.get("arm64")
     require(type(signed) is bool and type(count) is int and count > 0, "Invalid signing result")
     expected = {"identity": "Developer ID Application" if signed else "ad-hoc", "notarized": signed,
@@ -187,6 +201,11 @@ def finalize(candidate: Path, release: Path, proof: dict, window: dict) -> None:
     release.with_suffix(".checks.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     release.with_suffix(".zip.sha256").write_text(f"{final_hash}  {release.name}\n", encoding="utf-8")
     print(f"::notice title=NOIC distribution::{expected['identity']}, notarized={signed}, Mach-O={count}")
+    windows = sorted(s["windowMs"] for s in samples)
+    services = sorted(s["serviceMs"] for s in samples)
+    rss = sorted(s["appRssKiB"] + s["serviceRssKiB"] for s in samples)
+    print(f"::notice title=NOIC launch::Three empty profiles, medians: window {windows[1]} ms, "
+          f"service {services[1]} ms, app + service RSS {rss[1]} KiB after 2 s")
 
 
 def annotations(folder: Path) -> list[str]:
