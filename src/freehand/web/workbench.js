@@ -274,8 +274,7 @@
     const key = (t) => { const d = new Date(t * 1000);
       return byMonth ? `${d.getFullYear()}-${d.getMonth()}` : d.toDateString(); };
     const buckets = [], now = new Date();
-    const name = (d) => d.toLocaleDateString(undefined, byMonth ? { month: "short" }
-      : { month: "short", day: "numeric" });
+    const name = (d) => (byMonth ? calendar().month : calendar().day).format(d);
     if (byMonth) {                                  // the whole year, the months still to come drawn empty
       for (let m = 0; m < 12; m++) { const d = new Date(now.getFullYear(), m, 1);
         buckets.push({ key: key(d / 1000), label: name(d), cost: 0 }); }
@@ -1325,7 +1324,7 @@
           if (active(body) && await change("purge", s, { confirm: s.id }) && active(body)) await open("trash");
         }, "danger");
         forget.title = tr("Delete permanently", "永久删除");
-        const when = s.deleted_at ? new Date(s.deleted_at * 1000).toLocaleString() : "";
+        const when = s.deleted_at ? localStamp(s.deleted_at) : "";
         const detail = [when, s.cwd ? short(s.cwd) : tr("No project", "无项目")].filter(Boolean).join(" · ");
         body.append(card(s.title || s.id, detail, button(tr("Restore", "恢复"), async () => {
           const owner = recipient();
@@ -2790,8 +2789,8 @@
         }
       }, "danger"));
       body.replaceChildren(el("h3", "", tr("Local service", "本机服务")),
-        card(tr("Status", "状态"), tr(`Started ${new Date(data.started * 1000).toLocaleString()}`,
-          `启动于 ${new Date(data.started * 1000).toLocaleString()}`), value(data.busy ? tr("Working", "运行中")
+        card(tr("Status", "状态"), tr(`Started ${localStamp(data.started)}`,
+          `启动于 ${localStamp(data.started)}`), value(data.busy ? tr("Working", "运行中")
           : tr("Healthy · idle", "正常 · 空闲"))),
         card(tr("Process", "进程"), "", value(`PID ${data.pid}`)),
         card("Git", "", value(data.git ? tr("Available", "可用") : tr("Not found", "未找到"))),

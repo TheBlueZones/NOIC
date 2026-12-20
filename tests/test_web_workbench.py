@@ -500,3 +500,18 @@ def test_delayed_trash_restore_cannot_take_over_a_different_conversation(client,
     assert page.eval("[view.session, input.value, dialog.open]") == [other, "keep this draft", False]
     assert not wb.get(client, "trash")[1]["items"]
     assert not page.exceptions
+
+
+def test_trash_uses_the_chosen_calendar_while_preserving_the_original_title(client, chrome_page):
+    current, deleted = create(client), create(client)
+    path = f"/api/sessions/{deleted}"
+    title = "Archive · Nov 25, 02:16 AM"
+    assert client.request(path + "/title", {"title": title})[0] == 200
+    assert client.request(path + "/delete", {})[0] == 200
+    stamp = wb.get(client, "trash")[1]["items"][0]["deleted_at"]
+    start(chrome_page, client, current)
+    chrome_page.eval("freehandLanguage('zh'); void openSettings('trash')")
+    body = "document.querySelector('.workbench[data-section=trash]')"
+    chrome_page.wait_for(f"{body}?.textContent.includes('{title}')")
+    assert chrome_page.eval(f"{body}.textContent.includes(new Date({stamp}*1000).toLocaleString('zh-CN'))")
+    assert not chrome_page.exceptions

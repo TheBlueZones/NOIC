@@ -154,3 +154,35 @@ def test_elapsed_sidebar_labels_change_language_without_translating_a_matching_p
     assert page.eval("document.querySelector('#project-list .row .name').textContent") == "working"
     page.eval("freehandLanguage('en')")
     assert page.eval("labels()") == ["now", "45m", "3d"]
+
+
+def test_calendar_labels_follow_language_without_replacing_answers_drafts_or_dates(page):
+    timeline.draw(page, timeline.history(10))
+    page.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    page.eval("""(() => {
+      window.originalTime = log.querySelector('.foot time');
+      window.originalDate = originalTime.dateTime;
+      window.previousText = originalTime.textContent;
+      window.stamp = new Date(originalDate);
+      const row = {id:"earlier", title:"Nov 25, 02:16 AM", updated:stamp.getTime()/1000, asked:1};
+      view.overview.projects = [{name:"2025", path:"/2025", sessions:[row], count:1}];
+      drawSessions();
+      input.value = 'Nov 25, 02:16 AM';
+      document.querySelector('.timeline-mark').focus();
+      log.scrollTop = 100;
+      freehandLanguage("zh");
+    })()""")
+    frames(page)
+    assert page.eval("""originalTime.isConnected && originalTime.dateTime === originalDate &&
+        originalTime.textContent === stamp.toLocaleString("zh-CN",
+            {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) &&
+        originalTime.title === stamp.toLocaleString("zh-CN")""")
+    assert page.eval("""document.querySelector(".proj .row .meta").textContent ===
+        stamp.toLocaleDateString("zh-CN",{month:"short",day:"numeric"})""")
+    assert page.eval("document.querySelector('.timeline-meta').textContent.includes("
+                     "new Date(1732500000000).toLocaleString('zh-CN'))")
+    assert page.eval("document.activeElement.matches('.timeline-mark') && log.scrollTop === 100")
+    page.eval("freehandLanguage('en')")
+    assert page.eval("originalTime.isConnected && originalTime.textContent === previousText")
+    assert page.eval("input.value") == page.eval("document.querySelector('.proj .row .name').textContent") == (
+        "Nov 25, 02:16 AM")

@@ -19,9 +19,7 @@ function conversationTimeline(log, beforeJump) {
   // Pixel pitch of a dot and of a bar (kept in step with app.css), and the most height the rail may take: a short
   // column reads as one control, where marks spread over the whole window read as scattered noise.
   const DOT = 10, BAR = 16, REACH = 168;
-  const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-  const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-  const time = (turn) => turn.at ? timeFormat.format(turn.at) : "";
+  const time = (turn) => turn.at ? calendar().time.format(turn.at) : "";
   const engaged = () => rail.matches(":hover") || preview.matches(":hover")
     || rail.contains(document.activeElement) || preview.contains(document.activeElement);
 
@@ -60,11 +58,11 @@ function conversationTimeline(log, beforeJump) {
     const first = turns[start], last = turns[end];
     const meta = make("div", "timeline-meta");
     if (start === end) {
-      const date = first.at ? new Date(first.at).toLocaleString() : "";
+      const date = first.at ? calendar().full.format(first.at) : "";
       meta.append(make("span", "", `${start + 1} of ${turns.length}`), make("span", "", date));
     } else {
-      const day = first.at ? dayFormat.format(first.at) : "";
-      const lastDay = last.at ? dayFormat.format(last.at) : "";
+      const day = first.at ? calendar().day.format(first.at) : "";
+      const lastDay = last.at ? calendar().day.format(last.at) : "";
       const range = first.at && last.at ? `${day}, ${time(first)} – `
         + `${day === lastDay ? "" : lastDay + ", "}${time(last)} · ` : "";
       meta.textContent = `${range}${end - start + 1} turns · ${start + 1}–${end + 1} of ${turns.length}`;
@@ -93,6 +91,16 @@ function conversationTimeline(log, beforeJump) {
     preview.hidden = false;
     placePreview();
   }
+  document.addEventListener("noic-language", () => {
+    if (!anchor || preview.hidden) return;
+    const start = Number(anchor.dataset.start), end = Number(anchor.dataset.end);
+    if (!turns[start] || !turns[end]) return hide();
+    preview.querySelector(".timeline-meta")?.replaceWith(metadata(start, end));
+    preview.querySelectorAll(".timeline-time").forEach((stamp, i) => {
+      stamp.textContent = time(turns[start + i]) || String(start + i + 1);
+    });
+    placePreview();
+  });
   function marker(start, end) {
     const button = make("button", "timeline-mark" + (start !== end ? " group" : ""));
     button.type = "button";

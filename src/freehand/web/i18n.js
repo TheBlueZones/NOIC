@@ -677,6 +677,7 @@
     const wasChinese = language === "zh";
     language = value;
     document.documentElement.lang = value === "zh" ? "zh-CN" : "en";
+    if (wasChinese !== (language === "zh")) document.dispatchEvent(new Event("noic-language"));
     if (wasChinese || language === "zh") {
       for (const root of document.querySelectorAll(roots)) localizeTree(root);
       document.querySelectorAll(messageControl).forEach(localizeAttributes);

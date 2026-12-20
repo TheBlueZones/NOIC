@@ -399,15 +399,32 @@ function duration(s) {
     : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
-// One formatter per pattern, shared by the whole sidebar and history.
-const shortDay = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+// Preserve the local time zone and cache each pattern across the whole sidebar, history and settings.
+const formatters = new Map();
+function calendar() {
+  const locale = document.documentElement.lang === "zh-CN" ? "zh-CN" : undefined;
+  if (!formatters.has(locale)) {
+    const date = { month: "short", day: "numeric" }, time = { hour: "2-digit", minute: "2-digit" };
+    const format = (options) => new Intl.DateTimeFormat(locale, options);
+    formatters.set(locale, {
+      month: format({ month: "short" }), day: format(date), time: format(time), past: format({ ...date, ...time }),
+      full: format({ year: "numeric", month: "numeric", day: "numeric", hour: "numeric",
+        minute: "numeric", second: "numeric" }),
+    });
+  }
+  return formatters.get(locale);
+}
+function localStamp(seconds) {
+  const date = new Date(seconds * 1000);
+  return Number.isFinite(date.getTime()) ? calendar().full.format(date) : "";
+}
 const when = (ts) => {
   const date = new Date(ts * 1000);
   if (!Number.isFinite(date.getTime())) return "";
   const s = Math.max(Date.now() / 1000 - ts, 0);
   return s < 90 ? "now" : s < 3600 ? `${Math.round(s / 60)}m` : s < 86400 ? `${Math.round(s / 3600)}h`
     : s < 7 * 86400 ? `${Math.round(s / 86400)}d`
-      : shortDay.format(date);
+      : calendar().day.format(date);
 };
 const baseName = (path) => path.split("/").filter(Boolean).pop() || "/";
 // "none" is thinking off; a model that only turns thinking on or off is offered ["none", "high"]: off and on.
@@ -1684,9 +1701,16 @@ function fillSay(node, text) {
 }
 const sayNode = (text, cls = "say") => fillSay(el("div", cls), text);
 
-const clockOptions = { hour: "2-digit", minute: "2-digit" };
-const todayClock = new Intl.DateTimeFormat(undefined, clockOptions);
-const pastClock = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", ...clockOptions });
+function labelAnswerTime(node, date) {
+  const labels = calendar();
+  node.textContent = (date.toDateString() === new Date().toDateString() ? labels.time : labels.past).format(date);
+  node.title = labels.full.format(date);
+}
+
+document.addEventListener("noic-language", () => {
+  for (const time of log.querySelectorAll(".foot time[datetime]")) labelAnswerTime(time, new Date(time.dateTime));
+  if (view.overview) drawSessions();
+});
 
 // Under a turn's answer: copy it, branch the conversation from here into a new chat, and when the turn ended.
 function answerFoot(node, n, ended) {
@@ -1705,10 +1729,9 @@ function answerFoot(node, n, ended) {
   if (Number.isInteger(n) && n >= 0) button("branch", "Branch in new chat", () => branch(n));
   const date = new Date(ended);
   if (ended > 0 && Number.isFinite(date.getTime())) {
-    const format = date.toDateString() === new Date().toDateString() ? todayClock : pastClock;
-    const time = el("time", "", format.format(date));
+    const time = el("time");
     time.dateTime = date.toISOString();
-    time.title = date.toLocaleString();
+    labelAnswerTime(time, date);
     foot.append(time);
   }
   node.append(foot);
