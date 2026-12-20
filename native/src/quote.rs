@@ -4,11 +4,82 @@ use eframe::egui::{self, Context, Pos2, Rect, Ui, Vec2, vec2};
 
 const BUTTON: Vec2 = vec2(72., 32.);
 
+// egui checks for a double click before a triple click. If several releases arrive in one
+// frame it reports both, so even Copy selects a word instead of the line. Advance its own
+// click counter through the earlier taps without replaying any action in a later frame.
+pub(super) fn separate_clicks(ctx: &Context, input: &mut egui::RawInput) {
+    use egui::{Event, InputState, PointerButton::Primary};
+    if input.events.len() < 3 || !input.focused {
+        return;
+    }
+    let mut position = None;
+    let mut last_pressed = None;
+    let mut split = 0;
+    let mut releases = 0;
+    for (i, event) in input.events.iter().enumerate() {
+        let pos = match event {
+            Event::PointerMoved(p) => p,
+            Event::PointerButton {
+                pos,
+                button: Primary,
+                pressed,
+                modifiers,
+            } if modifiers.is_none() => {
+                if last_pressed.replace(*pressed) == Some(*pressed) {
+                    return;
+                }
+                if *pressed {
+                    split = i;
+                } else {
+                    releases += 1;
+                }
+                pos
+            }
+            _ => return,
+        };
+        // Leave drags, distinct targets and mixed input in their original order.
+        if position.replace(*pos).is_some_and(|p| p != *pos) {
+            return;
+        }
+    }
+    if releases < 2 || split == 0 || last_pressed != Some(false) {
+        return;
+    }
+    let options = ctx.options(|o| o.input_options);
+    ctx.input_mut(|previous| {
+        if previous.pointer.any_down()
+            && (!previous.pointer.could_any_button_be_click() || previous.pointer.press_origin() != position)
+        {
+            return;
+        }
+        let mut state = InputState::default();
+        state.pointer = previous.pointer.clone();
+        let mut taps = egui::RawInput {
+            time: Some(input.time.unwrap_or(previous.time + f64::from(input.predicted_dt))),
+            predicted_dt: input.predicted_dt,
+            events: input.events.clone(),
+            ..Default::default()
+        };
+        let preview = state.clone().begin_pass(taps.clone(), false, 1., options);
+        if preview.pointer.button_double_clicked(Primary) && preview.pointer.button_triple_clicked(Primary) {
+            taps.events.truncate(split);
+            previous.pointer = state.begin_pass(taps, false, 1., options).pointer;
+            input.events.drain(..split);
+        }
+    });
+}
+
 #[derive(Default)]
 pub(super) struct Picker {
     start: Option<(usize, Vec2)>,
     choice: Option<(Pos2, String)>,
     picked_at: u64,
+}
+
+// A release followed by the next press in one frame belongs to an earlier tap.
+// Keep the current selection anchored until the button is actually up.
+fn selection_finished(input: &egui::InputState) -> bool {
+    input.pointer.primary_released() && !input.pointer.primary_down()
 }
 
 impl Picker {
@@ -20,7 +91,7 @@ impl Picker {
         if ui.rect_contains_pointer(body) && ui.input(|i| i.pointer.primary_pressed()) {
             self.start = Some((message, pos - body.min));
         }
-        if ui.input(|i| i.pointer.primary_released())
+        if ui.input(selection_finished)
             && let Some((index, offset)) = self.start
             && index == message
         {
@@ -47,7 +118,7 @@ impl Picker {
     }
 
     pub(super) fn show(&mut self, ctx: &Context) -> Option<String> {
-        if ctx.input(|i| i.pointer.primary_released()) {
+        if ctx.input(selection_finished) {
             self.start = None;
         }
         let (anchor, _) = self.choice.as_ref()?;
@@ -290,6 +361,132 @@ mod tests {
         }
         frame(&mut picker, Some(pos + vec2(100., 80.)));
         assert!(picker.choice.is_none());
+    }
+
+    #[test]
+    fn coalesced_triple_click_keeps_punctuation_in_both_copy_and_quote() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let line = "再核对一遍补发记录。";
+        // Any of the five gaps between three presses and releases can be a frame boundary.
+        for mask in 0..32 {
+            let ctx = Context::default();
+            let mut picker = Picker::default();
+            let mut frame = |events| {
+                let mut rect = Rect::NOTHING;
+                let mut input = RawInput {
+                    events,
+                    ..Default::default()
+                };
+                separate_clicks(&ctx, &mut input);
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.add_space(100.);
+                        rect = ui.add(egui::Label::new(line).selectable(true)).rect;
+                        picker.observe(ui, 0, rect, &[rect], rect.left());
+                    });
+                    assert_eq!(picker.show(ctx), None);
+                });
+                (rect, out.platform_output.commands)
+            };
+            let pos = frame(vec![]).0.center();
+            let mut batch = vec![Event::PointerMoved(pos)];
+            for step in 0..6 {
+                batch.push(Event::PointerButton {
+                    pos,
+                    pressed: step % 2 == 0,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                });
+                if step == 5 || mask & (1 << step) != 0 {
+                    batch.push(Event::PointerMoved(pos));
+                    frame(std::mem::take(&mut batch));
+                }
+            }
+            let (_, commands) = frame(vec![Event::Copy]);
+            let copied = commands.iter().find_map(|command| match command {
+                egui::OutputCommand::CopyText(s) => Some(s.trim()),
+                _ => None,
+            });
+            assert_eq!(copied, Some(line), "frame boundaries {mask:05b}");
+            let quote = picker.choice.as_ref().map(|(_, s)| s.as_str());
+            assert_eq!(quote, copied, "frame boundaries {mask:05b}");
+        }
+    }
+
+    #[test]
+    fn repeated_clicks_keep_mixed_gestures_and_distinct_targets_intact() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let pos = egui::pos2(80., 40.);
+        let tap = |p, pressed| Event::PointerButton {
+            pos: p,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        let mut input = RawInput::default();
+        for event in [
+            Event::PointerMoved(pos + vec2(20., 10.)),
+            Event::Copy,
+            Event::PointerGone,
+            tap(pos + vec2(1., 0.), true),
+        ] {
+            input.events = vec![
+                tap(pos, true),
+                tap(pos, false),
+                event,
+                tap(pos, false),
+                tap(pos, true),
+                tap(pos, false),
+            ];
+            let original = input.events.clone();
+            separate_clicks(&ctx, &mut input);
+            assert_eq!(input.events, original);
+        }
+        input.events = vec![tap(pos, true), tap(pos, false), tap(pos, true), tap(pos, false)];
+        let original = input.events.clone();
+        separate_clicks(&ctx, &mut input);
+        assert_eq!(input.events, original);
+    }
+
+    #[test]
+    fn a_batch_of_three_clicks_never_repeats_a_button_action_on_a_later_frame() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let (mut app, _rx, _tx, _dir) = crate::app::tests::test_app(&ctx);
+        let mut frame = |events| {
+            let mut rect = Rect::NOTHING;
+            let mut activated = false;
+            let mut input = RawInput {
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut input);
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let action = ui.button("编辑");
+                    rect = action.rect;
+                    activated |= action.clicked();
+                });
+            });
+            (rect, activated)
+        };
+        let pos = frame(vec![]).0.center();
+        let events = [true, false]
+            .into_iter()
+            .cycle()
+            .take(6)
+            .map(|pressed| Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            })
+            .collect();
+        assert!(frame(events).1);
+        for _ in 0..3 {
+            assert!(!frame(vec![]).1);
+        }
     }
 
     #[test]

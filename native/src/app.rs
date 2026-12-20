@@ -1600,6 +1600,7 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
         #[cfg(feature = "window-test")]
         self.probe.tour.input(input);
+        quote::separate_clicks(ctx, input);
         self.files(ctx, input);
     }
 
