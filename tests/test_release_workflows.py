@@ -361,6 +361,8 @@ def test_native_mac_pipeline_accounts_for_deferred_cases_and_runs_real_windows_w
     assert "NOIC_WINDOW_RELEASE: '1'" in package and "NOIC_WINDOW_COMPACT: '1'" in package
     assert "tests/test_chatgpt_check.py" in package
     assert "tests/test_storage_report.py" in package and "tests/test_local_storage.py" in package
+    assert "tests/test_daemon.py" in package
+    assert "tests/test_hardening.py::test_gc_preserves_unmounted_snapshots_and_trashed_traces" in package
     assert "id: bundled" in package and "steps.bundled.outcome == 'success'" in package
     assert "secrets." not in package and "contents: write" not in package
     cursor = 0

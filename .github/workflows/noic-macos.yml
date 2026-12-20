@@ -84,7 +84,8 @@ jobs:
             tests/test_noic_isolation.py tests/test_release_workflows.py \
             tests/test_startup_dependencies.py tests/test_mac_receipt.py tests/test_mac_signing.py \
             tests/test_noic_demo.py tests/test_check_snapshots.py tests/test_chatgpt_check.py \
-            tests/test_storage_report.py tests/test_local_storage.py \
+            tests/test_storage_report.py tests/test_local_storage.py tests/test_daemon.py \
+            tests/test_hardening.py::test_gc_preserves_unmounted_snapshots_and_trashed_traces \
             tests/test_server.py::test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command \
             tests/test_workbench.py::test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder \
             tests/test_workbench.py::test_list_worktrees_keeps_real_paths_and_rejects_incomplete_records \
