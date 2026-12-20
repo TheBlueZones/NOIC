@@ -129,9 +129,7 @@ def test_esc_esc_clears_the_input_and_up_brings_it_back(tmp_path):
         wait_until(lambda: buffer.text == "", what="the input to clear")
         drv.send("\x1b[A")                                          # ↑
         wait_until(lambda: buffer.text == "half a thought", what="the cleared text to come back")
-        drv.send("\x1b")                                            # Ctrl-D quits only an empty input
-        time.sleep(0.3)
-        drv.send("\x1b")
+        drv.send("\x1b\x1b")                                        # Ctrl-D quits only an empty input
         wait_until(lambda: buffer.text == "", what="the input to clear")
         drv.quit()
     finally:
@@ -177,9 +175,7 @@ def test_messages_a_stop_left_unsent_go_back_into_the_input_before_what_is_typed
         drv.wait_idle()
         wait_until(lambda: buffer.text == "and then this\n\ntyped meanwhile", what="the message to come back")
         assert "back in the input" in drv.out
-        drv.send("\x1b")                                            # Ctrl-D quits only an empty input
-        time.sleep(0.3)
-        drv.send("\x1b")
+        drv.send("\x1b\x1b")                                        # Ctrl-D quits only an empty input
         wait_until(lambda: buffer.text == "", what="the input to clear")
         drv.quit()
     finally:
@@ -187,7 +183,9 @@ def test_messages_a_stop_left_unsent_go_back_into_the_input_before_what_is_typed
 
 
 def test_up_on_an_empty_input_takes_back_a_queued_message_before_the_model_reads_it(tmp_path):
-    srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 3")], [say("done")]])
+    # Hold the command until the draft is back. A slow terminal must not give the model a head start.
+    job = 'echo $$ > pid; while [[ ! -f proceed && $SECONDS -lt 30 ]]; do sleep 0.05; done'
+    srv = FakeResponses([[call("bash", 1, command=job)], [say("done")]])
     try:
         session.save_setting("api_base", srv.url)
         drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
@@ -199,15 +197,18 @@ def test_up_on_an_empty_input_takes_back_a_queued_message_before_the_model_reads
         drv.send("\x1b[A")                                          # ↑ on the empty input
         wait_until(lambda: buffer.text == "oops, not this", what="the message to come back")
         assert drv.app.queued == []
+        assert len(srv.requests) == 1
+        (tmp_path / "proceed").touch()
         drv.wait_idle()
-        drv.send("\x1b")
-        time.sleep(0.3)
-        drv.send("\x1b")
+        assert len(srv.requests) == 2 and "oops, not this" not in json.dumps(srv.requests[1]["input"])
+        assert buffer.text == "oops, not this"
+        drv.send("\x1b\x1b")                                        # one write keeps Esc Esc inside its time limit
         wait_until(lambda: buffer.text == "", what="the input to clear")
         drv.quit()
+        assert len(srv.requests) == 2
     finally:
+        (tmp_path / "proceed").touch()
         srv.close()
-    assert len(srv.requests) == 2 and "oops, not this" not in json.dumps(srv.requests[1]["input"])
 
 
 def test_ctrl_r_searches_what_was_sent_and_puts_the_pick_in_the_input(tmp_path):
@@ -230,9 +231,7 @@ def test_ctrl_r_searches_what_was_sent_and_puts_the_pick_in_the_input(tmp_path):
         time.sleep(0.5)
         drv.send("\x1b")                                            # cancelled: what was typed comes back
         wait_until(lambda: drv.app.prompt.app.is_running and buffer.text == "fix the parser", what="the input back")
-        drv.send("\x1b")
-        time.sleep(0.3)
-        drv.send("\x1b")
+        drv.send("\x1b\x1b")
         wait_until(lambda: buffer.text == "", what="the input to clear")
         drv.quit()
     finally:
