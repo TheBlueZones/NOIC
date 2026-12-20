@@ -32,6 +32,8 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/build/native-target
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
+      NOIC_WINDOW_RELEASE: '1'
+      NOIC_WINDOW_COMPACT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,7 +74,7 @@ jobs:
           uv run --no-sync pytest -q -rs --basetemp="$cases/run" --junitxml="$RUNNER_TEMP/noic-pytest.xml" \
             tests/test_noic_isolation.py tests/test_release_workflows.py \
             tests/test_startup_dependencies.py tests/test_mac_receipt.py tests/test_mac_signing.py \
-            tests/test_noic_demo.py tests/test_check_snapshots.py \
+            tests/test_noic_demo.py tests/test_check_snapshots.py tests/test_chatgpt_check.py \
             tests/test_server.py::test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command \
             tests/test_workbench.py::test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder \
             tests/test_workbench.py::test_list_worktrees_keeps_real_paths_and_rejects_incomplete_records \
@@ -102,6 +104,7 @@ jobs:
           lipo "$app/Contents/Resources/core/noic" -verify_arch arm64
           codesign --verify --deep --strict "$app"
       - name: Exercise the deferred native tests against the real app resources
+        id: bundled
         run: |
           set -euo pipefail
           ln -s "$PWD/build/NOIC.app/Contents/Resources" build/native-resources
@@ -113,6 +116,7 @@ jobs:
           set -o pipefail
           uv run --no-sync python native/tests/window.py 2>&1 | tee "$RUNNER_TEMP/noic-window.txt"
       - name: Exercise Cmd+V with private AppKit pasteboards in both themes
+        if: "!cancelled() && steps.bundled.outcome == 'success'"
         timeout-minutes: 4
         run: |
           set -o pipefail
@@ -202,7 +206,14 @@ jobs:
           profile=$(mktemp -d "$RUNNER_TEMP/noic-final.XXXXXX")
           (cd "$profile" && env -i PATH=/usr/bin:/bin HOME="$profile" NOIC_HOME="$profile" \
             "$app/Contents/MacOS/noic-desktop" --check-install)
-          xcrun swiftc -swift-version 5 native/macos/verify_window.swift -o "$RUNNER_TEMP/window-check"
+          if ! xcrun swiftc -swift-version 5 native/macos/verify_window.swift -o "$RUNNER_TEMP/window-check" \
+              2>&1 | tee "$RUNNER_TEMP/build-window-check.txt"; then
+            grep -E '^native/macos/verify_window\.swift:[0-9]+:[0-9]+: error:' "$RUNNER_TEMP/build-window-check.txt" \
+              | head -n 8 | while IFS= read -r line; do
+                echo "::error title=Window check::${line//%/%25}"
+              done
+            exit 1
+          fi
           "$RUNNER_TEMP/window-check" "$app" native/macos/landing.js "$RUNNER_TEMP/noic-window.json"
           python3 -I native/macos/receipt.py finalize "release/$PACKAGE" --candidate "candidate/$PACKAGE"
           python3 -I native/macos/receipt.py verify "release/$PACKAGE"

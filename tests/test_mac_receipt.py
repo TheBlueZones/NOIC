@@ -159,3 +159,15 @@ def test_failure_annotations_preserve_source_locations_and_drop_runner_paths_and
     assert "tests/probe/window.rs:56" in public and "window.py:18" in public
     assert RENAME in public and "private" not in public and ".." not in public
     assert all("\n" not in note for note in notes)
+
+
+def test_timeout_locations_only_record_last_safe_window_transition(tmp_path):
+    (tmp_path / "noic-window.txt").write_text(
+        "NOIC window step 2 capture=false loading=false posting=false busy=true\n"
+        "NOIC window step 6 capture=false loading=false posting=false busy=false\n"
+        "NOIC window step 7 capture=false loading=false posting=false busy=false private data\n"
+        "NOIC card step 8 capture=true loading=false posting=false busy=false\n"
+        "subprocess.TimeoutExpired: Command '/private/other' timed out\n")
+    assert set(receipt.annotations(tmp_path)) == {
+        "window step 6 capture=false loading=false posting=false busy=false",
+        "card step 8 capture=true loading=false posting=false busy=false", "window timeout"}

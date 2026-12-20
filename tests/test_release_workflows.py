@@ -355,6 +355,9 @@ def test_native_mac_pipeline_accounts_for_deferred_cases_and_runs_real_windows_w
     assert "tests/test_mac_signing.py" in package and "tests/test_mac_receipt.py" in package
     assert '--junitxml="$RUNNER_TEMP/noic-pytest.xml"' in package
     assert "noic-cargo.txt" in package and "noic-bundle.txt" in package
+    assert "NOIC_WINDOW_RELEASE: '1'" in package and "NOIC_WINDOW_COMPACT: '1'" in package
+    assert "tests/test_chatgpt_check.py" in package
+    assert "id: bundled" in package and "steps.bundled.outcome == 'success'" in package
     assert "secrets." not in package and "contents: write" not in package
     cursor = 0
     for part in ("python native/bundle.py", "build/native-resources", "-- --ignored", "python native/tests/window.py",

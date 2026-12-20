@@ -14,6 +14,7 @@ pub struct Probe {
     step: u8,
     waiting: bool,
     answered_peer: bool,
+    checkpoint: Option<(u8, bool, bool, bool, bool)>,
 }
 
 impl App {
@@ -25,6 +26,23 @@ impl App {
             return;
         };
         ctx.request_repaint_after(Duration::from_millis(100));
+        let checkpoint = (
+            self.probe.step,
+            self.probe.waiting,
+            self.loading,
+            self.pending.is_some(),
+            self.chat.busy(),
+        );
+        if self.probe.checkpoint != Some(checkpoint) {
+            self.probe.checkpoint = Some(checkpoint);
+            let (step, capture, loading, posting, busy) = checkpoint;
+            let panel = if std::env::var_os("NOIC_CARD_TEST").is_some() {
+                "card"
+            } else {
+                "window"
+            };
+            eprintln!("NOIC {panel} step {step} capture={capture} loading={loading} posting={posting} busy={busy}");
+        }
         assert!(self.error.is_empty(), "unexpected UI error: {}", self.error);
         if self.loading || self.pending.is_some() || (self.chat.busy() && !self.probe.tour.preview_busy) {
             return;

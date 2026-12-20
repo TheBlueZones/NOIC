@@ -1,6 +1,7 @@
 """Run the real native window, Python service, scripted local model and offline renderers."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -53,15 +54,28 @@ def exercise_peer(exe, root, home, env):
             process.wait()
 
 
+def probe_binary(folder):
+    # High-DPI window captures on software GPUs should use the optimizations the published binary gets.
+    target = ROOT / "build/native-target"
+    release = os.environ.get("NOIC_WINDOW_RELEASE") == "1"
+    subprocess.run(["cargo", "build", "--locked", "--manifest-path", "native/Cargo.toml", "--target-dir", target,
+                    "--features", "window-test", *(["--release"] if release else [])], cwd=ROOT, check=True)
+    if not release:
+        return target / "debug/noic-desktop"
+    # Keep the instrumented executable separate from both NOIC.app and any user's previous release build.
+    binary = folder / "noic-desktop"
+    shutil.copy2(target / "release/noic-desktop", binary)
+    (folder / "Resources").symlink_to((ROOT / "build/native-resources").resolve(strict=True), target_is_directory=True)
+    return binary
+
+
 def main():
     build = ROOT / "build"
-    target = build / "native-target"
-    subprocess.run(["cargo", "build", "--locked", "--manifest-path", "native/Cargo.toml", "--target-dir", target,
-                    "--features", "window-test"], cwd=ROOT, check=True)
     server = FakeResponses([[say(REPLY)], [say("terminal result")], [say("desktop result")]])
     try:
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
+            exe = probe_binary(root)
             for profile in ("dark", "light"):
                 if profile == "light":
                     server.script.append([say(REPLY)])
@@ -73,8 +87,9 @@ def main():
                 env = {k: v for k, v in os.environ.items() if k in keep}
                 env.update(NOIC_HOME=str(home), NOIC_WEB_IDLE_S="25", NOIC_WINDOW_FAKE=server.url,
                            NOIC_WINDOW_TEST=str(home), NO_PROXY="*")
-                exe = target / "debug/noic-desktop"
                 if profile == "dark":
+                    if os.environ.get("NOIC_WINDOW_COMPACT"):
+                        env["NOIC_WINDOW_COMPACT"] = "1"
                     exercise_peer(exe, root, home, env)
                     print("terminal → native → terminal: same session, both directions OK", flush=True)
                 else:

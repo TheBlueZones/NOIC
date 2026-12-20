@@ -160,6 +160,14 @@ def annotations(folder: Path) -> list[str]:
         if not path.exists():
             continue
         log = path.read_text(encoding="utf-8", errors="replace")
+        if suffix in ("window", "paste"):
+            if "subprocess.TimeoutExpired:" in log:
+                notes.add(f"{suffix} timeout")
+            for panel in ("window", "card"):
+                stages = re.findall(rf"^NOIC ({panel} step [0-9]{{1,2}} capture=(?:true|false) loading=(?:true|false)"
+                                    r" posting=(?:true|false) busy=(?:true|false))$", log, re.M)
+                if stages:
+                    notes.add(stages[-1])
         notes.update(re.findall(r"^test ([A-Za-z0-9_:]+) \.\.\. FAILED$", log, re.M))
         for name, number in re.findall(r"panicked at (?:src/\.\./)?((?:src|tests)/[\w/]+\.rs):(\d+):", log):
             notes.add(f"{name}:{number}")

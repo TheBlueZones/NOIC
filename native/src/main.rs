@@ -109,6 +109,8 @@ fn main() -> eframe::Result {
     #[cfg(feature = "window-test")]
     let viewport = if std::env::var_os("NOIC_CARD_TEST").is_some() {
         viewport.with_inner_size([1440., 940.])
+    } else if std::env::var_os("NOIC_WINDOW_COMPACT").is_some() {
+        viewport.with_inner_size([800., 530.])
     } else {
         viewport
     };

@@ -9,7 +9,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from window import ROOT, FakeResponses, say
+from window import ROOT, FakeResponses, probe_binary, say
 
 
 def png(colors):
@@ -21,7 +21,7 @@ def png(colors):
     return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
 
 
-def exercise(theme):
+def exercise(exe, theme):
     first = png([(39, 89, 121), (76, 165, 173), (171, 231, 211)])
     second = png([(195, 130, 94), (240, 175, 104), (255, 220, 161)])
     server = FakeResponses([[say('收到图片')], [say('收到混合消息')]])
@@ -38,8 +38,7 @@ def exercise(theme):
             env.update(NOIC_HOME=str(home), NOIC_UI_TOUR='attachments', NOIC_WEB_IDLE_S='25', NO_PROXY='*',
                        NOIC_WINDOW_TEST=str(home), NOIC_WINDOW_FAKE=server.url)
             try:
-                subprocess.run([ROOT / 'build/native-target/debug/noic-desktop'], cwd=tmp, env=env,
-                               check=True, timeout=60)
+                subprocess.run([exe], cwd=tmp, env=env, check=True, timeout=60)
                 assert (home / 'tour.ok').exists()
                 assert len(server.requests) == 2
                 for number, body in enumerate(server.requests, 1):
@@ -70,9 +69,9 @@ def exercise(theme):
 if __name__ == '__main__':
     if sys.platform != 'darwin':
         raise SystemExit('Requires an interactive macOS session')
-    subprocess.run(['cargo', 'build', '--locked', '--manifest-path', 'native/Cargo.toml', '--features', 'window-test',
-                    '--target-dir', ROOT / 'build/native-target'], cwd=ROOT, check=True)
-    for profile in sys.argv[1:] or ['dark', 'light']:
-        if profile not in ('dark', 'light'):
-            raise SystemExit('Choose dark or light')
-        exercise(profile)
+    with tempfile.TemporaryDirectory() as tools:
+        binary = probe_binary(Path(tools))
+        for profile in sys.argv[1:] or ['dark', 'light']:
+            if profile not in ('dark', 'light'):
+                raise SystemExit('Choose dark or light')
+            exercise(binary, profile)
