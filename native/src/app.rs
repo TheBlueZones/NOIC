@@ -1563,6 +1563,14 @@ impl eframe::App for App {
         self.updates(ctx);
         self.preference_keys(ctx);
         self.poll_sessions(ctx);
+        match self.history.tick(ctx) {
+            Ok(true) => {
+                self.sidebar_order = None;
+                self.track_reply();
+            }
+            Ok(false) => {}
+            Err(message) => self.error = message.into(),
+        }
         self.workspace(ctx);
         self.local.tick(ctx, &self.draft.text);
         let input_id = egui::Id::new("input-message");

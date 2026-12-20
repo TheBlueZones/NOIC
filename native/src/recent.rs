@@ -11,6 +11,12 @@ struct Preferences {
     show_workspace: bool,
 }
 
+// A newly discovered idle conversation starts read only if no other window has seen it running.
+struct Progress {
+    initial: f64,
+    acknowledged: f64,
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 pub(in crate::app) struct History {
@@ -23,6 +29,10 @@ pub(in crate::app) struct History {
     file: Option<PathBuf>,
     #[serde(skip)]
     saved: Option<Preferences>,
+    #[serde(skip)]
+    pending: BTreeMap<String, Progress>,
+    #[serde(skip)]
+    retry: Option<(Instant, usize)>,
 }
 
 impl Default for History {
@@ -35,6 +45,8 @@ impl Default for History {
             seen: BTreeMap::new(),
             file: None,
             saved: None,
+            pending: BTreeMap::new(),
+            retry: None,
         }
     }
 }
@@ -226,10 +238,8 @@ impl History {
 
     // A background completion should not roll back a preference or a read marker from another window.
     // Only overlay fields the person actually changed here since our last successful read or write.
-    fn sync(&mut self) -> Result<Option<std::fs::File>, &'static str> {
-        let Some(file) = self.file.clone() else { return Ok(None) };
-        let guard =
-            local_state::try_lock(&file.with_extension("lock")).map_err(|_| "暂时无法更新最近会话，请重试")?;
+    fn refresh(&mut self) -> Result<(), &'static str> {
+        let Some(file) = self.file.clone() else { return Ok(()) };
         let other = Self::load(file)?;
         if let Some(saved) = self.saved {
             if self.limit == saved.limit {
@@ -247,12 +257,59 @@ impl History {
         }
         self.seen = other.seen;
         self.saved = other.saved;
-        Ok(Some(guard))
+        Ok(())
+    }
+
+    fn merge(&mut self) -> bool {
+        let mut dirty = self.saved.is_some_and(|saved| saved != self.preferences());
+        for (id, mark) in &self.pending {
+            let last = self.seen.entry(id.clone()).or_insert_with(|| {
+                dirty = true;
+                mark.initial
+            });
+            if mark.acknowledged > *last {
+                *last = mark.acknowledged;
+                dirty = true;
+            }
+        }
+        dirty
     }
 
     pub(super) fn save(&mut self) -> Result<(), &'static str> {
-        let _guard = self.sync()?;
-        self.persist()
+        let Some(file) = &self.file else {
+            self.pending.clear();
+            return Ok(());
+        };
+        let attempts = self.retry.take().map_or(0, |(_, n)| n);
+        let _guard = match local_state::try_lock(&file.with_extension("lock")) {
+            Ok(guard) => guard,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && attempts < 5 => {
+                let delay = Duration::from_millis(40 << attempts);
+                self.retry = Some((Instant::now() + delay, attempts + 1));
+                return Ok(());
+            }
+            Err(_) => return Err("暂时无法更新最近会话，请重试"),
+        };
+        self.refresh()?;
+        if self.merge() {
+            self.persist()?;
+        }
+        self.pending.clear();
+        Ok(())
+    }
+
+    pub(in crate::app) fn tick(&mut self, ctx: &Context) -> Result<bool, &'static str> {
+        let Some((at, _)) = self.retry else { return Ok(false) };
+        if at <= Instant::now() {
+            self.save()?;
+            if self.retry.is_none() {
+                return Ok(true);
+            }
+        }
+        if let Some((at, _)) = self.retry {
+            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+        }
+        Ok(false)
     }
 
     fn persist(&mut self) -> Result<(), &'static str> {
@@ -268,36 +325,37 @@ impl History {
     // On first launch, old sessions aren't new notifications. Record a running session as unread
     // if it finishes in the background, even if the completion and start have identical timestamps.
     pub(in crate::app) fn observe(&mut self, items: &[Value], visible: &Value) -> Result<(), &'static str> {
-        let _guard = self.sync()?;
-        let mut dirty = self.saved.is_some_and(|saved| saved != self.preferences());
+        // persist() publishes by atomic rename. An ordinary poll can read the last complete version
+        // without taking a writer lock. Only changed fields are replayed under lock before saving.
+        self.refresh()?;
         for row in items {
             let id = text(&row["id"]);
             if id.is_empty() {
                 continue;
             }
             let seen = row["seen"].as_f64().unwrap_or_default();
-            let last = self.seen.entry(id.to_owned()).or_insert_with(|| {
-                dirty = true;
-                if seen > 0. || row["busy"] == true {
-                    seen
-                } else {
-                    updated(row)
-                }
-            });
-            let previous = last.max(seen);
-            // A late running poll from another window must never move a read marker backwards.
-            let value = if row["busy"] != true && row["id"] == *visible {
-                previous.max(updated(row))
+            let busy = row["busy"] == true;
+            let acknowledged = if !busy && row["id"] == *visible {
+                seen.max(updated(row))
             } else {
-                previous
+                seen
             };
-            if *last != value {
-                *last = value;
-                dirty = true;
+            if self.seen.get(id).is_some_and(|last| *last >= acknowledged) {
+                continue;
             }
+            let mark = self.pending.entry(id.to_owned()).or_insert_with(|| Progress {
+                initial: if seen > 0. || busy { seen } else { updated(row) },
+                acknowledged,
+            });
+            mark.acknowledged = mark.acknowledged.max(acknowledged);
         }
-        if dirty {
-            self.persist()?;
+        if self.merge() {
+            if self.retry.is_none() {
+                self.save()?;
+            }
+        } else {
+            self.pending.clear();
+            self.retry = None;
         }
         Ok(())
     }
@@ -346,6 +404,81 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_only_poll_remains_available_while_another_window_is_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut history = History::load(file.clone()).unwrap();
+        let _guard = local_state::try_lock(&file.with_extension("lock")).unwrap();
+        history.observe(&[], &Value::Null).unwrap();
+        assert!(!file.exists());
+
+        let mut other = History::load(file.clone()).unwrap();
+        other.seen.insert("a".to_owned(), 2.);
+        other.show_workspace = true;
+        other.persist().unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let rows = [json!({"id":"a","updated":3.})];
+        history.observe(&rows, &Value::Null).unwrap();
+        assert!(history.show_workspace);
+        assert!(history.status(&rows[0]) == Status::Unread);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn deferred_reads_merge_with_the_winning_window_and_keep_unrelated_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut history = History::load(file.clone()).unwrap();
+        let rows = [json!({"id":"a","updated":30.}), json!({"id":"b","updated":50.})];
+        let guard = local_state::try_lock(&file.with_extension("lock")).unwrap();
+        history.limit = 17;
+        history.observe(&rows, &json!("a")).unwrap();
+        assert!(history.retry.is_some());
+        assert!(history.status(&rows[0]) == Status::Idle);
+        history
+            .observe(&[json!({"id":"a","updated":20.})], &json!("a"))
+            .unwrap();
+
+        let mut other = History::load(file.clone()).unwrap();
+        other.show_workspace = true;
+        other.seen.insert("a".to_owned(), 10.);
+        other.seen.insert("b".to_owned(), 15.);
+        other.persist().unwrap();
+        drop(guard);
+
+        history.retry.as_mut().unwrap().0 = Instant::now();
+        assert!(history.tick(&Context::default()).unwrap());
+        assert!(history.pending.is_empty() && history.retry.is_none());
+        let read = History::load(file).unwrap();
+        assert_eq!(read.limit, 17);
+        assert!(read.show_workspace);
+        assert_eq!(read.seen["a"], 30.);
+        assert_eq!(read.seen["b"], 15.);
+        assert!(read.status(&rows[1]) == Status::Unread);
+    }
+
+    #[test]
+    fn a_stuck_writer_reports_failure_without_blocking_or_overwriting_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut history = History::load(file.clone()).unwrap();
+        let guard = local_state::try_lock(&file.with_extension("lock")).unwrap();
+        history.collapsed = true;
+        history.save().unwrap();
+        let ctx = Context::default();
+        for n in 1..=5 {
+            let (at, retries) = history.retry.as_mut().unwrap();
+            assert_eq!(*retries, n);
+            *at = Instant::now();
+            assert_eq!(history.tick(&ctx).is_err(), n == 5);
+        }
+        assert!(history.retry.is_none() && !file.exists());
+        drop(guard);
+        history.save().unwrap();
+        assert!(History::load(file).unwrap().collapsed);
+    }
 
     #[test]
     fn a_second_window_cannot_overwrite_new_preferences_or_revive_a_read_failure() {

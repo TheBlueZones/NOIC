@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -59,7 +60,12 @@ def exercise(binary, root, model, theme):
     env = {k: os.environ[k] for k in keep if k in os.environ}
     env.update(NOIC_HOME=str(home), NOIC_WEB_IDLE_S="25", NOIC_WINDOW_FAKE=model.url, NO_PROXY="*")
     writers, expected = {}, {}
+    guard = None
     try:
+        if theme == "light":
+            # A read-only startup poll must never fail just because a different window is saving preferences.
+            guard = (home / "native-recent.lock").open("ab")
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for i in range(1, 7):
             folder = root / f"writer-{i}"
             folder.mkdir()
@@ -75,6 +81,8 @@ def exercise(binary, root, model, theme):
                 # The first app starts the web service. The other five must join the same one.
                 all_ready(writers, "ready")
         all_ready(writers, "ready")
+        if guard:
+            guard.close()
         assert not list((home / "native-drafts").glob("*.txt"))
         proceed(writers, "ready")
         all_ready(writers, "written")
@@ -105,6 +113,8 @@ def exercise(binary, root, model, theme):
         print(f"{theme}: 6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, "
               "storage verified, 0 messages", flush=True)
     finally:
+        if guard:
+            guard.close()
         for process in writers.values():
             if process.poll() is None:
                 process.kill()
