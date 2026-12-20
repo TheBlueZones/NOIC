@@ -91,6 +91,7 @@ pub enum Action {
     Write(u64, Write),
     SignIn(Login),
     VerifyChatGPT(Value),
+    Storage(u64),
     Activate(Connection),
     RefreshDefaults,
     Refresh,
@@ -115,6 +116,7 @@ pub enum Update {
     Tasks(Reply),
     SignIn(Login, Reply),
     ChatGPTCheck(Value, Reply),
+    Storage(u64, Reply),
     Activated(String, Activation),
     DefaultsFailed,
     Sent,
@@ -607,6 +609,19 @@ impl Worker {
                     self.sink.send_global(Update::SignIn(op, Err("登录服务不可用".into())));
                 }
             }
+            Action::Storage(ticket) => {
+                // A scan of a large workspace must not delay stop, navigation, picture loading or sign-in.
+                let api = self.api.clone();
+                let sink = self.sink.clone();
+                if std::thread::Builder::new()
+                    .name("storage-check".into())
+                    .spawn(move || sink.send_global(Update::Storage(ticket, api.get("workbench/storage"))))
+                    .is_err()
+                {
+                    self.sink
+                        .send_global(Update::Storage(ticket, Err("暂时无法检查".into())));
+                }
+            }
             Action::VerifyChatGPT(offer) => {
                 // A slow sign-in refresh must not queue up pictures, navigation or the stop button.
                 let api = self.api.clone();
@@ -774,7 +789,13 @@ mod tests {
         assert_interrupts_work(Action::VerifyChatGPT(json!({"id":"offer"})));
     }
 
+    #[test]
+    fn a_storage_scan_does_not_block_interactive_session_actions() {
+        assert_interrupts_work(Action::Storage(42));
+    }
+
     fn assert_interrupts_work(action: Action) {
+        let scan = matches!(action, Action::Storage(42));
         let check = matches!(action, Action::VerifyChatGPT(_));
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -790,7 +811,10 @@ mod tests {
                     let mut buf = [0u8; 1024];
                     let n = stream.read(&mut buf).unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]);
-                    if req.contains("/api/sessions/s1/models") || req.contains("/api/login/check") {
+                    if req.contains("/api/sessions/s1/models")
+                        || req.contains("/api/login/check")
+                        || req.starts_with("GET /api/workbench/storage")
+                    {
                         while !gate.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_millis(10));
                         }
@@ -834,7 +858,9 @@ mod tests {
             "slow action blocked interrupt"
         );
         let result = rx.recv_timeout(Duration::from_secs(2));
-        if check {
+        if scan {
+            assert!(matches!(result, Ok((u64::MAX, Update::Storage(42, Ok(data)))) if data["models"].is_array()));
+        } else if check {
             assert!(matches!(result, Ok((u64::MAX, Update::ChatGPTCheck(p, Ok(_)))) if p["id"] == "offer"));
         } else {
             assert!(matches!(result, Ok((1, Update::Models(_)))));

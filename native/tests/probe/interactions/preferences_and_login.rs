@@ -312,3 +312,128 @@ fn chatgpt_check_keeps_the_question_and_quota_notice_above_send_in_a_short_windo
     }
     assert!(send.bottom() < size.y && rx.try_recv().is_err());
 }
+
+#[test]
+fn opening_the_storage_tab_is_quiet_and_shows_the_manual_draft_path_in_compact_windows() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = check_home("storage");
+    app.preferences.show(&ctx, false);
+    app.draft.text = "未发送的内容".into();
+    let size = vec2(800., 530.);
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    assert!(view.has("草稿 → 完整副本"));
+    let tab = click_at(&ctx, &mut app, view.get("存储").center(), size);
+    assert!(tab.get("检查本机存储").bottom() < size.y && tab.has("不会删除"));
+    assert!(rx.try_recv().is_err());
+    click_at(&ctx, &mut app, tab.get("管理草稿").center(), size);
+    let deadline = Instant::now() + std::time::Duration::from_secs(3);
+    while !frame_at(&ctx, &mut app, vec![], size).has("完整副本") {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(app.draft.text, "未发送的内容");
+    assert!(rx.try_recv().is_err());
+}
+
+fn storage_report() -> Value {
+    json!({
+        "sizes":{"native-drafts":1024,"snapshots":2048,"workspaces":1024,"web.log":0},
+        "history":{"stores":5,"nested":2,"found":1,"busy":1,"unknown":1},
+        "drafts":{"text":1,"complete":3},"partial":true,
+        "path":"private-details"
+    })
+}
+
+#[test]
+fn a_manual_storage_check_can_report_incomplete_results_but_never_send_or_disclose_paths() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = check_home("storage");
+    app.preferences.show(&ctx, false);
+    app.draft.text = "未发送的内容".into();
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let tab = click(&ctx, &mut app, view.get("存储").center());
+    let waiting = click(&ctx, &mut app, tab.get("检查本机存储").center());
+    let (_, Action::Storage(id)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(waiting.has("正在检查") && !waiting.has("重新检查"));
+    tx.send((u64::MAX, Update::Storage(id, Ok(storage_report())))).unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    for text in [
+        "4.0 KiB",
+        "部分",
+        "1 个快照库",
+        "正在使用",
+        "未能核对",
+        "3 份完整副本",
+        "重新检查",
+    ] {
+        assert!(view.has(text), "missing {text}: {:?}", view.0);
+    }
+    assert!(!view.has("private-details"));
+    assert_eq!(app.draft.text, "未发送的内容");
+    assert!(app.pending.is_none() && rx.try_recv().is_err());
+}
+
+#[test]
+fn a_failed_storage_check_is_local_and_retry_rejects_stale_results() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = check_home("storage");
+    app.preferences.show(&ctx, false);
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let tab = click(&ctx, &mut app, view.get("存储").center());
+    click(&ctx, &mut app, tab.get("检查本机存储").center());
+    let (_, Action::Storage(first)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((u64::MAX, Update::Storage(first, Err("private-error".into()))))
+        .unwrap();
+    let failed = frame(&ctx, &mut app, vec![]);
+    assert!(failed.has("暂时无法检查") && !failed.has("private-error"));
+    click(&ctx, &mut app, failed.get("重试").center());
+    let (_, Action::Storage(next)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((u64::MAX, Update::Storage(first, Ok(storage_report()))))
+        .unwrap();
+    assert!(frame(&ctx, &mut app, vec![]).has("正在检查"));
+    tx.send((u64::MAX, Update::Storage(next, Ok(json!({"partial":false})))))
+        .unwrap();
+    let invalid = frame(&ctx, &mut app, vec![]);
+    assert!(invalid.has("暂时无法检查") && !invalid.has("4.0 KiB"));
+    assert!(!app.disconnected && rx.try_recv().is_err());
+}
+
+#[test]
+fn a_disconnected_storage_check_cannot_reopen_a_tab_or_fill_a_new_connection() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = check_home("first");
+    app.preferences.show(&ctx, false);
+    frame(&ctx, &mut app, vec![]);
+    let view = frame(&ctx, &mut app, vec![]);
+    let tab = click(&ctx, &mut app, view.get("存储").center());
+    let waiting = click(&ctx, &mut app, tab.get("检查本机存储").center());
+    let (_, Action::Storage(ticket)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let away = click(&ctx, &mut app, waiting.get("通用").center());
+    let back = click(&ctx, &mut app, away.get("存储").center());
+    assert!(back.has("正在检查") && rx.try_recv().is_err());
+    tx.send((u64::MAX, Update::Offline("连接中断".into()))).unwrap();
+    let disconnected = frame(&ctx, &mut app, vec![]);
+    assert!(!disconnected.has("正在检查") && disconnected.has("重新连接"));
+    app.disconnected = false;
+    app.home = check_home("second");
+    tx.send((u64::MAX, Update::Storage(ticket, Ok(storage_report()))))
+        .unwrap();
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(view.has("检查本机存储") && !view.has("4.0 KiB"));
+    assert!(rx.try_recv().is_err());
+}

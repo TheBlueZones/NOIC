@@ -317,6 +317,7 @@ impl App {
         self.models = Default::default();
         self.signin = Default::default();
         self.preferences.picker.offline();
+        self.preferences.storage.offline();
         self.preferences.check = Default::default();
         self.preferences.refreshed(false);
         self.library.close();
@@ -475,6 +476,7 @@ impl App {
                 Update::Tasks(Err(e)) => self.task_error = e,
                 Update::SignIn(op, reply) => self.signin_reply(ctx, op, reply),
                 Update::ChatGPTCheck(offer, reply) => self.preferences.check.finish(&offer, reply),
+                Update::Storage(ticket, reply) => self.preferences.storage.finish(ticket, reply),
                 Update::Activated(id, result) => {
                     if self.preferences.picker.complete(&id, result)
                         && !self.preferences.open

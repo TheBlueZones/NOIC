@@ -2,11 +2,15 @@
 use super::*;
 use egui::{Align, Layout, Modifiers};
 
+#[path = "storage.rs"]
+mod storage;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
 enum Tab {
     #[default]
     General,
     Drafts,
+    Storage,
     Connection,
     Shortcuts,
 }
@@ -21,6 +25,7 @@ pub(super) struct Preferences {
     refresh: Option<&'static str>,
     pub(super) picker: connection_picker::Picker,
     pub(super) check: chatgpt_check::Check,
+    pub(super) storage: storage::Scan,
 }
 
 const REFRESHING: &str = "刷新中…";
@@ -251,7 +256,7 @@ impl App {
         ui.add_space(8.);
         self.draft_settings(ui);
         note(ui, "未发送的正文会以明文保存在本机。关闭后停止读写，已有文件保留。");
-        note(ui, "附件和引用只在当前窗口中保留，退出前请另行保存。");
+        note(ui, "若需保留附件或引用，请到「草稿 → 完整副本」手动保存。");
     }
 
     fn connection_preferences(&mut self, ui: &mut Ui) {
@@ -357,6 +362,7 @@ impl App {
                 for (tab, label) in [
                     (Tab::General, "通用"),
                     (Tab::Drafts, "草稿"),
+                    (Tab::Storage, "存储"),
                     (Tab::Connection, "连接"),
                     (Tab::Shortcuts, "快捷键"),
                 ] {
@@ -384,6 +390,7 @@ impl App {
                 }
                 let content: fn(&mut Self, &mut Ui) = match self.preferences.tab {
                     Tab::General => Self::general_preferences,
+                    Tab::Storage => Self::storage_preferences,
                     Tab::Connection => Self::connection_preferences,
                     Tab::Shortcuts => |_, ui| shortcuts(ui),
                     Tab::Drafts => return self.draft_shelf(ui, height),
