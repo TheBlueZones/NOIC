@@ -258,6 +258,14 @@ uv run python native/tests/tour.py
 uv run python native/tests/paste.py  # macOS: 独立剪贴板和离线模型，不使用通用剪贴板
 ```
 
+日常改动可以按[交互测试目录](tests/probe/interactions)的文件名筛选，直接运行 Rust 控件测试，无需打开系统窗口。
+例如，改动会话列表后运行第一条命令，改动废纸篓后运行第二条。
+
+```sh
+cargo test --locked --manifest-path native/Cargo.toml --all-features -- app::interactions::navigation::
+cargo test --locked --manifest-path native/Cargo.toml --all-features -- app::interactions::archive_and_trash::
+```
+
 窗口测试需要图形会话，使用临时工作区和脚本化本地模型，覆盖会话回放、绘图、编辑、暂存及提交确认。
 深浅色截图在 `build/native-*.png`。Git 端到端测试只向临时目录中的裸仓库推送，不访问真实远端。
 

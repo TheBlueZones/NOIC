@@ -48,7 +48,7 @@ coding agent、Claude Code、AI 编程等开发助手相关词。这里也包括
 不同时引入看板、第二条项目栏和通知中心，以免同一任务出现更多副本。
 
 [排序和已读状态](../native/src/recent.rs) · [侧栏](../native/src/sidebar.rs) ·
-[窗口交互测试](../native/tests/probe/interactions.rs)
+[侧栏交互测试](../native/tests/probe/interactions/navigation.rs)
 
 - [TheBlueZones/noic-dsh-plugins][1] · `client.js` 第 198 行。按等待、运行、未读、最近的顺序归组。
   沿用插件原有的优先级。置顶独立，同一会话只占一个快捷键。
