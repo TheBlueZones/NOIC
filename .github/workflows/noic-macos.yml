@@ -27,6 +27,9 @@ jobs:
       UV_PYTHON: '3.12'
       UV_MANAGED_PYTHON: '1'
       UV_NO_EDITABLE: '1'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/build/native-target
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,7 +67,7 @@ jobs:
           fi
           uv run --no-sync pytest -q -rs --basetemp="$cases/run" --junitxml="$RUNNER_TEMP/noic-pytest.xml" \
             tests/test_noic_isolation.py tests/test_release_workflows.py \
-            tests/test_startup_dependencies.py tests/test_mac_receipt.py \
+            tests/test_startup_dependencies.py tests/test_mac_receipt.py tests/test_mac_signing.py \
             tests/test_noic_demo.py tests/test_check_snapshots.py \
             tests/test_server.py::test_streamed_output_is_bounded_and_cannot_bleed_into_a_later_command \
             tests/test_workbench.py::test_tasks_count_only_other_running_sessions_in_the_same_resolved_folder \
@@ -100,6 +103,12 @@ jobs:
           ln -s "$PWD/build/NOIC.app/Contents/Resources" build/native-resources
           cargo test --locked --all-features --manifest-path native/Cargo.toml -- --ignored --color never \
             --test-threads=1 | tee "$RUNNER_TEMP/noic-bundle.txt"
+      - name: Verify light and dark windows, scripted replies and terminal handoff
+        timeout-minutes: 12
+        run: uv run --no-sync python native/tests/window.py
+      - name: Exercise Cmd+V with private AppKit pasteboards in both themes
+        timeout-minutes: 4
+        run: uv run --no-sync python native/tests/paste.py
       - name: Archive and checksum NOIC.app
         run: |
           ditto -c -k --keepParent build/NOIC.app "$PACKAGE"

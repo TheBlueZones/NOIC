@@ -83,7 +83,8 @@ def runtime(dest: Path) -> None:
 def mac_metadata(contents: Path, version: str) -> None:
     attrs = {"CFBundleExecutable": "noic-desktop", "CFBundleIdentifier": "app.noic.native",
              "CFBundleName": "NOIC", "CFBundleVersion": version, "CFBundleShortVersionString": version,
-             "CFBundlePackageType": "APPL", "CFBundleIconFile": "NOIC.icns", "NSHighResolutionCapable": True}
+             "CFBundlePackageType": "APPL", "CFBundleIconFile": "NOIC.icns", "NSHighResolutionCapable": True,
+             "LSMinimumSystemVersion": "13.0"}
     (contents / "Info.plist").write_bytes(plistlib.dumps(attrs))
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         icons = Path(folder) / "NOIC.iconset"
@@ -127,8 +128,7 @@ def main() -> None:
             shutil.copy2(target / "release/noic-desktop", bin_dir)
             if MAC:
                 mac_metadata(base, json.loads(Path("desktop/package.json").read_text())["version"])
-                subprocess.run(["codesign", "--force", "--deep", "--sign", "-", app], check=True)
-                subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+                subprocess.run([sys.executable, "-I", "native/macos/signing.py", "preview", app], check=True)
             # Test the staged executable before replacing a working build, without access to a developer profile.
             with tempfile.TemporaryDirectory() as home:
                 env = {"PATH": "/usr/bin:/bin", "HOME": home, "NOIC_HOME": home}

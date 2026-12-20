@@ -338,3 +338,22 @@ def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_s
     for invalid in [f"{digest}  NOIC-old.zip\n", f"{'0' * 64}  {archive}\n"]:
         (tmp_path / checksum).write_text(invalid)
         assert run() != 0 and not (tmp_path / "arguments").exists()
+
+
+def test_native_mac_pipeline_accounts_for_deferred_cases_and_runs_real_windows_with_private_fixtures():
+    flow = (WORKFLOWS / "noic-macos.yml").read_text()
+    package = job(flow, "package")
+    assert "branches: [noic-freehand-style]" in flow
+    assert "tests/test_mac_signing.py" in package and "tests/test_mac_receipt.py" in package
+    assert '--junitxml="$RUNNER_TEMP/noic-pytest.xml"' in package
+    assert "noic-cargo.txt" in package and "noic-bundle.txt" in package
+    assert "secrets." not in package and "contents: write" not in package
+    cursor = 0
+    for part in ("python native/bundle.py", "build/native-resources", "-- --ignored", "python native/tests/window.py",
+                 "python native/tests/paste.py", '--check-install', 'receipt.py collect "$PACKAGE"',
+                 'receipt.py verify "$PACKAGE"', "upload-artifact", "macos-arm64.checks.json"):
+        cursor = package.index(part, cursor) + len(part)
+    signer = (ROOT / "native/bundle.py").read_text()
+    assert '"native/macos/signing.py", "preview"' in signer
+    assert '"--deep", "--sign"' not in signer
+    assert '"LSMinimumSystemVersion": "13.0"' in signer
