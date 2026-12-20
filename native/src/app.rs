@@ -203,6 +203,9 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &Context) -> Self {
+        // Let the local service start while the first frame prepares its fonts and wordmark.
+        let mut bridge = Bridge::connect(ctx);
+        bridge.go(Action::Home(None));
         install_fonts(ctx);
         let mark = [
             include_bytes!("../../src/freehand/web/logo-on-light.svg").as_slice(),
@@ -212,8 +215,6 @@ impl App {
             let image = crate::kroki::svg(svg, 2., None).expect("embedded wordmark");
             ctx.load_texture("NOIC Ripple", image, Default::default())
         });
-        let mut bridge = Bridge::connect(ctx);
-        bridge.go(Action::Home(None));
         let home = std::env::var_os("NOIC_HOME")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)

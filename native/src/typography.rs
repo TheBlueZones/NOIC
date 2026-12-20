@@ -3,8 +3,52 @@ use eframe::egui::{self, FontData, FontDefinitions, FontFamily, RichText, Ui};
 use resvg::usvg::fontdb::{Database, FaceInfo, Source, Stretch, Style};
 use std::sync::{Arc, LazyLock};
 
+enum FontBytes {
+    #[cfg(unix)]
+    System(memmap2::Mmap),
+    Owned(Vec<u8>),
+}
+
+impl FontBytes {
+    fn read(path: &std::path::Path) -> std::io::Result<Self> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = file.metadata()?;
+            // Only the fixed, OS-managed font locations below are eligible. A project or user file
+            // may be truncated while NOIC is open, so keep a snapshot everywhere else.
+            if (path.starts_with("/System/Library/Fonts") || path.starts_with("/usr/share/fonts"))
+                && meta.is_file()
+                && meta.uid() == 0
+                && meta.mode() & 0o022 == 0
+            {
+                // SAFETY: these system collections are immutable to the app. System package upgrades
+                // replace them atomically, leaving the original inode intact while it is mapped.
+                if let Ok(data) = unsafe { memmap2::Mmap::map(&file) } {
+                    return Ok(Self::System(data));
+                }
+            }
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Self::Owned(bytes))
+    }
+}
+
+impl AsRef<[u8]> for FontBytes {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            #[cfg(unix)]
+            Self::System(data) => data,
+            Self::Owned(data) => data,
+        }
+    }
+}
+
 struct Collection {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<FontBytes>,
     regular: u32,
     emphasis: Option<u32>,
 }
@@ -20,7 +64,7 @@ fn simplified(face: &FaceInfo) -> bool {
 
 fn collection(paths: &[&str]) -> Option<Collection> {
     paths.iter().find_map(|path| {
-        let bytes = Arc::new(std::fs::read(path).ok()?);
+        let bytes = Arc::new(FontBytes::read(std::path::Path::new(path)).ok()?);
         let mut db = Database::new();
         db.load_font_source(Source::Binary(bytes.clone()));
         let faces = || db.faces().filter(|face| face.style == Style::Normal);
@@ -45,7 +89,7 @@ fn collection(paths: &[&str]) -> Option<Collection> {
 
 impl Collection {
     fn face(&'static self, index: u32) -> Arc<FontData> {
-        let mut data = FontData::from_static(self.bytes.as_slice());
+        let mut data = FontData::from_static(self.bytes.as_ref().as_ref());
         data.index = index;
         Arc::new(data)
     }
@@ -156,6 +200,36 @@ mod tests {
         let a = font.face(font.regular);
         let b = font.face(font.emphasis.unwrap_or(font.regular));
         assert_eq!(a.font.as_ptr(), b.font.as_ptr());
+    }
+
+    #[test]
+    fn user_files_are_snapshots_even_if_the_file_changes() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), b"old data").unwrap();
+        let before = FontBytes::read(file.path()).unwrap();
+        assert!(matches!(before, FontBytes::Owned(_)));
+        std::fs::write(file.path(), b"new data").unwrap();
+        assert_eq!(before.as_ref(), b"old data");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_collections_can_be_shared_without_owning_each_page() {
+        use std::os::unix::fs::MetadataExt;
+        for path in [
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        ]
+        .map(std::path::Path::new)
+        {
+            let Ok(meta) = path.metadata() else { continue };
+            if meta.uid() == 0 && meta.mode() & 0o022 == 0 && meta.is_file() && meta.len() > 0 {
+                let data = FontBytes::read(path).unwrap();
+                assert!(matches!(data, FontBytes::System(_)));
+                assert_eq!(data.as_ref().len() as u64, meta.len());
+            }
+        }
     }
 
     #[test]

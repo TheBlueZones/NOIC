@@ -18,6 +18,7 @@ tempfile = "3"
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 libc = "0.2"
+memmap2 = "0.9.12"
 base64 = "0.22"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 regex = "1"
