@@ -367,8 +367,10 @@ def test_file_link_style_does_not_style_type_icons_as_code_or_reserve_menu_space
 
 @pytest.mark.parametrize("switch_first", [False, True])
 def test_restored_images_wait_and_belong_to_original_draft(page, switch_first):
+    # Only hold the image. A settings or overview refresh must not replace its pending resolver.
     page.eval("view.session='original'; window.realFetch=fetch; "
-              "fetch=url=>new Promise(resolve=>{window.imageUrl=url; window.finishImage=resolve})")
+              "fetch=(url,...args)=>url==='/api/sessions/original/images/0000.png' "
+              "? new Promise(resolve=>{window.imageUrl=url; window.finishImage=resolve}) : realFetch(url,...args)")
     if switch_first:
         page.eval("keepDraft(); view.session='other'; bringDraft(); setInput('other work')")
     page.eval("window.restoreImages=restoreRewound('original','recovered',['0000.png']); void 0")
