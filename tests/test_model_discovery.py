@@ -72,10 +72,11 @@ def configure(client, service, provider="anthropic"):
     }, key="fixture-only", default=True)
 
 
-def command(timeout=12):
+def command():
+    # Bound the whole process separately from the request. SDK imports can take longer than the network timeout.
     env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
     return subprocess.run([sys.executable, "-m", "freehand", "models"],
-                          capture_output=True, text=True, env=env, timeout=timeout)
+                          capture_output=True, text=True, env=env, timeout=25)
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai-chat"])
@@ -95,7 +96,9 @@ def test_api_and_cli_use_settings_safe_errors(client, model_service, provider, s
         assert status == 502 and result["code"] == expected["code"]
         assert result["error"] == expected["error"]
         assert PRIVATE not in str(result)
+    before_cli = len(model_service.arrivals)
     result = command()
+    assert len(model_service.arrivals) == before_cli + 1
     assert result.returncode == 1 and not result.stdout
     assert result.stderr.strip() == expected["error"]
     assert session.settings_path().read_bytes() == before
@@ -178,8 +181,7 @@ def test_chatgpt_cli_bounds_signin_and_model_requests(monkeypatch, capsys):
 def test_cli_times_out_without_retrying_a_silent_service(client, model_service, provider):
     configure(client, model_service, provider)
     model_service.silent = True
-    # Give the subprocess room to import the SDK. Measure the silent request from arrival and count retries directly.
-    result = command(timeout=25)
+    result = command()
     assert len(model_service.arrivals) == 1
     assert 4 <= time.monotonic() - model_service.arrivals[0] < 10
     assert result.returncode == 1 and not result.stdout
