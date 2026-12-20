@@ -133,10 +133,19 @@ pub fn render(server: &mut Option<Service>, drawing: &Drawing) -> Result<Image, 
             Ok(image)
         }
         engine if engine.kroki_path().is_some() => {
+            if server.as_mut().is_some_and(|s| !matches!(s.child.try_wait(), Ok(None))) {
+                *server = None;
+            }
             if server.is_none() {
                 *server = Some(Service::launch(&crate::resources().join("kroki"))?);
             }
-            server.as_mut().unwrap().render(drawing)
+            let renderer = server.as_mut().unwrap();
+            let result = renderer.render(drawing);
+            // Keep a healthy renderer warm through partial or invalid source edits.
+            if result.is_err() && !renderer.healthy() {
+                *server = None;
+            }
+            result
         }
         _ => Err(format!("尚未内置 {} 引擎，可编辑或复制源码。", drawing.engine.label())),
     }
@@ -231,14 +240,7 @@ impl Service {
             if service.child.try_wait().ok().flatten().is_some() {
                 return Err("Kroki 启动时退出".into());
             }
-            if socket.exists()
-                && service
-                    .http
-                    .get("http://localhost/health")
-                    .timeout(Duration::from_secs(1))
-                    .send()
-                    .is_ok_and(|r| r.status().is_success())
-            {
+            if socket.exists() && service.healthy() {
                 return Ok(service);
             }
             std::thread::sleep(Duration::from_millis(60));
@@ -246,7 +248,15 @@ impl Service {
         Err("Kroki 启动超时，请重试".into())
     }
 
-    pub fn render(&mut self, drawing: &Drawing) -> Result<Image, String> {
+    fn healthy(&self) -> bool {
+        self.http
+            .get("http://localhost/health")
+            .timeout(Duration::from_secs(1))
+            .send()
+            .is_ok_and(|r| r.status().is_success())
+    }
+
+    fn render(&mut self, drawing: &Drawing) -> Result<Image, String> {
         validate(drawing)?;
         let path = drawing.engine.kroki_path().ok_or("此引擎未安装")?;
         let response = self
@@ -412,8 +422,30 @@ mod tests {
             )
             .is_err()
         );
+        assert_eq!(
+            service.as_ref().unwrap()._dir.path(),
+            dir,
+            "a syntax error must not restart the runtime"
+        );
+        let broken = service.as_mut().unwrap();
+        drop(broken.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while broken.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the test renderer did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        render(
+            &mut service,
+            &Drawing {
+                engine: D2,
+                source: "a -> b".into(),
+            },
+        )
+        .expect("the next diagram should start a replacement renderer");
+        let next = service.as_ref().unwrap()._dir.path().to_owned();
+        assert_ne!(next, dir);
         drop(service);
-        assert!(!dir.exists());
+        assert!(!dir.exists() && !next.exists());
     }
 
     #[test]

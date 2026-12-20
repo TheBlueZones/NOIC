@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Job = (u64, Drawing);
 type Reply = (Job, Result<Image, String>);
@@ -74,9 +74,6 @@ impl Drawings {
                     continue;
                 }
                 let result = crate::kroki::render(&mut server, &drawing);
-                if result.is_err() && drawing.engine.kroki_path().is_some() {
-                    server = None;
-                }
                 if epoch == active.load(Ordering::Acquire) && send.send(((epoch, drawing), result)).is_err() {
                     break;
                 }
@@ -192,6 +189,15 @@ impl Drop for Drawings {
         self.requests.take();
         self.results.take();
         if let Some(worker) = self.worker.take() {
+            // Give an idle renderer time to clean up. An in-flight conversion can take 25 s, and its
+            // supervisor also stops the runtime on pipe EOF if the process exits while finishing it.
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !worker.is_finished() {
+                if Instant::now() >= deadline {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = worker.join();
         }
     }
@@ -356,6 +362,25 @@ mod tests {
         assert!(!drawings.ready(&diagram(3)));
         assert!(drawings.cache.contains_key(&diagram(4)));
         assert_eq!(drawings.cache.len(), 2);
+    }
+
+    #[test]
+    fn a_stalled_renderer_does_not_hold_the_window_open_until_its_network_timeout() {
+        let mut drawings = Drawings::new(&egui::Context::default());
+        drawings.requests.take();
+        drawings.worker.take().unwrap().join().unwrap();
+        let (finish, work) = mpsc::channel::<()>();
+        let (completed, ready) = mpsc::channel();
+        drawings.worker = Some(std::thread::spawn(move || {
+            if work.recv_timeout(Duration::from_secs(3)).is_ok() {
+                let _ = completed.send(());
+            }
+        }));
+        drop(drawings);
+        finish
+            .send(())
+            .expect("closing the window waited for the stalled renderer");
+        ready.recv_timeout(Duration::from_secs(2)).unwrap();
     }
 
     #[test]
