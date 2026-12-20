@@ -5,7 +5,7 @@ use resvg::{tiny_skia, usvg};
 use std::io::Read;
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -144,7 +144,6 @@ pub fn render(server: &mut Option<Service>, drawing: &Drawing) -> Result<Image, 
 
 pub struct Service {
     child: Child,
-    _stdin: ChildStdin,
     http: Client,
     _dir: tempfile::TempDir,
 }
@@ -155,7 +154,7 @@ const SUPERVISOR: &str = concat!(
     "exec 3<&0\n",
     "\"$1\" -Xmx256m -Djava.awt.headless=true -jar \"$2\" </dev/null 3<&- &\n",
     "pid=$!\n",
-    "(while IFS= read -r _ <&3; do :; done; ",
+    "(while IFS= read -r _ <&3; do :; done; trap 'exit 0' TERM; ",
     "kill -TERM \"$pid\" 2>/dev/null || true; ",
     "if kill -0 \"$pid\" 2>/dev/null; then sleep 0.2; kill -KILL \"$pid\" 2>/dev/null || true; fi) &\n",
     "watcher=$!\n",
@@ -191,7 +190,7 @@ impl Service {
             .timeout(Duration::from_secs(25))
             .build()
             .map_err(|_| "无法创建本机连接")?;
-        let mut child = Command::new("/bin/sh")
+        let child = Command::new("/bin/sh")
             .process_group(0)
             .current_dir(dir.path())
             .env_clear()
@@ -226,13 +225,7 @@ impl Service {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "无法启动内置 Java，检查应用包是否完整")?;
-        let stdin = child.stdin.take().ok_or("无法监视渲染进程")?;
-        let mut service = Self {
-            child,
-            _stdin: stdin,
-            http,
-            _dir: dir,
-        };
+        let mut service = Self { child, http, _dir: dir };
         let until = Instant::now() + Duration::from_secs(15);
         while Instant::now() < until {
             if service.child.try_wait().ok().flatten().is_some() {
@@ -293,12 +286,20 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
+        // Closing the pipe lets the supervisor stop and reap Java before exiting, also in containers without init.
+        drop(self.child.stdin.take());
+        let deadline = Instant::now() + Duration::from_millis(700);
+        while matches!(self.child.try_wait(), Ok(None)) {
+            if Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
             // SAFETY: the unreaped child leads a process group created only for this renderer and its engines.
             unsafe {
                 libc::killpg(self.child.id() as i32, libc::SIGKILL);
             }
             let _ = self.child.wait();
+            break;
         }
     }
 }
@@ -416,6 +417,46 @@ mod tests {
     }
 
     #[test]
+    fn normal_shutdown_gives_the_supervisor_time_to_reap_its_renderer() {
+        let stub = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let fake = stub.path().join("fake-java");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\ntrap 'echo stopped > result; exit 0' TERM\necho $$ > ready\nwhile :; do sleep 0.02; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let child = Command::new("/bin/sh")
+            .process_group(0)
+            .current_dir(stub.path())
+            .args(["-c", SUPERVISOR, "noic-kroki"])
+            .arg(fake)
+            .arg("ignored.jar")
+            .arg(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let service = Service {
+            child,
+            http: Client::new(),
+            _dir: dir,
+        };
+        let ready = stub.path().join("ready");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !ready.exists() {
+            assert!(Instant::now() < deadline, "fake-java never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(service);
+        assert!(stub.path().join("result").is_file(), "renderer never received TERM");
+        let pid: i32 = std::fs::read_to_string(ready).unwrap().trim().parse().unwrap();
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "renderer is still present");
+    }
+
+    #[test]
     fn supervisor_cleans_up_child_and_temp_dir_when_parent_pipe_closes() {
         let dir = tempfile::Builder::new()
             .prefix("noic-sup-")
@@ -452,7 +493,7 @@ mod tests {
             assert!(Instant::now() < ready, "fake-java never started");
             std::thread::sleep(Duration::from_millis(20));
         };
-        // Simulate abrupt parent termination without Drop::killpg by closing the stdin pipe.
+        // Simulate abrupt parent termination with no Rust-side cleanup.
         drop(stdin);
         let deadline = Instant::now() + Duration::from_secs(5);
         while child.try_wait().unwrap().is_none() {
