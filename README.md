@@ -75,7 +75,9 @@ terminal and `/stop` interrupts the task. Keep the browser URL private. It conta
 | [Electron](desktop/README.md) | Node 22.12+, `cd desktop && npm ci && npm start` | Web UI in a desktop window |
 
 The Apple Silicon preview workflow creates a **draft** with an ad hoc signature. It has no Apple notarization.
-Build from source if the draft is unavailable to you. See [component notices](native/NOTICE.md) before redistribution.
+The bundled D2 renderer requires macOS 13 or later. See the [install check](native/README.md#安装与自检)
+or [build from source](native/README.md#本机构建) if the draft is unavailable to you.
+Read the [component notices](native/NOTICE.md) before redistribution.
 On first launch, choose **使用 ChatGPT 登录** to sign in through your browser. Your draft stays unsent.
 For terminal sign-in, **••• → 复制登录命令** copies the command for the bundled CLI.
 

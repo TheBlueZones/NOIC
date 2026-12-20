@@ -71,7 +71,8 @@ noic --live
 | [Electron](desktop/README.md) | Node 22.12+，`cd desktop && npm ci && npm start` | 在桌面窗口使用 Web 界面 |
 
 Apple Silicon 预览工作流只创建 GitHub 发布**草稿**。安装包使用临时签名，尚未通过 Apple 公证。
-看不到草稿时可从源码构建。再分发前请阅读[组件说明](native/NOTICE.md)。
+[安装与自检](native/README.md#安装与自检)介绍如何核对下载文件。内置 D2 绘图程序需要 macOS 13 或更新版本。
+看不到草稿时可[从源码构建](native/README.md#本机构建)。再分发前请阅读[组件说明](native/NOTICE.md)。
 首次打开 Mac 应用时，点击 **使用 ChatGPT 登录**，在浏览器里完成授权。登录后草稿不会自动发送。
 也可以从 **••• → 复制登录命令** 获取内置 CLI 的完整路径。
 
