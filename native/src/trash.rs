@@ -15,7 +15,7 @@ pub(in crate::app) struct View {
 }
 
 fn name(entry: &Value) -> &str {
-    let title = text(&entry["title"]).trim();
+    let title = conversation_name::display_name(entry).trim();
     if title.is_empty() { text(&entry["id"]) } else { title }
 }
 

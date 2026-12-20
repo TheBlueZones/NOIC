@@ -97,7 +97,7 @@ impl App {
             rows(&self.tasks["items"])
                 .iter()
                 .find(|row| row["id"] == *id)
-                .and_then(|row| row["title"].as_str())
+                .map(conversation_name::display_name)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("会话"),
         )

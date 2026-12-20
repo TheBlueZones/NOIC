@@ -150,7 +150,7 @@ impl App {
             } else if !review.error.is_empty() {
                 ui.colored_label(ui.visuals().error_fg_color, &review.error);
             } else {
-                let name = text(&review.entry["title"]).trim();
+                let name = conversation_name::display_name(&review.entry).trim();
                 let id = text(&review.entry["id"]);
                 let title = if name.is_empty() { id } else { name };
                 let path = text(&review.entry["project"]);

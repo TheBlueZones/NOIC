@@ -329,7 +329,10 @@ impl Conversation {
             "turn_end" if !text(&event["summary"]).is_empty() => {
                 self.messages.push(Message::Note(text(&event["summary"]).into()));
             }
-            "title" => self.state["title"] = event["title"].clone(),
+            "title" => {
+                self.state["title"] = event["title"].clone();
+                self.state["image_title"] = event["image_title"].clone();
+            }
             "retry" | "transport_fallback" => self.activity = "正在重新连接模型".into(),
             "idle" => self.activity.clear(),
             "stopping" => {

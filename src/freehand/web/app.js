@@ -1324,10 +1324,24 @@ function sentFileList(files, remove) {
   }
   return list;
 }
+function imageTitle() {
+  return document.documentElement.lang === "zh-CN" ? "图片消息" : "Image message";
+}
+
+function sessionName(row) {
+  return row?.image_title ? imageTitle() : row?.title || "";
+}
+
+// A provider needs text even for an image-only question. Keep the raw text for queue identity and rewind checks.
+function pictureOnly(ev) {
+  const hasImage = ev.pics?.length || ev.pictures?.length || ev.images?.length || ev.images > 0;
+  return ev.text === "(see the image)" && Boolean(hasImage);
+}
+
 function userNode(ev) {
   const node = el("div", "you" + (ev.queued ? " queued" : ""));
   if (ev.queued) node.append(el("span", "tag", "Sent while the model worked"));
-  const message = splitMessageFiles(ev.text);
+  const message = splitMessageFiles(pictureOnly(ev) ? "" : ev.text);
   if (message.files.length) {
     node.classList.add("has-files");
     node.append(sentFileList(message.files));
@@ -1363,7 +1377,7 @@ function userNode(ev) {
     b.addEventListener("click", act);
     actions.append(b);
   };
-  action("copy", "Copy", (e) => copy(ev.text, "message copied", e.currentTarget));
+  if (!pictureOnly(ev)) action("copy", "Copy", (e) => copy(ev.text, "message copied", e.currentTarget));
   if (ev.n !== undefined) {
     node.dataset.n = ev.n;
     action("rewind", "Go back to before this message", () => rewind(ev.n, ev.text), "back");
@@ -1732,6 +1746,10 @@ function labelAnswerTime(node, date) {
 document.addEventListener("noic-language", () => {
   for (const time of log.querySelectorAll(".foot time[datetime]")) labelAnswerTime(time, new Date(time.dateTime));
   if (view.overview) drawSessions();
+  if (view.state?.image_title) {
+    if (!$("title").isContentEditable) $("title").textContent = imageTitle();
+    drawTitle();
+  }
 });
 
 // Under a turn's answer: copy it, branch the conversation from here into a new chat, and when the turn ended.
@@ -1853,7 +1871,7 @@ function showEvent(ev) {
         setTimeout(() => mine.classList.remove("fresh"), 400);
       }
       if (view.state && !view.state.title && !$("title").isContentEditable) {
-        $("title").textContent = clipTitle(ev.text);
+        $("title").textContent = pictureOnly(ev) ? imageTitle() : clipTitle(ev.text);
       }
       break;
     case "returned": {
@@ -1883,7 +1901,9 @@ function showEvent(ev) {
       add(el("div", "note", "Shared with the model: " + (ev.text.split("\n")[1] || ev.text.split("\n")[0])));
       break;
     case "title":                                     // named after its first exchange
-      if (document.activeElement !== $("title")) setState({ ...view.state, title: ev.title });
+      if (document.activeElement !== $("title")) {
+        setState({ ...view.state, title: ev.title, image_title: ev.image_title });
+      }
       loadOverview().catch(() => {});
       break;
     case "shell_start":
@@ -2043,7 +2063,7 @@ function showEvent(ev) {
       loadOverview().catch(() => {});
       if (ev.done) {
         announce("The model is done.");
-        ended(view.session, view.state && view.state.title, "The model is done.");
+        ended(view.session, sessionName(view.state), "The model is done.");
       }
       break;
     }
@@ -2117,7 +2137,7 @@ function showEvent(ev) {
       }
       if (!view.replaying) {
         announce(good ? "The model is done." : text);
-        ended(view.session, view.state && view.state.title, good ? "The model is done." : text);
+        ended(view.session, sessionName(view.state), good ? "The model is done." : text);
       }
       break;
     }
@@ -2595,8 +2615,8 @@ function commandPalette() {
       const sessions = found ? found.hits : sessionGroups(view.overview).flatMap((p) => p.sessions || [])
         .sort((a, b) => (b.updated || 0) - (a.updated || 0));
       const groups = [
-        ["Sessions", sessions.filter((s) => found || matches(s.title || "")).slice(0, 40).map((s) => ({
-          label: s.title || "(no title)", detail: s.project || "No project", line: found ? s.line : "",
+        ["Sessions", sessions.filter((s) => found || matches(sessionName(s))).slice(0, 40).map((s) => ({
+          label: sessionName(s) || "(no title)", detail: s.project || "No project", line: found ? s.line : "",
           run: () => guard(openSession)(s.id),
         }))],
         ["Projects", (found ? found.projects : projects.filter((p) => matches(p.name))).filter((p) => !p.missing)
@@ -2789,7 +2809,8 @@ function setState(state) {
   queueMicrotask(() => dispatchEvent(new Event("freehand-state")));   // workspace tools follow the current session
   const busy = atWork(state);
   if (!$("title").isContentEditable) {                // being renamed: what the person types stays
-    $("title").textContent = state?.title || (document.documentElement.lang === "zh-CN" ? "新建会话" : "New conversation");
+    const empty = document.documentElement.lang === "zh-CN" ? "新建会话" : "New conversation";
+    $("title").textContent = sessionName(state) || empty;
   }
   $("title").classList.toggle("archived", Boolean(state && state.archived));
   drawTitle();
@@ -2815,7 +2836,7 @@ function drawTitle() {
   // the open session by its live state: its row is only as fresh as the last overview
   const busy = atWork(st) || rows.some((r) => r.busy && r.id !== view.session);
   const unseen = rows.some(unreadRow);
-  document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${st.title} · NOIC` : "NOIC");
+  document.title = (busy ? "● " : unseen ? "✓ " : "") + (st && st.title ? `${sessionName(st)} · NOIC` : "NOIC");
 }
 
 // The model and the effort of this session. Before there is one: those a session started here would get, or those
@@ -3057,7 +3078,7 @@ function noticeFinished(data) {
   if (!before) return;
   for (const id of before) {
     const row = rows.find((r) => r.id === id);
-    if (!busy.has(id) && row && id !== view.session) ended(id, row.title, "The model is done.");
+    if (!busy.has(id) && row && id !== view.session) ended(id, sessionName(row), "The model is done.");
   }
 }
 
@@ -3153,6 +3174,7 @@ function orderSessions(sessions) {
 }
 
 function sessionRow(s, meta, unread, drafted) {
+  const title = sessionName(s);
   const row = el("div", "row" + (s.id === view.session ? " current" : "") + (s.busy ? " busy" : "")
     + (s.pinned ? " pinned" : ""));
   row.setAttribute("role", "button");
@@ -3178,15 +3200,15 @@ function sessionRow(s, meta, unread, drafted) {
   row.classList.toggle("drafted", drafted);
   const more = el("button", "icon x");
   more.type = "button";
-  more.setAttribute("aria-label", `Menu of ${s.title || "this session"}`);
+  more.setAttribute("aria-label", `Menu of ${title || "this session"}`);
   more.dataset.menu = `session:${s.id}`;
   if (view.menuFrom?.dataset.menu === more.dataset.menu && document.querySelector(".pop")) more.classList.add("open");
   more.append(icon("more"));
   more.addEventListener("click", (event) => {
     event.stopPropagation();
-    popMenu(more, sessionMenu(s.id, s.title, s, more));
+    popMenu(more, sessionMenu(s.id, title, s, more));
   });
-  const name = el("span", s.title ? "name raw" : "name", s.title || "(no title)");
+  const name = el("span", title ? "name raw" : "name", title || "(no title)");
   if (s.pinned) {
     const pin = icon("pin");
     pin.setAttribute("aria-label", "pinned");
@@ -3201,9 +3223,9 @@ function sessionRow(s, meta, unread, drafted) {
   row.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     closeMenus();
-    popMenu(more, sessionMenu(s.id, s.title, s, more));
+    popMenu(more, sessionMenu(s.id, title, s, more));
   });
-  row.title = s.title || "";                          // the whole name, where the row cuts it
+  row.title = title;                          // the whole name, where the row cuts it
   row.addEventListener("keydown", (event) => {
     if (event.target !== row) return;
     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); }
@@ -3302,7 +3324,8 @@ function updateRows(parent, build) {
 
 function placeSession(place, s, meta, query = "") {
   const unread = unreadRow(s), drafted = !s.busy && !unread && hasDraft(s.id);
-  const props = [s.title, s.busy, s.pinned, s.archived, s.id === view.session, unread, drafted, meta, s.line, query];
+  const props = [sessionName(s), s.busy, s.pinned, s.archived, s.id === view.session, unread, drafted, meta,
+                 s.line, query];
   place(`session:${s.id}`, props, () => {
     const row = sessionRow(s, meta, unread, drafted);
     if (query && s.line) {
@@ -3424,7 +3447,7 @@ function drawSessionLists() {
     const found = view.found && view.found.q === q ? view.found : null;
     const named = found ? found.projects : projects.filter((p) => p.name.toLowerCase().includes(q) && !p.missing);
     const hits = found ? found.hits.map((s) => [s, s.project])
-      : sessionGroups(view.overview).flatMap((p) => p.sessions.filter((s) => (s.title || "").toLowerCase().includes(q)
+      : sessionGroups(view.overview).flatMap((p) => p.sessions.filter((s) => sessionName(s).toLowerCase().includes(q)
         || p.name.toLowerCase().includes(q)).map((s) => [s, p.name])).sort((a, b) => b[0].asked - a[0].asked);
     updateRows(results, (place) => {
       for (const p of named) place(`project:${p.path}`, [p.name, p.count], () => {
@@ -3569,7 +3592,7 @@ const showArchived = guard(async (p) => {
     : `/api/archived?path=${encodeURIComponent(p.path)}`);
   const title = p.path === null ? "Archived conversations" : `Archived in ${p.name}`;
   const id = await choose(title, "Open one, then Unarchive it from its menu to list it again.",
-    hits.map((s) => ({ value: s.id, label: s.title || "(no title)", detail: when(s.updated) })));
+    hits.map((s) => ({ value: s.id, label: sessionName(s) || "(no title)", detail: when(s.updated) })));
   if (id) await openSession(id);
 });
 
@@ -4550,7 +4573,7 @@ function waitingNode(entry) {
   if (entry.id) node.dataset.id = entry.id;
   const details = el("details"), summary = el("summary");
   const how = entry.mode === "queue" ? "Queued for after this turn" : "Waiting to be sent";
-  const message = splitMessageFiles(entry.text);
+  const message = splitMessageFiles(pictureOnly(entry) ? "" : entry.text);
   const preview = message.text.split("\n")[0]
     || [...message.files, ...(entry.images || [])].map((file) => file.name).join(", ") || "Attached files";
   summary.append(el("span", "queue-preview", preview));
@@ -4597,7 +4620,7 @@ function waitingNode(entry) {
       const result = await api(`/api/sessions/${sid}/unqueue`, { text: entry.text, queue_id: entry.id });
       if (view.session === sid) {
         if (result.state) setState(result.state); else removeWaiting({ text: entry.text, queue_id: entry.id });
-        restoreUserMessage(entry.text);
+        if (!pictureOnly(entry)) restoreUserMessage(entry.text);
         view.images.push(...images);
         drawThumbs();
         keepDraft();
@@ -4789,7 +4812,7 @@ const COMMANDS = [
   ["/rewind", "go back to before one of your messages", () => pickRewind()],
   ["/context", "look inside the model's context", () => showContext()],
   ["/rename", "give this session a title",
-   () => (view.session ? renameSession(view.session, view.state.title) : toast("there is no session yet"))],
+   () => (view.session ? renameSession(view.session, sessionName(view.state)) : toast("there is no session yet"))],
   ["/export", "save this session as a web page",
    () => (view.session ? void exportSession(view.session) : toast("there is no session yet"))],
   ["/copy", "copy the model's last reply", () => copyLast()],
@@ -5883,6 +5906,7 @@ function restoreUserMessage(text) {
 
 // A completed rewind removed the message on disk. Even after a switch its files and pictures need a draft.
 async function restoreRewound(id, text, pictures) {
+  if (pictureOnly({ text, pictures })) text = "";
   if (text && id === view.session) restoreUserMessage(text);
   else if (text) {
     const message = splitMessageFiles(text);
@@ -6804,7 +6828,7 @@ $("title").addEventListener("click", () => {
   const finish = guard(async (save) => {
     title.contentEditable = "false";
     title.removeEventListener("keydown", keys);
-    const cur = view.state?.title || "";
+    const cur = sessionName(view.state);
     const name = title.textContent.trim();
     if (!save || !stillHere(owner) || !name || name === cur) {
       title.textContent = cur || "New conversation";
@@ -6820,7 +6844,7 @@ $("title").addEventListener("click", () => {
     if (event.key === "Escape") {                     // the rename is cancelled; the model is not stopped
       event.preventDefault();
       event.stopPropagation();
-      title.textContent = view.state?.title || "";
+      title.textContent = sessionName(view.state);
       title.blur();
       input.focus();
     }

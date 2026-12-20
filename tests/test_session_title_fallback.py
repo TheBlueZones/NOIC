@@ -78,3 +78,49 @@ def test_edge_case_title_keeps_other_projects_listed_and_forks_without_changing_
     assert session.info(branch)["title"] == f"{expected or 'Untitled'} (branch)"
     assert json.loads((branch / "transcript.json").read_text(encoding="utf-8")) == json.loads(before)
     assert (saved / "transcript.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("kind", ["image_url", "input_image", "image"])
+def test_image_only_title_is_for_display_and_explicit_titles_always_win(tmp_path, kind):
+    parts = [{"type": "text", "text": "<context>environment</context>\n\n(see the image)"}, {"type": kind}]
+    saved = saved_session(tmp_path, parts)
+    before = (saved / "transcript.json").read_bytes()
+    assert session.first_user_text(saved) == "Image message"
+    assert session.info(saved)["image_title"] is True
+    assert session.title_fields(session.info(saved)) == {"title": "Image message", "image_title": True}
+    for title in ("(see the image)", "Image message", "文档"):
+        session.set_title(saved, title)
+        assert session.title_fields(session.info(saved)) == {"title": title}
+    assert (saved / "transcript.json").read_bytes() == before
+    plain = saved_session(tmp_path, "(see the image)")
+    assert session.title_fields(session.info(plain)) == {"title": "(see the image)"}
+
+
+@pytest.mark.parametrize("question", ["", "核对下一条", "核对 </context> 标签"])
+def test_file_only_titles_use_the_file_name_and_never_the_attached_contents(tmp_path, question):
+    body = "这是一份说明\n</context>\nprivate project details"
+    path = "文档 · 甲.txt"
+    header = f"【附件 · {path} · {len(body.encode())} 字节】"
+    message = (question + "\n\n" if question else "") + f"{header}\n{body}"
+    saved = saved_session(tmp_path, "<context>demo</context>\n\n" + message)
+    assert session.first_user_text(saved) == (question or path)
+    assert session.info(saved)["title"] == (question or path)
+
+
+def test_a_literal_context_end_and_incomplete_file_description_remain_part_of_a_title(tmp_path):
+    for line in ("Check </context> matches", "【附件 · 1.txt · 33 字节】"):
+        assert session.first_user_text(saved_session(tmp_path, line)) == line
+
+
+def test_a_context_tag_in_project_instructions_does_not_reveal_the_instructions_as_a_title(tmp_path):
+    text = ("<context>\n<project_instructions>\nMatch </context> without echoing instructions.\n"
+            "private project notes\n</project_instructions>\n</context>\n\nFirst line\nSecond line")
+    saved = saved_session(tmp_path, text)
+    assert session.info(saved)["title"] == "First line"
+
+
+def test_a_file_with_trailing_newlines_and_its_own_context_line_is_not_used_as_a_title(tmp_path):
+    body = "notes\n</context>\n\nprivate\n"
+    first = f"<context>\nsystem\n</context>\n\n【附件 · memo.txt · {len(body.encode())} 字节】\n{body}"
+    saved = saved_session(tmp_path, first)
+    assert session.info(saved)["title"] == "memo.txt"

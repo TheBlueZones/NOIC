@@ -256,3 +256,33 @@ def test_browser_office_document_stays_visible_as_failed_and_blocks_send(attachm
     page.eval("send()")
     page.wait_for("document.body.textContent.includes('Read the file reference.')")
     assert model.requests[0]["input"][0]["content"][0]["text"].endswith('Read the document')
+
+
+def test_picture_only_rows_use_the_local_language_but_manual_names_and_prompt_stay_literal(attachments):
+    page, model = attachments
+    page.eval("""(() => {
+      const url = document.createElement('canvas').toDataURL();
+      view.images.push({name:'blank.png', data:url.split(',')[1], url});
+      drawThumbs();
+      send();
+    })()""")
+    page.wait_for(f"{e2e.IDLE} && document.body.textContent.includes('Read the file reference.')")
+    assert model.requests[0]["input"][0]["content"][0]["text"].endswith("(see the image)")
+    assert page.eval("document.querySelector('.you .pics img') !== null && !document.querySelector('.you .text')")
+    page.eval("loadOverview()")
+    for lang, title in [("zh", "图片消息"), ("en", "Image message"), ("zh", "图片消息")]:
+        page.eval(f"freehandLanguage('{lang}')")
+        page.wait_for(f"$('title').textContent === '{title}' && document.title.includes('{title}')"
+                      f" && document.querySelector('#sessions .row.current .name')?.textContent === '{title}'")
+    page.eval("api(at('title'), {title:'Image message'}).then(r => {setState(r.state); return loadOverview()})")
+    page.wait_for("$('title').textContent === 'Image message' && !view.state.image_title")
+    page.call("Page.reload")
+    page.wait_for("typeof view !== 'undefined' && view.session && Boolean(document.querySelector('.you .pics img'))")
+    page.eval("freehandLanguage('zh')")
+    assert page.eval("$('title').textContent") == "Image message"
+    assert "(see the image)" not in page.eval("document.querySelector('.you').textContent")
+    click(page, '.you .back')
+    page.wait_for("Boolean(document.querySelector('.rewind-confirm:not(:disabled)'))")
+    click(page, '.rewind-confirm')
+    page.wait_for("view.images.length === 1 && !document.querySelector('.you')")
+    assert page.eval("input.value") == ""

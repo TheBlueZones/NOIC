@@ -6,6 +6,14 @@ pub(super) struct Rename {
     draft: String,
 }
 
+pub(super) fn display_name(row: &Value) -> &str {
+    if row["image_title"] == true {
+        "图片消息"
+    } else {
+        text(&row["title"])
+    }
+}
+
 fn first_line(message: &UserMessage) -> String {
     let (prompt, files) = attachments::split_text(clean_prompt(&message.text));
     let first = prompt.trim().lines().next().unwrap_or_else(|| {
@@ -28,7 +36,7 @@ fn first_line(message: &UserMessage) -> String {
 
 impl App {
     pub(super) fn sync_title(&mut self) {
-        let name = text(&self.chat.state["title"]);
+        let name = display_name(&self.chat.state);
         self.title = if name.trim().is_empty() {
             self.chat
                 .messages
@@ -72,6 +80,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_generated_image_title_is_localized_across_renames() {
+        let ctx = Context::default();
+        let (mut app, _rx, _tx, _dir) = super::super::tests::test_app(&ctx);
+        app.chat.state = json!({"title":"Image message", "image_title":true});
+        app.chat
+            .apply(&json!({"type":"user","images":1,"text":"(see the image)"}));
+        app.sync_title();
+        assert_eq!(app.title, "图片消息");
+        assert_eq!(session_title(&app.chat.state), "图片消息");
+        app.chat.apply(&json!({"type":"title","title":"Image message"}));
+        app.sync_title();
+        assert_eq!(app.title, "Image message");
+        assert_eq!(session_title(&app.chat.state), "Image message");
+    }
 
     #[test]
     fn file_only_and_picture_only_prompts_do_not_expose_the_contents_or_hidden_suffixes() {

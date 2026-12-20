@@ -249,7 +249,7 @@ fn tree_row(ui: &mut Ui, entry: Entry<'_>, selected: bool, menu: Option<impl FnO
     let (title, meta) = match entry {
         Entry::Project(name, count) => (name, Some(count.to_string())),
         Entry::Session(session, status, workspace, _, shortcut) => {
-            let title = text(&session["title"]);
+            let title = conversation_name::display_name(session);
             let center = rect.left_center() + vec2(12., 0.);
             status_dot(ui, center, status);
             let info = if let Some(n) = shortcut {

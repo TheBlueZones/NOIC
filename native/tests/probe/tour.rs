@@ -111,6 +111,7 @@ const ATTACHMENTS: &[Step] = &[
     Press(Key::Enter),
     See("收到混合消息"),
     ReopenChat,
+    See("图片消息"),
     ReviewPictures(0),
     Shot("paste-first", "@attachment"),
     ReviewPictures(1),

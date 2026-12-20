@@ -1523,7 +1523,7 @@ fn user_bubble(
 }
 
 fn session_title(row: &Value) -> String {
-    let title = text(&row["title"]);
+    let title = conversation_name::display_name(row);
     let prefix = if row["busy"] == true {
         "●  "
     } else if row["pinned"] == true {

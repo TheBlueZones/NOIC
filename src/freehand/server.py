@@ -530,7 +530,7 @@ class Hub:
         """A session as the sidebar lists it."""
         c = self.controllers.get(s["id"])
         folder = session.project_path(s)
-        return {"id": s["id"], "title": s.get("title") or "", "updated": s["updated"], "asked": s["asked"],
+        return {"id": s["id"], **session.title_fields(s), "updated": s["updated"], "asked": s["asked"],
                 "project": Path(folder).name if folder else "No project",
                 "branch": (s.get("worktree") or {}).get("branch") or "",
                 "calls": s.get("turns", 0), "busy": bool(c and (c.busy or c.elsewhere)),
@@ -564,7 +564,8 @@ class Hub:
                 continue
             row = self.row(s)
             line = ""
-            if needle not in row["title"].lower() and needle not in row["project"].lower():
+            if (needle not in row["title"].lower() and needle not in row["project"].lower()
+                    and not (row.get("image_title") and needle in session.display_title(row, True))):
                 line = self._search_cache.excerpt(s["path"], needle)
                 if not line:
                     continue
@@ -901,7 +902,7 @@ class Hub:
                     raise session.RemovalChanged()
             except (OSError, session.RemovalChanged):
                 raise ApiError(409, str(session.RemovalChanged()), "session_changed") from None
-            return {"id": c.dir.name, "title": record.get("title") or "", "project": session.project_path(record),
+            return {"id": c.dir.name, **session.title_fields(record), "project": session.project_path(record),
                     "revision": before}
 
     def remove(self, sid: str, expected: str | None = None, *, preserve_id: bool = False) -> dict[str, str]:
@@ -1280,7 +1281,7 @@ class Handler(BaseHTTPRequestHandler):
             body = session.export_markdown(c.dir, zh=zh) if md else export.export_html(c.dir, zh=zh)
             ext = "md" if md else "html"
             # named after the session's title, cleaned of what a file name cannot hold; an ASCII name for old browsers
-            title = session.info(c.dir).get("title") or ""
+            title = session.display_title(session.info(c.dir), zh)
             clean = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+', "", title)
             title = re.sub(r"[\s.]+", "-", clean).strip("-_")[:80]
             title = title.encode("utf-8")[:200].decode("utf-8", errors="ignore").rstrip("-_")
@@ -1568,7 +1569,7 @@ class Handler(BaseHTTPRequestHandler):
                 with c.lock:
                     c.ensure_open()
                     session.set_title(c.dir, " ".join(str(data.get("title") or "").split())[:200])
-                    c.emit({"type": "title", "title": c.state().get("title") or ""})
+                    c.emit({"type": "title", **session.title_fields(c.state())})
                     return {"state": c.state()}
         raise ApiError(404, "Not found.")
 

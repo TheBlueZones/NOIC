@@ -242,7 +242,7 @@ def workspace_owners() -> dict[str, list[dict]]:
         folder = Path(record.get("cwd") or "/").resolve()
         if root in folder.parents:
             key = folder.relative_to(root).parts[0]
-            owners.setdefault(key, []).append({"id": record["id"], "title": record.get("title"),
+            owners.setdefault(key, []).append({"id": record["id"], **session.title_fields(record),
                                                "trash": record["trash"]})
     return owners
 
@@ -267,7 +267,7 @@ def trash_list() -> list[dict]:
                 stamp = session.trash_metadata(root / record["id"])
             except OSError:
                 continue
-            items.append({**stamp, "id": record["id"], "title": record.get("title"), "cwd": record.get("cwd"),
+            items.append({**stamp, "id": record["id"], **session.title_fields(record), "cwd": record.get("cwd"),
                           "project": session.project_path(record), "updated": record.get("updated"),
                           "archived": bool(record.get("archived"))})
     return sorted(items, key=lambda item: item["deleted_at"], reverse=True)

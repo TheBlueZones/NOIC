@@ -519,7 +519,7 @@ def export_html(d: Path, *, zh: bool = False) -> str:
     s = session.info(d)
     meta = s.get("meta") or {}
     cfg = settings(d)
-    title = s.get("title") or d.name
+    title = session.display_title(s, zh) or d.name
     cwd = Path(str(s.get("cwd") or "/"))
 
     def rel(path: str) -> str:

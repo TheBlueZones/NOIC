@@ -362,7 +362,7 @@ class Controller:
         info = session.info(self.dir)
         with self.lock:
             queued, waiting = self.queued, list(self.waiting)
-        return {"id": self.dir.name, "title": info.get("title") or "", "cwd": str(self.cwd), "busy": self.busy,
+        return {"id": self.dir.name, **session.title_fields(info), "cwd": str(self.cwd), "busy": self.busy,
                 "project": session.project_path(info), "updated": info.get("updated"), "stopping": self.stopping,
                 "retry": self.retry, "transport_notice": self.transport_notice,
                 "elsewhere": bool(self.elsewhere and not self.busy),

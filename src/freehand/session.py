@@ -674,8 +674,11 @@ def info(d: Path) -> dict[str, Any]:
     except (ValueError, KeyError, TypeError, IndexError, OverflowError):
         asked = 0.0
     data["asked"] = asked if asked > 0 and math.isfinite(asked) else data["updated"]
+    data.pop("image_title", None)
     if not isinstance(data.get("title"), str) or not data["title"]:
-        data["title"] = first_user_text(d)
+        data["title"], image = _first_title(d)
+        if image:
+            data["image_title"] = True
     data["path"] = d
     data["meta"] = meta
     return data
@@ -694,7 +697,23 @@ def _transcript_items(d: Path) -> list[dict[str, Any]]:
 
 
 def first_user_text(d: Path) -> str:
-    """The person's first words in the session, without the context block that precedes them."""
+    """The display title of the first question, without the environment or attachment contents."""
+    return _first_title(d)[0]
+
+
+def title_fields(record: dict[str, Any]) -> dict[str, Any]:
+    # Mark generated names explicitly so a manual title like "Image message" is never translated.
+    fields = {"title": record.get("title") or ""}
+    if record.get("image_title"):
+        fields["image_title"] = True
+    return fields
+
+
+def display_title(record: dict[str, Any], zh: bool) -> str:
+    return "图片消息" if zh and record.get("image_title") else record.get("title") or ""
+
+
+def _first_title(d: Path) -> tuple[str, bool]:
     for it in _transcript_items(d):
         if it.get("role") == "user":
             content = it.get("content") or []
@@ -705,9 +724,28 @@ def first_user_text(d: Path) -> str:
                 text = "".join(c["text"] for c in content if isinstance(c, dict) and isinstance(c.get("text"), str))
             else:
                 text = ""
-            text = text.rsplit("</context>", 1)[-1].strip()
-            return clip_title(text.splitlines()[0]) if text else ""
-    return ""
+            if text.startswith("<context>"):
+                # A project instruction may itself discuss the tag. Prefer the full framing used by context_block.
+                framed = text.startswith("<context>\n") and "\n</context>\n\n" in text
+                end = "\n</context>\n\n" if framed else "</context>"
+                text = text.partition(end)[2]
+            body = text.lstrip()
+            if body.startswith("【附件 · "):
+                from freehand import desktop_message
+                # Native file lengths include trailing whitespace, even in a document with its own context block.
+                try:
+                    question, files = desktop_message.split(body, zh=False)
+                except UnicodeError:
+                    pass
+                else:
+                    if not question and files:
+                        return clip_title(files[0][0]), False
+            body = body.rstrip()
+            if body == "(see the image)" and isinstance(content, list) and any(
+                    isinstance(c, dict) and c.get("type") in ("image", "input_image", "image_url") for c in content):
+                return "Image message", True
+            return (clip_title(body.splitlines()[0]) if body else ""), False
+    return "", False
 
 
 def clip_title(line: str, limit: int = 80) -> str:
@@ -1014,7 +1052,7 @@ def export_markdown(d: Path, max_output_lines: int = 60, *, zh: bool = False) ->
     cfg = export.settings(d)
     topic = "NOIC 会话" if zh else "NOIC session"
     details = [f"{topic} `{d.name}`", export.project_name(s), cfg.get("provider"), cfg.get("model"), s.get("created")]
-    out = [f"# {s.get('title') or d.name}", "", " · ".join(str(v) for v in details if v), ""]
+    out = [f"# {display_title(s, zh) or d.name}", "", " · ".join(str(v) for v in details if v), ""]
 
     def code(language: str, text: str) -> None:
         # Patches, shell output and shared content can themselves include Markdown examples.

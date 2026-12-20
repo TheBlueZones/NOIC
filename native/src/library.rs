@@ -108,7 +108,7 @@ impl Library {
                 ("", name) => name,
                 (name, _) => name,
             };
-            let title = match text(&row["title"]) {
+            let title = match conversation_name::display_name(row) {
                 "" => "新会话",
                 other => other,
             };
