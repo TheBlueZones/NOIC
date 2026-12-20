@@ -1,5 +1,8 @@
 //! Keep system accessibility actions and focus inside the visible modal, like pointer input.
-use eframe::egui::{self, accesskit::NodeId};
+use eframe::egui::{
+    self,
+    accesskit::{NodeId, Role},
+};
 use std::collections::{HashMap, HashSet};
 
 pub fn mark(ctx: &egui::Context, id: egui::Id, title: &str) {
@@ -13,6 +16,7 @@ pub fn mark(ctx: &egui::Context, id: egui::Id, title: &str) {
 #[derive(Default)]
 pub struct Scope {
     visible: Option<HashSet<NodeId>>,
+    disabled_buttons: HashSet<NodeId>,
 }
 
 impl egui::Plugin for Scope {
@@ -21,11 +25,13 @@ impl egui::Plugin for Scope {
     }
 
     fn input_hook(&mut self, input: &mut egui::RawInput) {
-        if let Some(visible) = &self.visible {
-            input.events.retain(|event| {
-                !matches!(event, egui::Event::AccessKitActionRequest(req) if !visible.contains(&req.target))
-            });
-        }
+        input.events.retain(|event| match event {
+            egui::Event::AccessKitActionRequest(req) => {
+                !self.disabled_buttons.contains(&req.target)
+                    && self.visible.as_ref().is_none_or(|nodes| nodes.contains(&req.target))
+            }
+            _ => true,
+        });
     }
 
     fn output_hook(&mut self, output: &mut egui::FullOutput) {
@@ -33,6 +39,20 @@ impl egui::Plugin for Scope {
         let Some(tree) = &mut output.platform_output.accesskit_update else {
             return;
         };
+        // egui sets the disabled flag but still offers focus and click. A queued action from a
+        // disabled button must not fire when the next frame enables it.
+        self.disabled_buttons.clear();
+        for (id, node) in &mut tree.nodes {
+            if node.role() == Role::Button && node.is_disabled() {
+                self.disabled_buttons.insert(*id);
+                node.clear_actions();
+                // This version of the Linux AT-SPI adapter reports disabled buttons as enabled.
+                #[cfg(target_os = "linux")]
+                if let Some(label) = node.label() {
+                    node.set_label(format!("{label}，不可用"));
+                }
+            }
+        }
         let Some(root) = tree.tree.as_ref().map(|t| t.root) else {
             return;
         };
@@ -55,7 +75,16 @@ impl egui::Plugin for Scope {
         else {
             return;
         };
-        let children = window.children()[first..].to_vec();
+        // The workbench window is drawn after settings, but remains underneath its backdrop.
+        let children: Vec<_> = window.children()[first..]
+            .iter()
+            .copied()
+            .filter(|id| {
+                nodes
+                    .get(id)
+                    .is_some_and(|node| node.is_modal() || node.role() != Role::Window)
+            })
+            .collect();
         let mut pending = children.clone();
         let mut visible = HashSet::from([root]);
         while let Some(id) = pending.pop() {

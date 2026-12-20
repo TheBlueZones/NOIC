@@ -394,3 +394,70 @@ fn queued_actions_name_the_slot_and_delivery_mode_but_stay_bound_to_the_message(
     assert!(matches!(rx.try_recv(), Ok((0, Action::Unqueue(e))) if e["id"] == "three"));
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn a_workbench_painted_after_settings_is_still_behind_the_modal() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.restore(&demo(json!([{"type":"assistant","text":"Ready."}])));
+    app.workbench.open(&mut app.bridge);
+    let (_, Action::Inspect(ticket, _)) = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    tx.send((0, Update::Inspection(ticket, Ok(json!({"files":[]})))))
+        .unwrap();
+    draw(&ctx, &mut app, vec![]);
+    let work = draw(&ctx, &mut app, vec![]);
+    let files = button(&work, "项目文件");
+    app.preferences.show(&ctx, false);
+    let displayed = draw(&ctx, &mut app, vec![]);
+    assert!(
+        displayed
+            .nodes
+            .iter()
+            .any(|(_, n)| n.is_modal() && n.label() == Some("设置"))
+    );
+    assert!(
+        !displayed
+            .nodes
+            .iter()
+            .any(|(id, n)| *id == files || n.label() == Some("项目工作台"))
+    );
+    let modal = draw(&ctx, &mut app, vec![activate(files)]);
+    assert!(rx.try_recv().is_err());
+    draw(&ctx, &mut app, vec![activate(button(&modal, "关闭"))]);
+    let restored = draw(&ctx, &mut app, vec![]);
+    button(&restored, "项目文件");
+    assert!(app.workbench.is_open());
+}
+
+#[test]
+fn disabled_buttons_never_offer_a_click_or_act_on_a_stale_request() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    ripple::style(&ctx, true);
+    let draw = |enabled: bool, events| {
+        let mut clicked = false;
+        let input = RawInput {
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                clicked |= ripple::primary(ui, "恢复到编辑器", enabled);
+            });
+        });
+        (output.platform_output.accesskit_update.unwrap(), clicked)
+    };
+    let (blocked, _) = draw(false, vec![]);
+    let (id, node) = blocked.nodes.iter().find(|(_, n)| n.role() == Role::Button).unwrap();
+    assert!(node.is_disabled());
+    assert!(!node.supports_action(accesskit::Action::Click));
+    assert!(!node.supports_action(accesskit::Action::Focus));
+    let (ready, clicked) = draw(true, vec![activate(*id)]);
+    assert!(!clicked);
+    let id = button(&ready, "恢复到编辑器");
+    assert!(draw(true, vec![activate(id)]).1);
+}
