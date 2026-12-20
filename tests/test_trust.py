@@ -150,3 +150,36 @@ def test_looking_at_a_repository_does_not_run_its_fsmonitor(tmp_path):
     snaps = Snapshots(tmp_path / "session", work)
     assert snaps.checkpoint("before") is not None
     assert not ran.exists()
+
+
+def test_one_root_lookup_per_first_message_even_when_the_folder_is_not_a_repo(tmp_path, monkeypatch):
+    root = tmp_path.resolve() / "repo"
+    sub = root / "child"
+    sub.mkdir(parents=True)
+    (root / "AGENTS.md").write_text("project instructions")
+    (sub / "AGENTS.md").write_text("child instructions")
+    skill = root / ".noic/skills/example"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\ndescription: repo skill\n---")
+    roots = []
+    original = session.git_root
+
+    def lookup(path):
+        result = original(path)
+        roots.append(result)
+        return result
+
+    monkeypatch.setattr(session, "git_root", lookup)
+    local = session.context_block(sub, mcp_names=[])
+    assert "child instructions" in local and "project instructions" not in local and "repo skill" not in local
+    assert roots == [None]
+    # A repository can be initialized or moved between turns. No cache across calls or trust decisions.
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    trusted = session.context_block(sub, mcp_names=[])
+    assert f"git repository: {root}" in trusted and "repo skill" in trusted
+    assert trusted.index("project instructions") < trusted.index("child instructions")
+    assert roots == [None, root]
+    untrusted = session.context_block(sub, project=False, mcp_names=[])
+    assert f"git repository: {root}" in untrusted and "repo skill" not in untrusted
+    assert "project instructions" not in untrusted and "child instructions" not in untrusted
+    assert roots == [None, root, root]

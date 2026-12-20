@@ -1156,10 +1156,10 @@ def set_trust(cwd: Path, trusted: bool) -> None:
         write_settings(data)
 
 
-def project_files(cwd: Path) -> list[Path]:
+def project_files(cwd: Path, *, project_root: Path | None = None) -> list[Path]:
     """AGENTS.md (or CLAUDE.md) from the repository root down to cwd, outermost first."""
     cwd = cwd.resolve()
-    root = git_root(cwd) or cwd
+    root = project_root or git_root(cwd) or cwd
     dirs = [cwd] + [p for p in cwd.parents if root == p or root in p.parents]
     found = []
     for d in reversed(dirs):
@@ -1171,12 +1171,15 @@ def project_files(cwd: Path) -> list[Path]:
 
 
 def environment(cwd: Path) -> str:
+    return _environment(cwd, git_root(cwd))
+
+
+def _environment(cwd: Path, root: Path | None) -> str:
     system = platform.system()
     os_name = f"macOS {platform.mac_ver()[0]}" if system == "Darwin" else f"{system} {platform.release()}"
     shell = Path(os.environ.get("SHELL") or "sh").name
     lines = [f"cwd: {cwd}", f"os: {os_name} ({platform.machine()})", f"shell: {shell} (commands run in bash -lc)",
              f"date: {time.strftime('%Y-%m-%d')}"]
-    root = git_root(cwd)
     if root:
         lines.append(f"git repository: {root}")
     return "\n".join(lines)
@@ -1210,21 +1213,21 @@ def front_matter(text: str) -> dict[str, str]:
     return out
 
 
-def skill_dirs(cwd: Path, project: bool = True) -> list[Path]:
+def skill_dirs(cwd: Path, project: bool = True, *, project_root: Path | None = None) -> list[Path]:
     """Where skills are looked for: the person's own, then (in a folder they trust) the repository's and cwd's."""
     dirs = [auth.home() / "skills"]
     if project:
         cwd = cwd.resolve()
-        for base in dict.fromkeys([git_root(cwd) or cwd, cwd]):
+        for base in dict.fromkeys([project_root or git_root(cwd) or cwd, cwd]):
             dirs += [base / ".agents" / "skills", base / ".noic" / "skills"]
     return dirs
 
 
-def skills(cwd: Path, project: bool = True) -> list[dict[str, str]]:
+def skills(cwd: Path, project: bool = True, *, project_root: Path | None = None) -> list[dict[str, str]]:
     """Skills as the Agent Skills format has them: a directory with a SKILL.md that opens with a name and a
     description. One entry per name; a later directory (the project's) replaces an earlier one (the person's)."""
     found: dict[str, dict[str, str]] = {}
-    for root in skill_dirs(cwd, project):
+    for root in skill_dirs(cwd, project, project_root=project_root):
         for f in sorted(root.glob("*/SKILL.md")) if root.is_dir() else []:
             try:
                 meta = front_matter(f.read_text(encoding="utf-8", errors="replace")[:8000])
@@ -1248,15 +1251,18 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
     own AGENTS.md, the project's, where the skills are, and which MCP servers there are. *project* is False in a
     folder the person does not trust, whose AGENTS.md and skills are then left out.
     Nothing is added for what is not there, so a session without these files starts as it always did."""
-    parts = [f"<environment>\n{environment(cwd)}\n</environment>"]
+    # Resolve once for this message only. A project may be initialized or moved before the next one.
+    repo = git_root(cwd)
+    base = (repo or cwd.resolve()) if project else None
+    parts = [f"<environment>\n{_environment(cwd, repo)}\n</environment>"]
     mine = user_file()
     for f, tag in ([(mine, "user_instructions")] if mine else []) + [
-            (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
+            (f, "project_instructions") for f in (project_files(cwd, project_root=base) if project else [])]:
         text = f.read_text(encoding="utf-8", errors="replace")
         if len(text) > max_chars:
             text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
         parts.append(f'<{tag} path="{f}">\n{text.strip()}\n</{tag}>')
-    listed = [s for s in skills(cwd, project) if s["model_invocation"]]
+    listed = [s for s in skills(cwd, project, project_root=base) if s["model_invocation"]]
     if listed:
         rows = "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in listed)
         parts.append("<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a "
