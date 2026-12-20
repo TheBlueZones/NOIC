@@ -3,6 +3,9 @@ import json
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
+
+import pytest
 
 
 def loaded(tmp_path, code):
@@ -109,3 +112,34 @@ def test_shared_session_needs_no_full_screen_terminal(tmp_path):
         assert not live.local_only("/review")
     """)
     assert modules.isdisjoint({"prompt_toolkit", "rich", "markdown_it"})
+
+
+@pytest.mark.parametrize("entry", ["module", "script", "desktop"])
+def test_version_reads_only_package_metadata(tmp_path, entry):
+    bundle = Path(__file__).resolve().parents[1] / "desktop/bundle_entry.py"
+    modules = loaded(tmp_path, f"""
+        import contextlib
+        import io
+        import runpy
+        from freehand import DISPLAY_NAME, __version__
+
+        sys.argv = ["noic", "--version"]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            try:
+                if {entry!r} == "desktop":
+                    runpy.run_path({str(bundle)!r}, run_name="__main__")
+                elif {entry!r} == "module":
+                    runpy.run_module("freehand", run_name="__main__")
+                else:
+                    from importlib.metadata import distribution
+                    script, = (p for p in distribution("noic-ai").entry_points
+                               if p.name == "noic" and p.group == "console_scripts")
+                    sys.exit(script.load()())
+            except SystemExit as exc:
+                assert exc.code == 0
+            else:
+                raise AssertionError("version check did not exit")
+        assert out.getvalue() == DISPLAY_NAME + " " + __version__ + "\\n"
+    """)
+    assert modules.isdisjoint({"freehand.cli", "freehand.runtime.agent", "freehand.runtime.auth",
+                               "freehand.runtime.providers", "freehand.server", "prompt_toolkit", "rich"})

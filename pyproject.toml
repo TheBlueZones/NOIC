@@ -38,7 +38,7 @@ Homepage = "https://github.com/TheBlueZones/NOIC"
 Source = "https://github.com/TheBlueZones/NOIC"
 
 [project.scripts]
-noic = "freehand.cli:main"
+noic = "freehand.__main__:main"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pyflakes>=3"]
