@@ -410,6 +410,7 @@ impl App {
     }
 
     fn updates(&mut self, ctx: &Context) {
+        self.poll_copies(ctx);
         self.drawings.poll(ctx);
         self.album.tick_and_retry(&self.loader);
         while let Some(msg) = self.bridge.next() {
@@ -1293,6 +1294,9 @@ impl App {
         self.branch_dialog(ctx);
         self.archive_panel(ctx);
         self.workbench.show(ctx, &mut self.bridge);
+        if self.workbench.take_copy_request() {
+            self.review_file_copy(ctx);
+        }
         if let Some(folder) = self.workbench.take_folder()
             && self.navigate(Action::Home(Some(folder)))
         {

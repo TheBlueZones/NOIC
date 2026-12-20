@@ -76,7 +76,7 @@ impl App {
             if self.closing == State::Confirmed {
                 return;
             }
-            if self.workbench.prevent_leave() || !self.cards.close() {
+            if self.saving_copy() || self.workbench.prevent_leave() || !self.cards.close() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 return;
             }
@@ -90,7 +90,7 @@ impl App {
         if self.closing != State::Review {
             return;
         }
-        let (mut close, mut cancel, mut back) = (false, false, None);
+        let (mut close, mut cancel, mut back, mut save) = (false, false, None, false);
         let dismiss = ripple::dialog(ctx, "file", "关闭前检查", 504., |ui| {
             let pending = self.pending.is_some();
             let detail = describe(&self.draft, self.local.unsaved(&self.draft.text));
@@ -111,7 +111,10 @@ impl App {
                     let mut held: Vec<_> = self.drafts.iter().filter(|(_, h)| !h.draft.is_empty()).collect();
                     held.sort_unstable_by(|(a, left), (b, right)| left.title.cmp(&right.title).then(a.cmp(b)));
                     if !detail.is_empty() || !held.is_empty() {
-                        ui.label("以下内容只保留在此窗口，关闭后会丢失。");
+                        ui.label("关闭后，未保存的附件、引用或修改会丢失。");
+                        if self.can_save_copies() {
+                            save = ui.button("保存副本…").clicked();
+                        }
                         if !detail.is_empty() {
                             ui.separator();
                             item(ui, &self.draft_title(), &detail, true, false);
@@ -138,6 +141,9 @@ impl App {
         if close && !dismiss {
             self.closing = State::Confirmed;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if save && !dismiss {
+            self.closing = State::Idle;
+            self.review_window_copies(ctx);
         } else if let Some(location) = back {
             self.closing = State::Idle;
             self.preferences.open = false;

@@ -116,6 +116,20 @@ impl Editor {
         self.revision.is_none() || self.body != self.base
     }
 
+    pub(super) fn local_copy(&self) -> Option<(&str, &str, &str)> {
+        (self.review.is_none() && self.copy.is_none()).then_some((&self.path, &self.body, &self.base))
+    }
+
+    pub(super) fn restore_copy(&mut self, ctx: &egui::Context, path: &str, base: &str, body: String) -> bool {
+        if self.local_copy().is_none() || self.path != path || self.base != base || self.body != self.base {
+            return false;
+        }
+        self.checkpoint(ctx);
+        self.body = body;
+        self.find.invalidate();
+        true
+    }
+
     fn checkpoint(&self, ctx: &egui::Context) {
         // egui groups rapid edits until the user pauses. A save must end that group even when
         // the user immediately jumps to another match and starts typing.
@@ -347,6 +361,14 @@ impl Editor {
                         "Ctrl+Shift+S"
                     };
                     let show = ui.button("另存为…").on_hover_text(tip).clicked();
+                    if self.body != self.base
+                        && ui
+                            .button("保存到草稿…")
+                            .on_hover_text("在本机保留一份可恢复的编辑，不会写入原文件")
+                            .clicked()
+                    {
+                        next = Some(ActionUi::LocalCopy);
+                    }
                     ui.add(egui::Label::new(egui::RichText::new(self.name()).monospace()).truncate())
                         .on_hover_text(&self.path);
                     show
@@ -668,5 +690,26 @@ mod tests {
         });
         assert_eq!(editor.body, "最后一行");
         assert_eq!(request.unwrap().body["text"], editor.body);
+    }
+}
+
+#[cfg(test)]
+mod recovery {
+    use super::*;
+
+    #[test]
+    fn restoring_a_local_copy_is_an_unsaved_edit_that_keeps_the_disk_guard() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::load(&json!({"path":"doc.md","revision":"checked","text":"first"})).unwrap();
+        assert!(!editor.restore_copy(&ctx, "elsewhere.md", "first", "draft".into()));
+        assert!(!editor.restore_copy(&ctx, "doc.md", "older", "draft".into()));
+        assert!(editor.restore_copy(&ctx, "doc.md", "first", "manual draft".into()));
+        assert!(editor.dirty());
+        assert_eq!(editor.body, "manual draft");
+        assert_eq!(editor.revision.as_deref(), Some("checked"));
+        assert!(!editor.restore_copy(&ctx, "doc.md", "first", "overwritten".into()));
+        assert_eq!(editor.body, "manual draft");
+        editor.begin_review();
+        assert!(!editor.restore_copy(&ctx, "doc.md", "first", "overwritten".into()));
     }
 }

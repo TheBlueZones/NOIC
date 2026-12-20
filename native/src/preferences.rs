@@ -38,6 +38,11 @@ impl Preferences {
         self.tab = if shortcuts { Tab::Shortcuts } else { Tab::General };
     }
 
+    pub(super) fn show_drafts(&mut self, ctx: &Context) {
+        self.show(ctx, false);
+        self.tab = Tab::Drafts;
+    }
+
     pub(super) fn refreshed(&mut self, success: bool) {
         if self.refresh == Some(REFRESHING) {
             self.refresh = Some(if success {

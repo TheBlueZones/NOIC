@@ -113,6 +113,7 @@ enum ActionUi {
     Create(String),
     Parent(String),
     DropDraft,
+    LocalCopy,
     Compare,
     Write(Write),
 }
@@ -282,6 +283,7 @@ pub struct Workbench {
     git: GitPanel,
     confirm: Option<ActionUi>,
     new_chat: Option<String>,
+    copy_requested: bool,
     writing: Option<(u64, Write)>,
     write_ticket: u64,
     error: String,
@@ -313,6 +315,21 @@ impl Workbench {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub(crate) fn local_copy(&self) -> Option<(&str, &str, &str)> {
+        if !self.open || self.writing.is_some() || self.confirm.is_some() || self.inspection.is_some() {
+            return None;
+        }
+        self.editor.as_ref()?.local_copy()
+    }
+
+    pub(crate) fn restore_copy(&mut self, ctx: &egui::Context, path: &str, base: &str, body: String) -> bool {
+        self.local_copy().is_some()
+            && self
+                .editor
+                .as_mut()
+                .is_some_and(|e| e.restore_copy(ctx, path, base, body))
     }
 
     pub fn abort_requests(&mut self, message: &str) {
@@ -372,6 +389,10 @@ impl Workbench {
         self.open = true;
         self.git.select_worktrees();
         self.visit(Page::Git, bridge);
+    }
+
+    pub fn take_copy_request(&mut self) -> bool {
+        std::mem::take(&mut self.copy_requested)
     }
 
     pub fn take_folder(&mut self) -> Option<String> {
@@ -528,6 +549,7 @@ impl Workbench {
                 self.files.name.clear();
                 self.editor = Some(Editor::new_file(path));
             }
+            ActionUi::LocalCopy => self.copy_requested = true,
             ActionUi::Compare => {
                 self.error.clear();
                 self.notice.clear();

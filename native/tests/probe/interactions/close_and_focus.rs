@@ -242,3 +242,57 @@ fn an_existing_search_keeps_keyboard_input_when_the_overview_arrives_late() {
     assert!(ctx.memory(|m| m.has_focus(egui::Id::new("find-message"))));
     assert!(app.draft.text.is_empty());
 }
+
+#[test]
+fn close_review_can_prepare_copies_for_multiple_chats_and_cancel_without_persisting_them() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"past"});
+    app.title = "周一".into();
+    app.restore_draft();
+    app.attach(vec![Input::Text("only in memory".into())]);
+    app.leave_draft();
+    app.chat.state = json!({"id":"now"});
+    app.title = "周二".into();
+    app.restore_draft();
+    app.draft.replies.push(("Quote".into(), "Answer".into()));
+    assert!(ask_to_close(&ctx, &mut app));
+    let press = |app: &mut App, label| {
+        let mut view = frame(&ctx, app, vec![]);
+        for _ in 0..3 {
+            view = frame(&ctx, app, vec![]);
+            if view.has(label) {
+                break;
+            }
+        }
+        click(&ctx, app, view.get(label).center());
+        frame(&ctx, app, vec![])
+    };
+    let view = press(&mut app, "保存副本…");
+    assert!(view.has("周一") && view.has("周二") && view.has("明文"));
+    assert!(view.has("1 个附件") && view.has("1 条引用"));
+    press(&mut app, "取消");
+    let files = || {
+        std::fs::read_dir(dir.path().join("native-drafts"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|s| s == "copy"))
+            .count()
+    };
+    assert_eq!(files(), 0);
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(ask_to_close(&ctx, &mut app));
+    press(&mut app, "保存副本…");
+    press(&mut app, "确认保存");
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while app.saving_copy() {
+        frame(&ctx, &mut app, vec![]);
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(files(), 2);
+    assert_eq!(app.draft.replies.len(), 1);
+    assert_eq!(app.drafts["past"].draft.attachments.len(), 1);
+    assert!(rx.try_recv().is_err());
+}

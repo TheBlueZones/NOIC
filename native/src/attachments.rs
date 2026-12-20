@@ -115,9 +115,13 @@ impl Attachment {
     }
 
     pub fn from_photo(photo: Photo) -> Self {
+        Self::prepared(String::new(), Content::Image(photo))
+    }
+
+    pub fn prepared(name: String, content: Content) -> Self {
         Self {
-            name: String::new(),
-            result: Some(Ok(Content::Image(photo))),
+            name,
+            result: Some(Ok(content)),
             pending: None,
         }
     }

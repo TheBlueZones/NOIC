@@ -13,6 +13,8 @@ const CONFLICT: &str = "草稿有冲突";
 const DISABLED: &str = "本机草稿已在其他窗口关闭";
 const TOO_LARGE: &str = "正文超过 2 MB，未保存本机草稿";
 
+#[path = "draft_copy.rs"]
+mod copy;
 #[path = "draft_review.rs"]
 mod review;
 #[path = "draft_shelf.rs"]
@@ -47,6 +49,7 @@ pub(super) struct Drafts {
     warning: Option<&'static str>,
     review: Option<review::Review>,
     shelf: Option<shelf::Shelf>,
+    copies: copy::Panel,
 }
 
 fn read(path: &Path) -> Result<String, &'static str> {
@@ -55,7 +58,16 @@ fn read(path: &Path) -> Result<String, &'static str> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
         _ => return Err(UNAVAILABLE),
     }
-    // Recheck the open file too. A different window or sync client can replace it between stat and open.
+    let file = open_private(path, MAX_BYTES)?;
+    let mut text = String::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| UNAVAILABLE)?;
+    (text.len() as u64 <= MAX_BYTES).then_some(text).ok_or(UNAVAILABLE)
+}
+
+// Recheck the open file too. A different window or sync client can replace it between stat and open.
+fn open_private(path: &Path, limit: u64) -> Result<fs::File, &'static str> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -65,18 +77,14 @@ fn read(path: &Path) -> Result<String, &'static str> {
     }
     let file = options.open(path).map_err(|_| UNAVAILABLE)?;
     let meta = file.metadata().map_err(|_| UNAVAILABLE)?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    if !meta.is_file() || meta.len() > limit {
         return Err(UNAVAILABLE);
     }
     #[cfg(unix)]
     if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
         return Err(UNAVAILABLE);
     }
-    let mut text = String::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| UNAVAILABLE)?;
-    (text.len() as u64 <= MAX_BYTES).then_some(text).ok_or(UNAVAILABLE)
+    Ok(file)
 }
 
 // Two app windows can be editing the same conversation. Lock only for the compare and replace.
@@ -148,6 +156,7 @@ impl Drafts {
             warning: None,
             review: None,
             shelf: None,
+            copies: Default::default(),
         }
     }
 
@@ -399,7 +408,7 @@ impl App {
         let mut enabled = self.local.enabled;
         if ui
             .checkbox(&mut enabled, "本机保存文字草稿")
-            .on_hover_text("仅在本机保存未发送的输入正文，附件和引用不写入。关闭后停止读写，保留已存草稿。")
+            .on_hover_text("自动暂存只含正文。附件和引用需手动保存完整副本。关闭后停止读写，保留已存草稿和副本。")
             .changed()
         {
             if let Err(error) = self.local.set_enabled(enabled) {

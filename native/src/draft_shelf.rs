@@ -94,7 +94,7 @@ impl Shelf {
         });
     }
 
-    fn browse(&mut self, ui: &mut Ui, app: &App, height: f32) {
+    fn browse(&mut self, ui: &mut Ui, app: &mut App, height: f32) {
         if let Some(rx) = self.loading.take() {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
@@ -108,6 +108,13 @@ impl Shelf {
         }
         ui.horizontal(|ui| {
             ui.weak(format!("已保存 {} 份 · 选择后查看正文", self.items.len()));
+            if ui
+                .small_button("完整副本")
+                .on_hover_text("手动保存和取回附件、引用或工作台文件副本")
+                .clicked()
+            {
+                app.open_copies(ui.ctx());
+            }
             if ui.small_button("刷新").clicked() {
                 self.load(ui.ctx(), app);
             }
@@ -243,12 +250,16 @@ impl App {
 
     pub(in crate::app) fn hide_shelf(&mut self) {
         self.local.shelf = None;
+        self.dismiss_copies();
     }
 
     pub(in crate::app) fn draft_shelf(&mut self, ui: &mut Ui, height: f32) {
         if !self.local.enabled {
             self.hide_shelf();
             ui.weak("本机草稿已关闭，当前不读取已存文件。可在「通用」中重新开启。");
+            return;
+        }
+        if self.show_copies(ui, height) {
             return;
         }
         let mut shelf = self.local.shelf.take().unwrap_or_else(|| {

@@ -283,3 +283,158 @@ fn saved_draft_list_uses_the_full_settings_height_after_loading() {
     assert!(shown > 5, "only {shown} draft rows at desktop size");
     assert!(shown < 18, "only visible rows should be laid out");
 }
+
+fn draft_action(ctx: &Context, app: &mut App, label: &str) -> View {
+    let rect = draft_control(ctx, app, label);
+    click(ctx, app, rect.center());
+    frame(ctx, app, vec![])
+}
+
+#[test]
+fn a_complete_copy_survives_restart_but_never_replaces_work_or_sends_itself() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.title = "草稿演练".into();
+    app.restore_draft();
+    app.draft.text = "下个问题".into();
+    app.attach(vec![Input::Text("file data".into())]);
+    app.draft.replies.push(("原文".into(), "答复".into()));
+    app.local.flush(&app.draft.text);
+    let count = || {
+        std::fs::read_dir(dir.path().join("native-drafts"))
+            .unwrap()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|s| s == "copy"))
+            .count()
+    };
+    app.preferences.show(&ctx, false);
+    draft_action(&ctx, &mut app, "草稿");
+    draft_action(&ctx, &mut app, "完整副本");
+    let confirm = draft_action(&ctx, &mut app, "保存当前草稿…");
+    assert!(confirm.has("明文") && confirm.has("1 个附件") && confirm.has("1 条引用"));
+    draft_action(&ctx, &mut app, "取消");
+    assert_eq!(count(), 0);
+    draft_action(&ctx, &mut app, "保存当前草稿…");
+    draft_action(&ctx, &mut app, "确认保存");
+    draft_control(&ctx, &mut app, "对话 · 草稿演练");
+    assert_eq!(count(), 1);
+    assert!(rx.try_recv().is_err());
+    drop(app);
+
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _other) = test_app(&ctx);
+    app.local = drafts::Drafts::new(dir.path());
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"one"});
+    app.restore_draft();
+    assert_eq!(app.draft.text, "下个问题");
+    assert!(app.draft.attachments.is_empty() && app.draft.replies.is_empty());
+    app.preferences.show(&ctx, false);
+    draft_action(&ctx, &mut app, "草稿");
+    draft_action(&ctx, &mut app, "完整副本");
+    draft_action(&ctx, &mut app, "对话 · 草稿演练");
+    draft_control(&ctx, &mut app, "填入输入框");
+    app.draft.text = "另外的正文".into();
+    draft_action(&ctx, &mut app, "填入输入框");
+    assert_eq!(app.draft.text, "另外的正文");
+    assert!(app.draft.attachments.is_empty());
+    app.draft.text = "下个问题".into();
+    draft_action(&ctx, &mut app, "填入输入框");
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    while app.preferences.open {
+        frame(&ctx, &mut app, vec![]);
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(app.draft.text, "下个问题");
+    assert_eq!(app.draft.replies, [("原文".into(), "答复".into())]);
+    assert_eq!(app.draft.attachments.len(), 1);
+    assert!(rx.try_recv().is_err());
+    app.preferences.show(&ctx, false);
+    draft_action(&ctx, &mut app, "草稿");
+    draft_action(&ctx, &mut app, "完整副本");
+    draft_action(&ctx, &mut app, "对话 · 草稿演练");
+    draft_action(&ctx, &mut app, "删除副本…");
+    draft_action(&ctx, &mut app, "取消");
+    assert_eq!(count(), 1);
+    draft_action(&ctx, &mut app, "删除副本…");
+    draft_action(&ctx, &mut app, "确认删除");
+    draft_control(&ctx, &mut app, "还没有手动保存的副本。");
+    assert_eq!(count(), 0);
+    assert_eq!(app.draft.attachments.len(), 1);
+    assert_eq!(app.draft.text, "下个问题");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_file_copy_only_returns_to_the_matching_editor_and_requires_an_explicit_disk_save() {
+    use crate::workbench::Page;
+    let ctx = Context::default();
+    let (mut app, rx, tx, dir) = test_app(&ctx);
+    let file = dir.path().join("notes.md");
+    std::fs::write(&file, "start").unwrap();
+    app.sidebar = false;
+    app.chat.restore(&demo(json!([])));
+    let open = |app: &mut App, original: &str| {
+        app.workbench = Default::default();
+        app.workbench.open(&mut app.bridge);
+        let (0, Action::Inspect(ticket, Page::Changes)) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        tx.send((0, Update::Inspection(ticket, Ok(json!({"files":[]})))))
+            .unwrap();
+        frame(&ctx, app, vec![]);
+        draft_action(&ctx, app, "项目文件");
+        let (0, Action::Inspect(ticket, Page::Folder(_))) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let listing =
+            json!({"root":dir.path(),"folder":dir.path(),"items":[{"name":"notes.md","path":file,"bytes":5}]});
+        tx.send((0, Update::Inspection(ticket, Ok(listing)))).unwrap();
+        draft_action(&ctx, app, "编辑");
+        let (0, Action::Inspect(ticket, Page::Document(_))) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let data = json!({"path":file,"revision":"1","text":original});
+        tx.send((0, Update::Inspection(ticket, Ok(data)))).unwrap();
+        frame(&ctx, app, vec![]);
+        frame(&ctx, app, vec![]);
+    };
+    open(&mut app, "start");
+    ctx.memory_mut(|m| m.request_focus(egui::Id::new("project-file")));
+    frame(
+        &ctx,
+        &mut app,
+        vec![key(Key::A, Modifiers::COMMAND), Event::Text("edit".into())],
+    );
+    assert_eq!(app.workbench.local_copy().unwrap().1, "edit");
+    draft_action(&ctx, &mut app, "保存到草稿…");
+    draft_action(&ctx, &mut app, "确认保存");
+    draft_control(&ctx, &mut app, "文件 · notes.md");
+    frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    for source in ["other revision", "start"] {
+        open(&mut app, source);
+        app.preferences.show(&ctx, false);
+        draft_action(&ctx, &mut app, "草稿");
+        draft_action(&ctx, &mut app, "完整副本");
+        draft_action(&ctx, &mut app, "文件 · notes.md");
+        draft_action(&ctx, &mut app, "恢复到编辑器");
+        if source == "start" {
+            let deadline = Instant::now() + std::time::Duration::from_secs(5);
+            while app.preferences.open {
+                frame(&ctx, &mut app, vec![]);
+                assert!(Instant::now() < deadline);
+            }
+            assert_eq!(app.workbench.local_copy().unwrap().1, "edit");
+            assert_eq!(app.workbench.local_copy().unwrap().2, "start");
+        } else {
+            assert_eq!(app.workbench.local_copy().unwrap().1, source);
+            assert!(app.preferences.open);
+            frame(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+        }
+    }
+    assert!(app.draft.is_empty());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "start");
+    assert!(rx.try_recv().is_err());
+}
