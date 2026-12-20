@@ -142,3 +142,20 @@ def test_final_record_uses_the_verified_release_archive(tmp_path, monkeypatch, s
     candidate.write_bytes(b"unrelated")
     with pytest.raises(ValueError):
         receipt.finalize(candidate, release, proof, window)
+
+
+def test_failure_annotations_preserve_source_locations_and_drop_runner_paths_and_text(tmp_path):
+    (tmp_path / "noic-bundle.txt").write_text(
+        "test api::tests::real_local_service ... FAILED\n"
+        "thread 'api::tests::real_local_service' (1234) panicked at src/api.rs:535:9:\n"
+        "left: /private/project\nright: private text\n")
+    (tmp_path / "noic-window.txt").write_text(
+        "thread 'main' panicked at src/../tests/probe/window.rs:56:7:\n"
+        "  File \"/private/noic/native/tests/window.py\", line 18, in main\nValueError: private\n")
+    junit(tmp_path, skipped=1, status='<skipped message="private reason" />').rename(tmp_path / "noic-pytest.xml")
+    notes = receipt.annotations(tmp_path)
+    public = "\n".join(notes)
+    assert "api::tests::real_local_service" in public and "src/api.rs:535" in public
+    assert "tests/probe/window.rs:56" in public and "window.py:18" in public
+    assert RENAME in public and "private" not in public and ".." not in public
+    assert all("\n" not in note for note in notes)

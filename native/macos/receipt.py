@@ -141,14 +141,44 @@ def finalize(candidate: Path, release: Path, proof: dict, window: dict) -> None:
     print(f"::notice title=NOIC distribution::{expected['identity']}, notarized={signed}, Mach-O={count}")
 
 
+def annotations(folder: Path) -> list[str]:
+    # Annotations are visible even when downloading the runner logs is unavailable. Keep only test/source names.
+    notes = set()
+    xml = folder / "noic-pytest.xml"
+    if xml.exists():
+        try:
+            python_results(xml)
+        except ValueError as exc:
+            if re.fullmatch(r"Not passed: [A-Za-z0-9_.]+", str(exc)):
+                notes.add(str(exc))
+            else:
+                notes.add("Incomplete Python test report")
+        except ET.ParseError:
+            notes.add("Malformed Python test report")
+    for suffix in ("cargo", "bundle", "window", "paste"):
+        path = folder / f"noic-{suffix}.txt"
+        if not path.exists():
+            continue
+        log = path.read_text(encoding="utf-8", errors="replace")
+        notes.update(re.findall(r"^test ([A-Za-z0-9_:]+) \.\.\. FAILED$", log, re.M))
+        for name, number in re.findall(r"panicked at (?:src/\.\./)?((?:src|tests)/[\w/]+\.rs):(\d+):", log):
+            notes.add(f"{name}:{number}")
+        for name, number in re.findall(r'File "[^"\n]*?/(?:native/)?tests/(\w+\.py)", line (\d+)', log):
+            notes.add(f"{name}:{number}")
+    return sorted(notes)[:15]
+
+
 def main() -> None:
     actions = {"collect": collect, "verify": verify, "finalize": finalize}
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("action", choices=actions)
+    cli.add_argument("action", choices=[*actions, "failures"])
     cli.add_argument("archive", type=Path)
     cli.add_argument("--candidate", type=Path)
     args = cli.parse_args()
-    if args.action == "finalize":
+    if args.action == "failures":
+        for note in annotations(args.archive):
+            print(f"::error title=NOIC check::{note}")
+    elif args.action == "finalize":
         if not args.candidate:
             cli.error("finalize requires --candidate")
         temp = Path(os.environ["RUNNER_TEMP"])
