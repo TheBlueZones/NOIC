@@ -190,7 +190,7 @@ def finalize(candidate: Path, release: Path, proof: dict, window: dict) -> None:
 
 
 def annotations(folder: Path) -> list[str]:
-    # Annotations are visible even when downloading the runner logs is unavailable. Keep only test/source names.
+    # Annotations are public. Never forward free-form UI messages, file names or process arguments.
     notes = set()
     xml = folder / "noic-pytest.xml"
     if xml.exists():
@@ -211,6 +211,20 @@ def annotations(folder: Path) -> list[str]:
         if suffix in ("window", "paste", "multiwindow"):
             if "subprocess.TimeoutExpired:" in log:
                 notes.add(f"{suffix} timeout")
+            for text, code in (
+                ("暂时无法更新最近会话，请重试", "recent sessions lock"),
+                ("本地会话服务未能启动，请重试", "service startup"),
+                ("本地服务连接中断", "service disconnected"),
+                ("无法识别本地服务", "service address"),
+                ("暂时无法写入项目索引，请重试", "project index lock"),
+                ("草稿正在写入，请稍后再试", "draft lock"),
+            ):
+                if f"unexpected UI error: {text}" in log.splitlines():
+                    notes.add(f"{suffix} {code}")
+            if suffix == "multiwindow":
+                stages = re.findall(r"^(ready|written|review|copied): 6 windows$", log, re.M)
+                if stages:
+                    notes.add(f"multiwindow after {stages[-1]}")
             controls = re.findall(r"^NOIC (accessibility step [12])$", log, re.M)
             if controls:
                 notes.add(controls[-1])

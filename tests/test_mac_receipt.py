@@ -236,3 +236,12 @@ def test_mac_report_requires_the_private_pasteboard_and_all_native_views(tmp_pat
         log.write_text(log.read_text(encoding="utf-8").replace(key, "unverified"), encoding="utf-8")
     with pytest.raises(ValueError):
         receipt.collect(package)
+
+
+def test_multiwindow_diagnostics_identify_a_contended_resource_without_echoing_raw_errors(tmp_path):
+    (tmp_path / "noic-multiwindow.txt").write_text(
+        "ready: 6 windows\nwritten: 6 windows\nreview: 6 windows private\n"
+        "unexpected UI error: 暂时无法更新最近会话，请重试\n"
+        "unexpected UI error: 本地会话服务未能启动，请重试 private\n"
+        "unexpected UI error: /private/project/notes.md\n", encoding="utf-8")
+    assert set(receipt.annotations(tmp_path)) == {"multiwindow after written", "multiwindow recent sessions lock"}
