@@ -77,7 +77,8 @@ CAPTURES = ("home chat studio editor git confirm reply split canvas renamed code
 
 
 def expected_desktop() -> dict:
-    return {"terminalHandoff": "bidirectional", **{theme: {
+    return {"appkitAccessibility": ["composer", "openSearch", "searchField", "closeSearch", "returnToComposer"],
+            "terminalHandoff": "bidirectional", **{theme: {
         "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
         "checks": ["chat", "diagrams", "archiveRestore", "editor", "staging", "commitDialog", "workingCopies",
                    "split", "canvas", "code", "composer", "replay", "file", "table", "remove", "preview", "reopen"],
@@ -89,6 +90,8 @@ def desktop_results(temp: Path, build: Path) -> dict:
     window = (temp / "noic-window.txt").read_text(encoding="utf-8", errors="replace").splitlines()
     paste = (temp / "noic-paste.txt").read_text(encoding="utf-8", errors="replace").splitlines()
     require("terminal → native → terminal: same session, both directions OK" in window, "Missing terminal handoff")
+    require("AppKit accessibility: composer, open search, search field, close search, return OK" in window,
+            "Missing AppKit accessibility round trip")
     require("Private AppKit pasteboard" in paste, "Missing isolated macOS pasteboard")
     for theme in ("dark", "light"):
         require(f"{theme}: working copies, split, canvas, code, composer and replay OK" in window,
@@ -131,7 +134,7 @@ def collect(package: Path) -> None:
     package.with_suffix(".checks.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     message = (f"Python {py['passed']} passed, Rust {rust['passed']} passed "
                f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64. "
-               f"Verified terminal handoff, private pasteboard and {2 * len(CAPTURES)} window captures.")
+               f"Verified AppKit controls, terminal, pasteboard and {2 * len(CAPTURES)} window captures.")
     print(f"::notice title=NOIC tests::{message}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
@@ -201,6 +204,9 @@ def annotations(folder: Path) -> list[str]:
         if suffix in ("window", "paste"):
             if "subprocess.TimeoutExpired:" in log:
                 notes.add(f"{suffix} timeout")
+            controls = re.findall(r"^NOIC (accessibility step [12])$", log, re.M)
+            if controls:
+                notes.add(controls[-1])
             for panel in ("window", "card"):
                 stages = re.findall(rf"^NOIC ({panel} step [0-9]{{1,2}} capture=(?:true|false) loading=(?:true|false)"
                                     r" posting=(?:true|false) busy=(?:true|false))$", log, re.M)

@@ -1,0 +1,92 @@
+//! Read only this test process's own AppKit elements. No AX trust, global input or VoiceOver settings are involved.
+use objc2::runtime::{NSObject, NSObjectProtocol};
+use objc2::{MainThreadMarker, Message, msg_send, rc::Retained, sel};
+use objc2_app_kit::NSApplication;
+use objc2_foundation::{NSArray, NSString};
+
+#[derive(Default)]
+pub(super) enum Stage {
+    #[default]
+    Composer,
+    Search,
+    Return,
+    Done,
+}
+
+#[derive(Default)]
+struct Controls {
+    composer: bool,
+    query: bool,
+    open: Option<Retained<NSObject>>,
+    close: Option<Retained<NSObject>>,
+}
+
+impl Controls {
+    fn collect(&mut self, node: &NSObject, depth: usize) {
+        assert!(depth < 64, "unbounded accessibility hierarchy");
+        if node.respondsToSelector(sel!(accessibilityTitle)) && node.respondsToSelector(sel!(accessibilityRole)) {
+            // Both selectors are AppKit string getters. Never request values, document text or other windows.
+            let role: Option<Retained<NSString>> = unsafe { msg_send![node, accessibilityRole] };
+            let name: Option<Retained<NSString>> = unsafe { msg_send![node, accessibilityTitle] };
+            if let (Some(role), Some(name)) = (role, name) {
+                match (role.to_string().as_str(), name.to_string().as_str()) {
+                    ("AXTextArea" | "AXTextField", "输入消息") => self.composer = true,
+                    ("AXTextField", "搜索标题、项目或对话内容") => self.query = true,
+                    ("AXButton", "搜索对话") => self.open = Some(node.retain()),
+                    ("AXButton", "关闭搜索") => self.close = Some(node.retain()),
+                    _ => {}
+                }
+            }
+        }
+        if node.respondsToSelector(sel!(accessibilityChildren)) {
+            // The accesskit_macos view adapter activates when AppKit asks for its children.
+            let children: Option<Retained<NSArray<NSObject>>> = unsafe { msg_send![node, accessibilityChildren] };
+            if let Some(children) = children {
+                for child in children.iter() {
+                    self.collect(&child, depth + 1);
+                }
+            }
+        }
+    }
+}
+
+fn press(node: &NSObject) {
+    assert!(node.respondsToSelector(sel!(accessibilityPerformPress)));
+    // Standard NSAccessibility action, BOOL return type. It delivers the event on a subsequent frame.
+    let pressed: bool = unsafe { msg_send![node, accessibilityPerformPress] };
+    assert!(pressed, "AppKit declined accessibility action");
+}
+
+impl Stage {
+    pub(super) fn complete(&mut self, dir: &str) -> bool {
+        if matches!(self, Self::Done) {
+            return true;
+        }
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let Some(window) = app.windows().iter().find(|w| crate::paste::probe::target(w)) else {
+            return false;
+        };
+        let Some(view) = window.contentView() else { return false };
+        let mut controls = Controls::default();
+        controls.collect(&view, 0);
+        match self {
+            Self::Composer if controls.composer && controls.open.is_some() => {
+                press(controls.open.as_deref().unwrap());
+                eprintln!("NOIC accessibility step 1");
+                *self = Self::Search;
+            }
+            Self::Search if controls.query && controls.close.is_some() && !controls.composer => {
+                press(controls.close.as_deref().unwrap());
+                eprintln!("NOIC accessibility step 2");
+                *self = Self::Return;
+            }
+            Self::Return if controls.composer && !controls.query && controls.close.is_none() => {
+                std::fs::write(std::path::Path::new(dir).join("appkit-controls"), b"ok").unwrap();
+                *self = Self::Done;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}

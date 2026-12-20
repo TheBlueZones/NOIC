@@ -1,6 +1,9 @@
 //! Opt-in visual regression probe. Not part of the normal or packaged binary.
 #[path = "baseline.rs"]
 mod baseline;
+#[cfg(target_os = "macos")]
+#[path = "mac_accessibility.rs"]
+mod mac_accessibility;
 #[path = "ripple.rs"]
 mod ripple;
 mod tour;
@@ -12,6 +15,8 @@ pub struct Probe {
     pub(super) tour: tour::Tour,
     pub(super) settings: Value,
     step: u8,
+    #[cfg(target_os = "macos")]
+    accessibility: mac_accessibility::Stage,
     waiting: bool,
     answered_peer: bool,
     checkpoint: Option<(u8, bool, bool, bool, bool)>,
@@ -49,6 +54,13 @@ impl App {
         }
         if std::env::var_os("NOIC_CARD_TEST").is_some() {
             return self.ripple_probe(ctx, &dir);
+        }
+        #[cfg(target_os = "macos")]
+        if self.probe.step == 0
+            && std::env::var_os("NOIC_APPKIT_CONTROLS").is_some()
+            && !self.probe.accessibility.complete(&dir)
+        {
+            return;
         }
         if self.probe.step == 0 {
             if std::env::var_os("NOIC_UI_TOUR").is_none() {

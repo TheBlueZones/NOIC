@@ -93,7 +93,13 @@ def main():
                     exercise_peer(exe, root, home, env)
                     print("terminal → native → terminal: same session, both directions OK", flush=True)
                 else:
+                    if sys.platform == "darwin":
+                        env["NOIC_APPKIT_CONTROLS"] = "1"
                     subprocess.run([exe], env=env, cwd=root, check=True, timeout=60)
+                    if sys.platform == "darwin":
+                        assert (home / "appkit-controls").read_bytes() == b"ok"
+                        print("AppKit accessibility: composer, open search, search field, close search, return OK",
+                              flush=True)
                 for name in ("home", "chat", "studio", "editor", "git", "confirm"):
                     file = home / f"{name}.png"
                     assert file.stat().st_size > 12000
