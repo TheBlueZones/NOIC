@@ -192,6 +192,7 @@ pub struct App {
     title: String,
     rename: Option<conversation_name::Rename>,
     loading: bool,
+    connected_frame: Option<u64>,
     opening: Option<opening::Opening>,
     pending: Option<Pending>,
     reply_history: outbox::ReplyHistory,
@@ -236,7 +237,7 @@ impl App {
             Ok(history) => (history, error),
             Err(e) => (History::default(), e.into()),
         };
-        Self {
+        let mut app = Self {
             bridge,
             #[cfg(feature = "window-test")]
             probe: window::Probe::default(),
@@ -278,6 +279,7 @@ impl App {
             title: String::new(),
             rename: None,
             loading: true,
+            connected_frame: None,
             opening: None,
             pending: None,
             reply_history: Default::default(),
@@ -294,7 +296,19 @@ impl App {
             palette: style(ctx, true),
             dark: true,
             mark,
-        }
+        };
+        app.prepare_first_draft(ctx);
+        app
+    }
+
+    fn prepare_first_draft(&mut self, ctx: &Context) {
+        // The first window can take keyboard input before the local service answers.
+        self.restore_draft();
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("input-message")));
+    }
+
+    fn starting_draft(&self) -> bool {
+        self.loading && self.home.is_null() && self.opening.is_none() && self.chat.state.is_null()
     }
 
     fn logo(&self, ui: &mut Ui, width: f32) {
@@ -432,6 +446,10 @@ impl App {
                         self.error.clear();
                     }
                     self.preferences.check.sync(&data);
+                    if self.loading || self.home["ready"] == false && data["ready"] == true {
+                        // A key or assistive action from the previous screen cannot authorize a send.
+                        self.connected_frame = Some(ctx.cumulative_frame_nr());
+                    }
                     self.home = data;
                     self.next_poll = Instant::now();
                     if self.loading {
@@ -848,12 +866,11 @@ impl App {
             });
         }
         let login = self.home["ready"] == false && self.chat.state.is_null();
-        let keys = if self.loading {
-            if self.home.is_null() {
-                "正在连接本地服务…"
-            } else {
-                "正在载入对话…"
-            }
+        let starting = self.starting_draft();
+        let keys = if starting {
+            "正在连接本地服务，可先写草稿"
+        } else if self.loading {
+            "正在载入对话…"
         } else if self.disconnected {
             "重新连接后可发送，草稿可继续编辑"
         } else if let Some(pending) = &self.pending {
@@ -939,7 +956,8 @@ impl App {
                             }
                         });
                 }
-                if focused && self.editor.is_none() && self.pending.is_none() && !self.loading {
+                let editable = self.pending.is_none() && self.editor.is_none() && (!self.loading || starting);
+                if focused && editable {
                     self.attach(Draft::collect_long_pastes(ui.ctx()));
                 }
                 if !fold && attachment_ui::strip(ui, &mut self.draft, self.pending.is_some(), &mut self.preview) {
@@ -947,7 +965,6 @@ impl App {
                     ui.ctx().request_repaint();
                 }
                 shortcut = composer_enter(ui.ctx(), input_id, focused).or(shortcut);
-                let editable = self.pending.is_none() && !self.loading && self.editor.is_none();
                 let busy = self.chat.state["busy"] == true;
                 let hint = if busy {
                     "补充当前任务…"
@@ -998,6 +1015,7 @@ impl App {
                         || !self.draft.replies.is_empty();
                     let can_send = has_content
                         && editable
+                        && !self.loading
                         && !self.disconnected
                         && !self.recovering
                         && !needs_trust
@@ -1031,6 +1049,7 @@ impl App {
                         }
                         // A shortcut and Return can arrive together before the modal takes focus.
                         if can_send
+                            && self.connected_frame != Some(ui.ctx().cumulative_frame_nr())
                             && let Some(mode) = shortcut
                             && self.accepts_composer_input(ui.ctx())
                         {
@@ -2032,6 +2051,7 @@ mod tests {
             title: String::new(),
             rename: None,
             loading: false,
+            connected_frame: None,
             opening: None,
             pending: None,
             reply_history: Default::default(),

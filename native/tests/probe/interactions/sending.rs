@@ -251,3 +251,114 @@ fn a_first_draft_explains_what_blocks_sending_until_the_connection_is_ready() {
         assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
     }
 }
+
+#[test]
+fn startup_allows_a_local_draft_but_never_sends_on_the_connection_frame() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.loading = true;
+    app.prepare_first_draft(&ctx);
+    frame(&ctx, &mut app, vec![]);
+    let enter = || key(Key::Enter, Modifiers::NONE);
+    let release = |modifiers| Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers,
+    };
+    let view = frame(
+        &ctx,
+        &mut app,
+        vec![Event::Text("先写".into()), enter(), release(Modifiers::NONE)],
+    );
+    assert_eq!(app.draft.text, "先写");
+    assert!(view.has("可先写草稿") && !view.has("Enter 发送"));
+    assert!(!app.can_attach() && app.pending.is_none());
+    frame(
+        &ctx,
+        &mut app,
+        vec![
+            key(Key::Enter, Modifiers::SHIFT),
+            release(Modifiers::SHIFT),
+            Event::Text("再写".into()),
+        ],
+    );
+    tx.send((0, Update::Overview(json!({"ready":true})))).unwrap();
+    let ready = frame(&ctx, &mut app, vec![enter()]);
+    assert!(ready.has("Enter 发送") && app.pending.is_none());
+    // Key repeat while the user is still holding Return must not send either.
+    frame(&ctx, &mut app, vec![enter(), release(Modifiers::NONE)]);
+    assert_eq!(app.draft.text, "先写\n再写");
+    assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
+    frame(&ctx, &mut app, vec![enter()]);
+    assert!(matches!(rx.try_recv(), Ok((0, Action::Send(body, _))) if text(&body["text"]).contains("先写\n再写")));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn startup_never_sends_a_restored_draft_with_a_key_from_before_connection() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.restore_draft();
+    app.draft.text = "尚未确认".into();
+    app.leave_draft();
+    app.loading = true;
+    app.prepare_first_draft(&ctx);
+    frame(&ctx, &mut app, vec![]);
+    assert_eq!(app.draft.text, "尚未确认");
+    tx.send((0, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+    assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
+    assert_eq!(app.draft.text, "尚未确认");
+    assert!(app.pending.is_none());
+}
+
+#[test]
+fn startup_cannot_type_into_a_pending_session_switch() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.loading = true;
+    app.prepare_first_draft(&ctx);
+    frame(&ctx, &mut app, vec![]);
+    assert!(app.navigate(Action::Open("other".into())));
+    frame(&ctx, &mut app, vec![Event::Text("wrong conversation".into())]);
+    assert!(app.draft.is_empty());
+    assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
+}
+
+#[test]
+fn startup_keeps_long_pastes_as_local_attachments_across_a_failed_connection() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.loading = true;
+    app.prepare_first_draft(&ctx);
+    frame(&ctx, &mut app, vec![]);
+    frame(&ctx, &mut app, vec![Event::Paste("草稿\n".repeat(31))]);
+    assert!(app.draft.text.is_empty());
+    assert_eq!(app.draft.attachments.len(), 1);
+    tx.send((0, Update::Offline("未连接".into()))).unwrap();
+    frame(
+        &ctx,
+        &mut app,
+        vec![Event::Text("附件说明".into()), key(Key::Enter, Modifiers::NONE)],
+    );
+    assert_eq!(app.draft.attachments.len(), 1);
+    assert_eq!(app.draft.text, "附件说明");
+    assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
+}
+
+#[test]
+fn a_return_intended_for_connection_help_cannot_send_on_login() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":false});
+    app.draft.text = "登录后再决定".into();
+    app.focus_chat();
+    frame(&ctx, &mut app, vec![]);
+    tx.send((0, Update::Overview(json!({"ready":true})))).unwrap();
+    frame(&ctx, &mut app, vec![key(Key::Enter, Modifiers::NONE)]);
+    assert!(app.pending.is_none());
+    assert_eq!(app.draft.text, "登录后再决定");
+    assert!(!rx.try_iter().any(|(_, action)| matches!(action, Action::Send(..))));
+}
