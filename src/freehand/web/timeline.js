@@ -47,12 +47,12 @@ function conversationTimeline(log, beforeJump) {
     const turn = turns[index];
     if (!turn) return;
     hide();
-    beforeJump();
+    const offset = log.scrollTop + turn.node.getBoundingClientRect().top - log.getBoundingClientRect().top - 16;
+    const top = Math.max(0, Math.min(offset, log.scrollHeight - log.clientHeight));
+    if (Math.abs(top - log.scrollTop) > 1) beforeJump();
     turn.node.tabIndex = -1;
     turn.node.focus({ preventScroll: true });
-    log.scrollTo({ top: log.scrollTop + turn.node.getBoundingClientRect().top
-      - log.getBoundingClientRect().top - 16,
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    log.scrollTo({ top, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }
   function metadata(start, end) {
     const first = turns[start], last = turns[end];

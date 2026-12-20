@@ -746,7 +746,7 @@ const syncLatest = () => {
   if (view.replaying) return;
   const b = $("latest");
   if (b) {
-    b.hidden = (nearBottom() && fromBottom() < 140) || !view.session;
+    b.hidden = !view.session || fromBottom() < (nearBottom() ? 140 : 2);
     if (b.dataset.unseen !== String(Boolean(view.unseenContent))) {
       b.dataset.unseen = String(Boolean(view.unseenContent));
       b.textContent = view.unseenContent ? "New content · Back to latest ↓" : "Back to latest ↓";
@@ -6968,6 +6968,8 @@ function closeFind() {
   finder.ranges = [];
   if (window.CSS && CSS.highlights) { CSS.highlights.delete("find"); CSS.highlights.delete("find-here"); }
   input.focus();
+  // A visible match can pause following without producing the scroll event that normally resumes it.
+  if (!nearBottom() && fromBottom() < 2) followScroll();
 }
 $("findtext").addEventListener("input", () => { finder.at = 0; findMatches(); });
 $("findtext").addEventListener("keydown", (event) => {

@@ -153,6 +153,34 @@ def test_back_to_latest_travels_and_keeps_following(page, tmp_path):
     page.wait_for("fromBottom() < 2 && $('latest').hidden")
 
 
+def test_a_short_conversation_keeps_following_after_finding_a_visible_reply(page, tmp_path):
+    session(page, tmp_path)
+    history = timeline.history(2)
+    history[1]["text"] = "first reply"
+    history[4]["text"] = "visible reply"
+    timeline.draw(page, history)
+    assert page.eval("log.scrollHeight === log.clientHeight")
+    page.eval("openFind(); $('findtext').value = 'visible reply'; findMatches()")
+    assert page.eval("$('findcount').textContent === '1 of 1' && $('latest').hidden")
+    page.eval("closeFind()")
+    assert page.eval("nearBottom() && $('latest').hidden && document.activeElement === input")
+    page.eval("document.querySelector('.timeline-mark').click()")
+    assert page.eval("nearBottom() && $('latest').hidden")
+    page.eval("add(el('div', 'say', 'more '.repeat(12000)))")
+    assert page.eval("log.scrollHeight > log.clientHeight * 2 && fromBottom() < 2 && $('latest').hidden")
+
+
+def test_closing_search_at_an_older_match_preserves_reading_position(page, tmp_path):
+    session(page, tmp_path)
+    timeline.draw(page, timeline.history(40))
+    page.eval("openFind(); $('findtext').value = 'Answer 12'; findMatches()")
+    page.wait_for("fromBottom() > 500 && !$('latest').hidden")
+    start = page.eval("log.scrollTop")
+    page.eval("closeFind(); add(el('div', 'say', 'more '.repeat(400)))")
+    assert page.eval("!nearBottom() && !$('latest').hidden")
+    assert abs(page.eval("log.scrollTop") - start) <= 1
+
+
 def test_making_a_connection_the_default_moves_its_badge_and_says_so(page, monkeypatch):
     monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
     from freehand import connections
