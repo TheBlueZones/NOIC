@@ -31,7 +31,8 @@ def glob_report():
 
 
 def lock(*paths):
-    return {'packages': {'': {'name': 'freehand-desktop'}, **{path: {'version': v} for path, v in paths}}}
+    entries = {path: {'version': v, 'dev': True} for path, v in paths}
+    return {'packages': {'': {'name': 'noic-desktop'}, **entries}}
 
 
 def test_reviewed_glob_7_passes_through_its_dependents():
@@ -86,4 +87,34 @@ def test_every_exception_matches_the_locked_versions():
     # A lockfile update that changes an accepted package must revisit its exception.
     locked = json.loads((ROOT / 'desktop/package-lock.json').read_text())
     for ident, rule in audit.ACCEPTED.items():
-        assert audit.installed(locked, rule['package']) <= rule['versions'], ident
+        assert audit.installed(locked, rule['package']) == rule['versions'], ident
+        assert all(p.get('dev') is True for p in audit.installations(locked, rule['package'])), ident
+
+
+@pytest.mark.parametrize("metadata", [{"dev": False}, {}, {"dev": 1}, {"devOptional": True}])
+def test_a_build_only_exception_never_covers_a_runtime_or_unclassified_install(metadata):
+    found = lock(('node_modules/glob', '7.2.3'))
+    found['packages']['node_modules/helper/node_modules/glob'] = {'version': '7.2.3', **metadata}
+    assert audit.problems(glob_report(), found, TODAY)
+
+
+def test_exception_needs_matching_lock_entries_and_reviewed_severity():
+    assert audit.problems(glob_report(), lock(), TODAY)
+    changed = glob_report()
+    changed['vulnerabilities']['glob']['via'][0]['severity'] = 'high'
+    assert audit.problems(changed, lock(('node_modules/glob', '7.2.3')), TODAY)
+
+
+@pytest.mark.parametrize("bad", [None, [], {"a": {"via": []}}, {"a": {"via": ["missing"]}},
+                                 {"a": {"via": ["b"]}, "b": {"via": ["a"]}}, {"a": {"via": [None]}}])
+def test_only_a_complete_chain_to_an_actual_advisory_can_be_reviewed(bad):
+    assert audit.problems({"vulnerabilities": bad}, lock(), TODAY)
+
+
+def test_mutual_build_dependencies_are_allowed_when_the_underlying_advisory_was_reviewed():
+    audit_report = glob_report()
+    audit_report['vulnerabilities'].update({
+        'app-builder-lib': {'via': ['@electron/asar', 'dmg-builder']},
+        'dmg-builder': {'via': ['app-builder-lib']},
+    })
+    assert audit.problems(audit_report, lock(('node_modules/glob', '7.2.3')), TODAY) == []
