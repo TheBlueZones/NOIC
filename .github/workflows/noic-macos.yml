@@ -9,6 +9,11 @@ on:
       - '.github/workflows/noic-macos.yml'
       - 'native/macos/**'
       - 'native/bundle.py'
+      - 'native/tests/window.py'
+      - 'native/tests/paste.py'
+      - 'native/tests/probe/window.rs'
+      - 'native/tests/probe/tour.rs'
+      - 'native/tests/probe/mac_paste.rs'
   workflow_dispatch:
 
 permissions:

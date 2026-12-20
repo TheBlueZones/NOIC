@@ -306,6 +306,14 @@ pub(super) struct Album {
 }
 
 impl Album {
+    #[cfg(feature = "window-test")]
+    pub(super) fn stored_photo(&self, name: &str) -> Option<&Photo> {
+        match &self.stored.get(name)?.state {
+            Stored::Ready(file) => file.image(),
+            _ => None,
+        }
+    }
+
     pub(super) fn reset_live(&mut self) {
         self.live.clear();
     }

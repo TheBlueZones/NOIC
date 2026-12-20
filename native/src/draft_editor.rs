@@ -151,7 +151,8 @@ impl App {
                 self.editor = Some(begin(Page::Replies));
             }
         }
-        if folded {
+        // A horizontal strip can hide the last attachment and its remove button even at normal window height.
+        if folded || self.draft.attachments.len() > 1 {
             for file in &mut self.draft.attachments {
                 file.poll();
             }
@@ -210,6 +211,8 @@ impl App {
             let height = (ctx.content_rect().height() - 218.).clamp(94., 510.);
             ScrollArea::vertical()
                 .id_salt(("draft-page", editor.page))
+                // Reserve the final height on the sizing pass so the centered sheet stays under the pointer.
+                .min_scrolled_height(height)
                 .auto_shrink([false, false])
                 .max_height(height)
                 .show(ui, |ui| match editor.page {

@@ -154,3 +154,42 @@ fn a_new_quote_in_a_short_window_focuses_its_own_reply_even_with_an_older_blank(
     assert_eq!(app.draft.replies[1].1, "Here");
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn attachment_list_keeps_named_removal_reachable_when_the_inline_strip_cannot_fit() {
+    for size in [vec2(800., 530.), vec2(1144., 780.)] {
+        remove_last_named_attachment(size);
+    }
+}
+
+fn remove_last_named_attachment(size: egui::Vec2) {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.restore(&demo(json!([{"type":"assistant","text":"收到图片"}])));
+    app.attach((1..=4).map(|i| Input::Text(format!("attached {i}"))).collect());
+    for (i, file) in app.draft.attachments.iter_mut().enumerate() {
+        file.name = format!("文件{}详细记录.txt", i + 1);
+    }
+    frame_at(&ctx, &mut app, vec![], size);
+    let view = frame_at(&ctx, &mut app, vec![], size);
+    let open = view.get("4 个附件");
+    assert!(open.right() < view.get("@send").left());
+    click_at(&ctx, &mut app, open.center(), size);
+    let files = frame_at(&ctx, &mut app, vec![], size);
+    let row = |view: &View| view.0.iter().rfind(|(s, _)| s == "文件4详细记录.txt").unwrap().1;
+    let last = row(&files);
+    for _ in 0..4 {
+        let next = frame_at(&ctx, &mut app, vec![], size);
+        assert_eq!(row(&next), last);
+    }
+    let remove = files
+        .0
+        .iter()
+        .find(|(s, rect)| s == "移除" && (rect.center().y - last.center().y).abs() < 8.)
+        .unwrap();
+    click_at(&ctx, &mut app, remove.1.center(), size);
+    assert_eq!(app.draft.attachments.len(), 3);
+    assert!(app.draft.attachments[2].name.contains("文件3"));
+    assert!(rx.try_recv().is_err());
+}

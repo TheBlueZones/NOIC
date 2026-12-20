@@ -57,6 +57,8 @@ enum Step {
     Hover(&'static str),
     Paste(&'static str),
     AttachmentCount(usize),
+    RemoveAttachment(&'static str),
+    ReviewPictures(usize),
     Workspace,
     AwaitFolder,
     ContinueChat,
@@ -101,12 +103,17 @@ const ATTACHMENTS: &[Step] = &[
     Click("项目 说明.txt"),
     See("文档内容"),
     Press(Key::Escape),
-    Click("@close"),
+    Click("4 个附件"),
+    RemoveAttachment("粘贴的文本"),
     AttachmentCount(3),
+    Click("完成编辑"),
     Shot("paste-mixed", "项目 说明.txt"),
     Press(Key::Enter),
     See("收到混合消息"),
     ReopenChat,
+    ReviewPictures(0),
+    Shot("paste-first", "@attachment"),
+    ReviewPictures(1),
     Shot("paste-reopen", "项目 说明.txt"),
     Click("@attachment"),
     See("100%"),
@@ -526,6 +533,18 @@ fn visible(ctx: &Context, screenshot: bool) -> Vec<(String, Pos2)> {
     targets
 }
 
+fn shows(ctx: &Context, texture: egui::TextureId) -> bool {
+    let layers = ctx.memory(|m| m.layer_ids().collect::<Vec<_>>());
+    ctx.graphics(|g| {
+        layers.into_iter().filter_map(|layer| g.get(layer)).any(|list| {
+            list.all_entries().any(|entry| {
+                entry.shape.texture_id() == texture
+                    && entry.clip_rect.contains(entry.shape.visual_bounding_rect().center())
+            })
+        })
+    })
+}
+
 fn button(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
@@ -572,7 +591,7 @@ impl App {
                 tour.next += 1;
                 let clicks = steps
                     .iter()
-                    .filter(|s| matches!(s, Click(_) | ClickFirst(_) | RightClick(_)))
+                    .filter(|s| matches!(s, Click(_) | ClickFirst(_) | RightClick(_) | RemoveAttachment(_)))
                     .count();
                 let views = steps.iter().filter(|s| matches!(s, Shot(_, _))).count();
                 eprintln!(
@@ -613,6 +632,21 @@ impl App {
                             return;
                         }
                     }
+                    // Other platforms can reproduce the layout with the same files and pasted table.
+                    #[cfg(not(target_os = "macos"))]
+                    "png" | "file" => {
+                        let name = if kind == "png" {
+                            "screenshot.png"
+                        } else {
+                            "项目 说明.txt"
+                        };
+                        tour.drops.push(egui::DroppedFile {
+                            path: Some(Path::new(dir).join(name)),
+                            ..Default::default()
+                        });
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    "table" => tour.events.push(Event::Paste("名称\t数量\n纸张\t2".into())),
                     #[cfg(not(target_os = "macos"))]
                     _ => unreachable!(),
                 }
@@ -628,6 +662,57 @@ impl App {
                     return;
                 }
                 self.draft.check().unwrap();
+            }
+            RemoveAttachment(name) => {
+                let controls = visible(ctx, false);
+                let target = controls.iter().find(|(s, _)| s == name).and_then(|(_, label)| {
+                    controls
+                        .iter()
+                        .find(|(s, pos)| s == "移除" && (pos.y - label.y).abs() < 9.)
+                });
+                let Some((_, pos)) = target else {
+                    tour.retries += 1;
+                    assert!(tour.retries < 120, "the named attachment has no visible remove action");
+                    return;
+                };
+                tour.events.push(Event::PointerMoved(*pos));
+                tour.press = Some(*pos);
+            }
+            ReviewPictures(turn) => {
+                // Large messages don't fit on screen together. Bring each turn into view, then check that
+                // its own textures are painted and their bytes match the original files in order.
+                let (index, user) = self
+                    .chat
+                    .messages
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| {
+                        if let Message::User(user) = row {
+                            Some((i, user))
+                        } else {
+                            None
+                        }
+                    })
+                    .nth(turn)
+                    .expect("missing reopened turn");
+                let expected = ["screenshot.png", "other.png"];
+                assert_eq!(user.pictures.len(), turn + 1);
+                assert_eq!(user.image_count, user.pictures.len());
+                if tour.retries == 0 {
+                    self.navigation.jump = Some(index);
+                    tour.retries += 1;
+                    return;
+                }
+                for (name, file) in user.pictures.iter().zip(expected) {
+                    let photo = self.album.stored_photo(name).filter(|p| shows(ctx, p.thumb.id()));
+                    let Some(photo) = photo else {
+                        tour.retries += 1;
+                        assert!(tour.retries < 240, "the selected turn did not display its images");
+                        return;
+                    };
+                    let original = std::fs::read(Path::new(dir).join(file)).unwrap();
+                    assert!(photo.bytes.as_ref() == original, "the displayed image changed");
+                }
             }
             AwaitFollowUp => tour.preview_busy = true,
             SendLater => {
@@ -907,14 +992,6 @@ impl App {
                                 .any(|(s, _)| s.contains("执行中") && s.contains("本地服务")),
                             "opening details should show the current operation"
                         );
-                    }
-                    if matches!(*name, "photo" | "paste-reopen") {
-                        let expected = if *name == "photo" { 1 } else { 3 };
-                        if controls.iter().filter(|(s, _)| s == "@attachment").count() < expected {
-                            tour.retries += 1;
-                            assert!(tour.retries < 200, "missing sent thumbnails");
-                            return;
-                        }
                     }
                     if matches!(*name, "start" | "main-menu") {
                         assert!(
