@@ -84,8 +84,13 @@ pub(super) fn show(ui: &mut Ui, chat: &Conversation, index: usize, bridge: &mut 
                     .corner_radius(9)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        // The centered column starts with zero height. Size the log from the window so a
+                        // short summary fits without scrolling, then shrink to the content when it is smaller.
+                        let limit = (ui.ctx().content_rect().height() * 0.4).clamp(110., 220.);
                         ScrollArea::vertical()
-                            .max_height(220.)
+                            .max_height(limit)
+                            .min_scrolled_height(limit)
+                            .auto_shrink([false, true])
                             .id_salt(id.with("log"))
                             .show(ui, |ui| {
                                 ui.horizontal_top(|ui| {

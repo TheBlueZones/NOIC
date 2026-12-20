@@ -151,3 +151,43 @@ fn test_snapshot_invalid_or_interrupted_records_never_offer_a_comparison() {
         assert!(!view.has("核对当前文件"));
     }
 }
+
+#[test]
+fn expanding_test_output_shows_short_results_in_full_and_keeps_long_logs_scrollable() {
+    let short = "test_100 ... ok\ntest_101 ... ok\ntest_99 ... ok\n\n----------\nRan 3 tests in 0.1s\n\nOK";
+    let long = format!("{}{short}", "collecting tests\n".repeat(100));
+    for log in [short, &long] {
+        let ctx = Context::default();
+        let (mut app, _rx, _tx, _dir) = test_app(&ctx);
+        app.sidebar = false;
+        app.chat.restore(&demo(json!([
+            {"type":"user","n":0,"text":"Check shipping"},
+            {"type":"tool","name":"bash","args":{"command":"python3 -m unittest -v"},
+             "done":true,"ok":true,"output":log},
+            {"type":"assistant","text":"All done"},
+            {"type":"turn_end","status":"replied"}
+        ])));
+        let view = frame(&ctx, &mut app, vec![]);
+        let status = view.0.iter().find(|(s, _)| s.contains("3 通过")).unwrap().1;
+        click(&ctx, &mut app, status.center());
+        let output = ctx.run(RawInput::default(), |ctx| app.workspace(ctx));
+        let (text, clip) = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("test_99") => {
+                    Some((t.visual_bounding_rect(), s.clip_rect))
+                }
+                _ => None,
+            })
+            .unwrap();
+        if log == short {
+            assert!(
+                clip.bottom() >= text.bottom(),
+                "Test summary clipped: {text:?} inside {clip:?}"
+            );
+        } else {
+            assert!((180.0..=230.).contains(&clip.height()) && text.height() > clip.height());
+        }
+    }
+}
