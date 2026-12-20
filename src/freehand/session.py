@@ -552,9 +552,10 @@ def model_metadata(model: str, *, cache: dict[str, Any] | None = None) -> dict[s
     return modelmetadata.clean(metadata)
 
 
-def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+def new_config(cwd: Path, *, interactive: bool, overrides: dict[str, Any] | None = None,
+               settings: dict[str, Any] | None = None) -> dict[str, Any]:
     """The config.json a session started in *cwd* now would get: the settings, the gateway's route, the overrides."""
-    settings = load_settings()
+    settings = load_settings() if settings is None else settings
     gw = settings.get("gateway")
     gw = gw if isinstance(gw, dict) and gw.get("api_base") else None
     if (overrides or {}).get("provider"):
@@ -1134,15 +1135,26 @@ def git_root(cwd: Path) -> Path | None:
     return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
 
 
+def project_location(cwd: Path) -> tuple[Path, bool]:
+    folder = cwd.resolve()
+    root = git_root(folder)
+    return root or folder, root is not None
+
+
 def project_key(cwd: Path) -> str:
     """What a trust decision is recorded for: the repository a folder is in, or the folder itself."""
-    return str(git_root(cwd.resolve()) or cwd.resolve())
+    return str(project_location(cwd)[0])
 
 
 def trust(cwd: Path) -> bool | None:
     """True or False once the person has said whether they trust this folder (`projects` in config.json), else None."""
-    projects = load_settings().get("projects")
-    level = projects.get(project_key(cwd)) if isinstance(projects, dict) else None
+    settings = load_settings()
+    return project_trust(project_location(cwd)[0], settings) if isinstance(settings.get("projects"), dict) else None
+
+
+def project_trust(root: Path, settings: dict[str, Any]) -> bool | None:
+    projects = settings.get("projects")
+    level = projects.get(str(root)) if isinstance(projects, dict) else None
     # a value edited by hand into something else is asked about again, rather than stopping every session
     return {"trusted": True, "untrusted": False}.get(level) if isinstance(level, str) else None
 

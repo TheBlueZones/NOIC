@@ -29,11 +29,11 @@ BUILTIN = {
 }
 
 
-def command_dirs(cwd: Path, project: bool = True) -> list[Path]:
+def command_dirs(cwd: Path, project: bool = True, *, project_root: Path | None = None) -> list[Path]:
     dirs = [auth.home() / "commands"]
     if project:
         cwd = cwd.resolve()
-        for base in dict.fromkeys([session.git_root(cwd) or cwd, cwd]):
+        for base in dict.fromkeys([project_root or session.git_root(cwd) or cwd, cwd]):
             dirs.append(base / ".noic" / "commands")
     return dirs
 
@@ -44,12 +44,13 @@ def available(cwd: Path, project: bool = True, taken: Any = ()) -> list[dict[str
     found: dict[str, dict[str, str]] = {}
     for name, (about, _) in BUILTIN.items():
         found[name] = {"name": name, "description": about, "kind": "builtin", "path": ""}
-    for skill in session.skills(cwd, project):
+    project_root = session.project_location(cwd)[0] if project else None
+    for skill in session.skills(cwd, project, project_root=project_root):
         name = skill["name"].lower()
         if NAME.fullmatch(name):
             found[name] = {"name": name, "description": skill["description"][:200] or "a skill",
                            "kind": "skill", "path": skill["path"]}
-    for root in command_dirs(cwd, project):
+    for root in command_dirs(cwd, project, project_root=project_root):
         for f in sorted(root.glob("*.md")) if root.is_dir() else []:
             name = f.stem.lower()
             if not NAME.fullmatch(name):

@@ -2018,3 +2018,42 @@ def test_reused_desktop_connection_flushes_small_replies_without_waiting_for_an_
         assert all(sock is sockets[0][0] and enabled for sock, enabled in sockets)
     finally:
         conn.close()
+
+
+def test_sidebar_and_skills_use_one_project_location_and_settings_snapshot_per_request(project, monkeypatch):
+    hub = project.hub
+    folder = hub.cwd.resolve()
+    parent = folder.parent
+    skill = parent / ".noic" / "skills" / "check"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\ndescription: trusted project\n---")
+    settings = session.load_settings() | {"projects": {str(parent): "trusted", str(folder): "untrusted"}}
+    roots, reads = [], []
+
+    def lookup(cwd):
+        roots.append(cwd)
+        return parent if len(roots) == 1 else None
+
+    def load():
+        reads.append(True)
+        return settings if len(reads) == 1 else {}
+
+    def check_one_lookup():
+        assert roots == [folder]
+        assert reads == [True]
+        roots.clear()
+        reads.clear()
+
+    monkeypatch.setattr(session, "git_root", lookup)
+    monkeypatch.setattr(session, "load_settings", load)
+    state = hub.overview(folder)
+    assert (state["project"], state["trust"], state["git"]) == (str(parent), True, True)
+    check_one_lookup()
+    assert any(s["name"] == "check" for s in hub.settings(folder)["skills"])
+    check_one_lookup()
+    settings["projects"][str(parent)] = "untrusted"
+    assert not any(s["name"] == "check" for s in hub.settings(folder)["skills"])
+    check_one_lookup()
+    state = hub.overview(None)
+    assert (state["project"], state["trust"], state["git"]) == (None, None, False)
+    assert not roots and reads == [True]

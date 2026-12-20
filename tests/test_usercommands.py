@@ -51,3 +51,23 @@ def test_run_headless_uses_session_workdir_for_hooks_renderer_and_commands(tmp_p
     assert rc == 0 and summary == "ok"
     assert seen["hook_cwd"] == project
     assert seen["submitted"] == "Say hello to world"
+
+
+def test_local_commands_and_skills_use_the_same_folder_per_lookup(tmp_path, monkeypatch):
+    sub = tmp_path / "nested"
+    sub.mkdir()
+    for file in (tmp_path / ".noic/commands/first.md", tmp_path / ".noic/skills/second/SKILL.md"):
+        file.parent.mkdir(parents=True)
+        file.write_text("project work")
+    roots = []
+
+    def lookup(cwd):
+        roots.append(cwd)
+        return tmp_path if len(roots) == 1 else None
+
+    monkeypatch.setattr(session, "git_root", lookup)
+    assert {"first", "second"} <= {item["name"] for item in usercommands.available(sub)}
+    assert roots == [sub.resolve()]
+    assert not {"first", "second"} & {item["name"] for item in usercommands.available(sub)}
+    assert not {"first", "second"} & {item["name"] for item in usercommands.available(sub, project=False)}
+    assert roots == [sub.resolve(), sub.resolve()]

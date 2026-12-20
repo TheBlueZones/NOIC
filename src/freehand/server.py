@@ -491,14 +491,15 @@ class Hub:
         return found
 
     def projects(self, cwd: Path | None, limit: int = MAX_LISTED, every: Any = (),
-                 found: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                 found: list[dict[str, Any]] | None = None, *,
+                 settings: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         """The sidebar's projects, each a folder with its sessions: every folder an interactive session was started
         in and every folder added by hand, less the ones taken off the list. *cwd*, the folder being looked at, is
         always there. Folders with sessions come first, the one written to last at the top (a session that is working
         does not move it), then folders without a session yet. The first *limit* projects are listed, each with its
         first MAX_LISTED sessions, or all of them for a folder in *every* (the page asked for them); pinned sessions
         come first in their project, and archived ones are left out (search finds them)."""
-        saved = session.load_settings().get("web_projects") or {}
+        saved = (session.load_settings() if settings is None else settings).get("web_projects") or {}
         rows: dict[str, list[dict[str, Any]]] = {}
         found = self.listed_sessions() if found is None else found
         archived: dict[str, int] = {}
@@ -605,7 +606,10 @@ class Hub:
     def overview(self, cwd: Path | None, limit: int = MAX_LISTED, every: Any = (),
                  *, include_choices: bool = False) -> dict[str, Any]:
         found = self.listed_sessions()
-        projects = self.projects(cwd, limit=10**6, every=every, found=found)
+        # The folder can become a repository and its trust can change between requests.
+        settings = session.load_settings()
+        root, in_git = session.project_location(cwd) if cwd else (None, False)
+        projects = self.projects(cwd, limit=10**6, every=every, found=found, settings=settings)
         listed = {p["path"] for p in projects}           # a project taken off the sidebar takes its pins with it
         loose = [s for s in found if s.get("interactive") and session.project_path(s) is None]
         archived = sum(bool(s.get("archived")) for s in loose)
@@ -618,8 +622,7 @@ class Hub:
                   and (session.project_path(s) is None or session.project_path(s) in listed)]
         total, projects = len(projects), projects[:max(limit, 1)]
         rows = next((p["sessions"] for p in projects if p["path"] == str(cwd)), []) if cwd else no_project["sessions"]
-        settings = session.load_settings()
-        fresh = session.new_config(cwd or self.cwd, interactive=True)
+        fresh = session.new_config(cwd or self.cwd, interactive=True, settings=settings)
         ready, method = self.ready(settings), login_method(fresh)
         extra = {}
         if include_choices:
@@ -636,7 +639,8 @@ class Hub:
                 "connection_names": {cid: profile["name"] for cid, profile in settings.get("connections", {}).items()
                                      if isinstance(profile, dict) and isinstance(profile.get("name"), str)},
                 "projects": projects, "projects_total": total, "pinned": pinned,
-                "trust": session.trust(cwd) if cwd else None, "project": session.project_key(cwd) if cwd else None,
+                "trust": session.project_trust(root, settings) if root else None,
+                "project": str(root) if root else None,
                 "efforts": session.model_efforts(fresh), "default_efforts": list(presentation.EFFORTS),
                 "theme": settings.get("web_theme") or "dark",
                 "native_diagram_guide": settings.get("native_diagram_guide") is not False,
@@ -645,7 +649,7 @@ class Hub:
                 "show_thinking": settings.get("show_thinking") or "full",
                 "ready": ready, "login_method": method,
                 "chatgpt_check": self.chatgpt_check.offer(fresh) if ready and method == "chatgpt" else None,
-                "git": bool(cwd and session.git_root(cwd) is not None)}
+                "git": in_git}
 
     def ready(self, settings: dict[str, Any]) -> bool:
         """Whether a new session would have something to sign its requests with."""
@@ -707,10 +711,12 @@ class Hub:
         from freehand import connections
         s = session.load_settings()
         user = session.user_file()
+        root = session.project_location(cwd)[0] if cwd and s.get("projects") else None
+        trusted = root is not None and session.project_trust(root, s) is True
         return {"credentials": self.credentials(),
                 "signin": {k: self.signin.get(k) for k in ("url", "error", "done", "code", "service")},
                 "provider": s.get("provider") or providers.RESPONSES,
-                "model": session.new_config(cwd or self.cwd, interactive=True).get("model"),
+                "model": session.new_config(cwd or self.cwd, interactive=True, settings=s).get("model"),
                 "current": self.current_service(s),
                 "gateway": bool(s.get("gateway")), "api_base": s.get("api_base"),
                 "connection_name": (s.get("connections", {}).get(s.get("active_connection")) or {}).get("name"),
@@ -718,7 +724,7 @@ class Hub:
                 "values": {k: s.get(k) for k in SETTINGS},
                 "mcp": [{"name": n, "target": mcp.describe(spec), "kind": "url" if spec.get("url") else "command"}
                         for n, spec in mcp.servers(s).items()],
-                "skills": session.skills(cwd or auth.home(), project=cwd is not None and session.trust(cwd) is True),
+                "skills": session.skills(cwd or auth.home(), project=trusted, project_root=root),
                 "instructions": str(user) if user else None, "home": str(auth.home()), "version": __version__,
                 "paths": {"config": str(session.settings_path()), "sessions": str(session.sessions_dir())}}
 
