@@ -69,6 +69,24 @@ def test_packaged_cases_must_be_the_ones_that_were_deferred(tmp_path):
             receipt.native_results(first, packed)
 
 
+def gui_results(tmp_path):
+    (tmp_path / "noic-window.txt").write_text(
+        "private log\nterminal → native → terminal: same session, both directions OK\n" + "".join(
+            f"{theme}: working copies, split, canvas, code, composer and replay OK\n"
+            f"{theme}: chat, diagrams, archive/restore, editor, staging and commit dialog OK\n"
+            for theme in ("dark", "light")), encoding="utf-8")
+    (tmp_path / "noic-paste.txt").write_text("Private AppKit pasteboard\n" + "".join(
+        f"{theme}: 2 sends, 3 exact image parts, file, table, remove, preview and reopen OK\n"
+        for theme in ("dark", "light")), encoding="utf-8")
+    build = tmp_path / "build"
+    build.mkdir()
+    for theme in ("dark", "light"):
+        for view in ("home chat studio editor git confirm reply split canvas renamed code replay annotations compose "
+                     "paste paste-zoom photo paste-mixed paste-first paste-reopen").split():
+            header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x03\x20\x00\x00\x02\x12"
+            (build / f"native-{theme}-{view}.png").write_bytes(header + b"private image contents")
+
+
 def make_candidate(tmp_path, monkeypatch):
     monkeypatch.setenv("GITHUB_SHA", "a" * 40)
     monkeypatch.setenv("GITHUB_RUN_ID", "1729")
@@ -82,6 +100,7 @@ def make_candidate(tmp_path, monkeypatch):
          "1 passed; 0 failed; 1 ignored")
     rust(tmp_path, "noic-bundle.txt", "test app::service ... ok", "1 passed; 0 failed; 0 ignored")
     package = tmp_path / "NOIC-0.3.1-macos-arm64.zip"
+    gui_results(tmp_path)
     package.write_bytes(b"example archive")
     receipt.collect(package)
     return package
@@ -93,6 +112,11 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     assert report["macOS"] == "15.7.1" and report["architecture"] == "arm64"
     assert report["run"] == "1729" and report["commit"] == "a" * 40
     assert report["python"]["passed"] == 3 and report["rust"]["passed"] == 2
+    assert report["desktop"]["terminalHandoff"] == "bidirectional"
+    for theme in ("dark", "light"):
+        assert report["desktop"][theme]["captures"] == 20
+        assert report["desktop"][theme]["pasteboard"] == "AppKit (isolated)"
+        assert report["desktop"][theme]["exactImages"] == 3
     assert "private" not in json.dumps(report) and "notarized" not in report
     for key, replacement in [("GITHUB_SHA", "b" * 40), ("GITHUB_RUN_ID", "999")]:
         with monkeypatch.context() as patch:
@@ -171,3 +195,27 @@ def test_timeout_locations_only_record_last_safe_window_transition(tmp_path):
     assert set(receipt.annotations(tmp_path)) == {
         "window step 6 capture=false loading=false posting=false busy=false",
         "card step 8 capture=true loading=false posting=false busy=false", "window timeout"}
+
+
+@pytest.mark.parametrize("missing", ["handoff", "paste", "light", "dark", "capture", "png", "report"])
+def test_mac_report_requires_the_private_pasteboard_and_all_native_views(tmp_path, monkeypatch, missing):
+    package = make_candidate(tmp_path, monkeypatch)
+    if missing == "report":
+        report = receipt.verify(package)
+        del report["desktop"]["dark"]
+        package.with_suffix(".checks.json").write_text(json.dumps(report))
+        with pytest.raises(ValueError):
+            receipt.verify(package)
+        return
+    if missing in ("png", "capture"):
+        shot = tmp_path / "build/native-light-paste-first.png"
+        if missing == "png":
+            shot.write_bytes(b"incomplete")
+        else:
+            shot.unlink()
+    else:
+        log = tmp_path / ("noic-window.txt" if missing in ("dark", "handoff") else "noic-paste.txt")
+        key = {"paste": "Private AppKit pasteboard", "handoff": "same session"}.get(missing, missing)
+        log.write_text(log.read_text(encoding="utf-8").replace(key, "unverified"), encoding="utf-8")
+    with pytest.raises(ValueError):
+        receipt.collect(package)

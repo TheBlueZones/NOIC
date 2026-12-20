@@ -72,6 +72,42 @@ def native_results(unit: Path, packaged: Path) -> dict:
             "checks": sorted(passed), "packaged": sorted(completed)}
 
 
+CAPTURES = ("home chat studio editor git confirm reply split canvas renamed code replay annotations compose "
+            "paste paste-zoom photo paste-mixed paste-first paste-reopen").split()
+
+
+def expected_desktop() -> dict:
+    return {"terminalHandoff": "bidirectional", **{theme: {
+        "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
+        "checks": ["chat", "diagrams", "archiveRestore", "editor", "staging", "commitDialog", "workingCopies",
+                   "split", "canvas", "code", "composer", "replay", "file", "table", "remove", "preview", "reopen"],
+    } for theme in ("dark", "light")}}
+
+
+def desktop_results(temp: Path, build: Path) -> dict:
+    # Keep only evidence from complete runs. Logs, screenshots and the private pasteboard stay on the runner.
+    window = (temp / "noic-window.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    paste = (temp / "noic-paste.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    require("terminal → native → terminal: same session, both directions OK" in window, "Missing terminal handoff")
+    require("Private AppKit pasteboard" in paste, "Missing isolated macOS pasteboard")
+    for theme in ("dark", "light"):
+        require(f"{theme}: working copies, split, canvas, code, composer and replay OK" in window,
+                f"Incomplete {theme} workbench test")
+        require(f"{theme}: chat, diagrams, archive/restore, editor, staging and commit dialog OK" in window,
+                f"Incomplete {theme} window test")
+        require(f"{theme}: 2 sends, 3 exact image parts, file, table, remove, preview and reopen OK" in paste,
+                f"Incomplete {theme} pasteboard test")
+        for view in CAPTURES:
+            path = build / f"native-{theme}-{view}.png"
+            require(path.is_file() and not path.is_symlink(), f"Missing {theme} {view} capture")
+            with path.open("rb") as f:
+                header = f.read(24)
+            require(header[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" and len(header) == 24
+                    and min(int.from_bytes(header[i:i + 4], "big") for i in (16, 20)) > 200,
+                    f"Invalid {theme} {view} capture")
+    return expected_desktop()
+
+
 def digest(package: Path) -> str:
     h = hashlib.sha256()
     with package.open("rb") as source:
@@ -90,11 +126,12 @@ def collect(package: Path) -> None:
     report = {
         "schema": 1, "commit": os.environ["GITHUB_SHA"], "run": os.environ["GITHUB_RUN_ID"],
         "architecture": "arm64", "macOS": system, "archive": package.name, "sha256": digest(package),
-        "python": py, "rust": rust,
+        "python": py, "rust": rust, "desktop": desktop_results(temp, package.parent / "build"),
     }
     package.with_suffix(".checks.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     message = (f"Python {py['passed']} passed, Rust {rust['passed']} passed "
-               f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64.")
+               f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64. "
+               f"Verified terminal handoff, private pasteboard and {2 * len(CAPTURES)} window captures.")
     print(f"::notice title=NOIC tests::{message}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
@@ -109,6 +146,7 @@ def verify(package: Path) -> dict:
     require(data.get("commit") == os.environ["GITHUB_SHA"] and data.get("run") == os.environ["GITHUB_RUN_ID"],
             "Different source or workflow run")
     require(data.get("archive") == package.name and data.get("sha256") == digest(package), "Archive mismatch")
+    require(data.get("desktop") == expected_desktop(), "Incomplete desktop results")
     py, rust = data["python"], data["rust"]
     require(py["skipped"] == rust["skipped"] == 0, "Skipped release checks")
     require(all(type(v) is int and v > 0 for v in py["checks"].values()), "Invalid Python check count")
