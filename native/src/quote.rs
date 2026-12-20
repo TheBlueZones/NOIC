@@ -8,6 +8,7 @@ const BUTTON: Vec2 = vec2(72., 32.);
 pub(super) struct Picker {
     start: Option<(usize, Vec2)>,
     choice: Option<(Pos2, String)>,
+    picked_at: u64,
 }
 
 impl Picker {
@@ -38,6 +39,7 @@ impl Picker {
                         above.x = above.x.max(header_end + BUTTON.x / 2.);
                     }
                     self.choice = Some((above, text));
+                    self.picked_at = ui.ctx().cumulative_frame_nr();
                     ui.ctx().request_repaint();
                 }
             }
@@ -73,6 +75,11 @@ impl Picker {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
             })
             .inner;
+        // Under load, press and release can reach us together. That click created the selection
+        // and cannot also activate or dismiss its newly displayed action.
+        if self.picked_at == ctx.cumulative_frame_nr() {
+            return None;
+        }
         if button.clicked() {
             return self.choice.take().map(|(_, text)| text);
         }
@@ -244,6 +251,45 @@ mod tests {
             }
             assert_eq!(picker.choice.take().as_ref().map(|(_, s)| s.as_str()), selection);
         }
+    }
+
+    #[test]
+    fn a_fast_double_or_triple_click_leaves_the_quote_action_for_the_next_click() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = Context::default();
+        let mut picker = Picker::default();
+        let frame = |picker: &mut Picker, pos: Option<Pos2>| {
+            let mut rect = Rect::NOTHING;
+            let mut input = RawInput::default();
+            if let Some(pos) = pos {
+                input.events.push(Event::PointerMoved(pos));
+                for pressed in [true, false] {
+                    input.events.push(Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add_space(100.);
+                    rect = ui.add(egui::Label::new("同步 shipment 核对").selectable(true)).rect;
+                    picker.observe(ui, 0, rect, &[rect], rect.left());
+                });
+                assert_eq!(picker.show(ctx), None);
+            });
+            rect
+        };
+        let pos = frame(&mut picker, None).center();
+        for expected in [None, Some("shipment"), Some("同步 shipment 核对")] {
+            frame(&mut picker, Some(pos));
+            frame(&mut picker, None);
+            assert_eq!(picker.choice.as_ref().map(|(_, s)| s.as_str()), expected);
+        }
+        frame(&mut picker, Some(pos + vec2(100., 80.)));
+        assert!(picker.choice.is_none());
     }
 
     #[test]
