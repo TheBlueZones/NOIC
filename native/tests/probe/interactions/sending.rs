@@ -208,3 +208,25 @@ fn a_late_send_receipt_after_disconnect_does_not_erase_new_typing() {
     app.updates(&ctx);
     assert_eq!(app.draft.text, "original plus new text");
 }
+
+#[test]
+fn shortcuts_follow_whether_the_composer_can_send_during_startup_and_reconnection() {
+    let ctx = Context::default();
+    let (mut app, rx, tx, _dir) = test_app(&ctx);
+    app.loading = true;
+    app.home = Value::Null;
+    let starting = frame(&ctx, &mut app, vec![]);
+    assert!(starting.has("正在连接本地服务") && !starting.has("Enter 发送"));
+    tx.send((0, Update::Overview(json!({"ready":true})))).unwrap();
+    let ready = frame(&ctx, &mut app, vec![]);
+    assert!(!app.loading && ready.has("Enter 发送"));
+    app.draft.text = "还没收到回执".into();
+    app.send(Submit::Steer);
+    let pending = frame(&ctx, &mut app, vec![]);
+    assert!(pending.has("正在等待发送确认") && !pending.has("Enter 发送"));
+    tx.send((0, Update::Offline("连接中断".into()))).unwrap();
+    let offline = frame(&ctx, &mut app, vec![]);
+    assert!(offline.has("重新连接后可发送") && !offline.has("Enter 发送"));
+    assert_eq!(app.draft.text, "还没收到回执");
+    assert_eq!(rx.try_iter().filter(|(_, a)| matches!(a, Action::Send(..))).count(), 1);
+}

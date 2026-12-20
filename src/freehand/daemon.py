@@ -7,11 +7,13 @@ kept (and used) while it is working, so an update never cuts a running turn.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import http.client
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -113,6 +115,28 @@ def _before_start(state: dict[str, Any]) -> dict[str, Any] | None:
         raise RuntimeError("cannot confirm the previous local service has stopped; try again shortly") from None
 
 
+def _wait_for_launcher(fd: int) -> None:
+    deadline = time.monotonic() + START_TIMEOUT_S
+    pause = 0.02
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EDEADLK):
+                raise
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("another launcher is still starting the local service; try again shortly")
+        time.sleep(min(pause, remaining))
+        pause = min(pause * 2, 0.25)
+
+
 def ensure(cwd: Path) -> dict[str, Any]:
     """The address of a background server of this build, started when there is none. {"url", "version", "reused",
     "stale"}: stale when an older build is kept because something is running in it."""
@@ -120,14 +144,27 @@ def ensure(cwd: Path) -> dict[str, Any]:
     # and let the kernel release it if the launcher stops before the new service is ready.
     home = auth.home()
     home.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (home / "web-start.lock").open("a+b") as lock:
-        if os.name == "nt":
-            import msvcrt
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
+    path = home / "web-start.lock"
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        if not hasattr(os, "O_NOFOLLOW") and path.is_symlink():
+            raise RuntimeError("invalid local service lock")
+        fd = os.open(path, flags, 0o600)
+    except OSError:
+        raise RuntimeError("cannot open the local service lock; check the profile directory") from None
+    try:
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RuntimeError("invalid local service lock")
+            _wait_for_launcher(fd)
+            if not os.path.samestat(info, path.lstat()):
+                raise RuntimeError("local service lock changed; try again shortly")
+        except OSError:
+            raise RuntimeError("cannot lock the local service; check the profile directory") from None
         return _ensure(cwd)
+    finally:
+        os.close(fd)
 
 
 def _ensure(cwd: Path) -> dict[str, Any]:

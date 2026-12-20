@@ -840,7 +840,21 @@ impl App {
                 }
             });
         }
-        let keys = if self.recovering {
+        let keys = if self.loading {
+            if self.home.is_null() {
+                "正在连接本地服务…"
+            } else {
+                "正在载入对话…"
+            }
+        } else if self.disconnected {
+            "重新连接后可发送，草稿可继续编辑"
+        } else if let Some(pending) = &self.pending {
+            match pending {
+                Pending::Message(_) => "正在等待发送确认…",
+                Pending::Withdraw => "正在取回排队消息…",
+                Pending::Branch => "正在创建对话分支…",
+            }
+        } else if self.recovering {
             "正在恢复连接，可继续编辑草稿"
         } else if self.chat.busy() {
             if cfg!(target_os = "macos") {

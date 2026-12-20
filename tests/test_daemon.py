@@ -249,3 +249,55 @@ def test_a_dead_background_service_can_be_replaced(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon, "_call", probe)
     monkeypatch.setattr(daemon.subprocess, "Popen", lambda *a, **k: state.update(healthy))
     assert not daemon.ensure(tmp_path)["reused"]
+
+
+def test_an_unresponsive_launcher_cannot_block_a_second_window_forever(tmp_path, isolated_home, monkeypatch):
+    """Hold the real lock past a short deadline. Neither attempt may disturb an existing server."""
+    from concurrent.futures import ThreadPoolExecutor
+    fcntl = pytest.importorskip("fcntl")
+    isolated_home.mkdir(exist_ok=True)
+    lock = isolated_home / "web-start.lock"
+    marker = isolated_home / "web.json"
+    marker.write_bytes(b"existing")
+    started = []
+    monkeypatch.setattr(daemon, "START_TIMEOUT_S", 0.08)
+    monkeypatch.setattr(daemon, "_ensure", lambda path: started.append(path) or {"ok": True})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with lock.open("a+b") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            launch = pool.submit(daemon.ensure, tmp_path)
+            with pytest.raises(RuntimeError, match="another launcher"):
+                launch.result(timeout=2)
+        assert not started and marker.read_bytes() == b"existing"
+        assert daemon.ensure(tmp_path) == {"ok": True}
+        assert started == [tmp_path]
+
+
+def test_startup_does_not_follow_a_substituted_lock(tmp_path, isolated_home, monkeypatch):
+    isolated_home.mkdir(exist_ok=True)
+    other = tmp_path / "not-created"
+    (isolated_home / "web-start.lock").symlink_to(other)
+    started = []
+    monkeypatch.setattr(daemon, "_ensure", lambda path: started.append(path))
+    with pytest.raises(RuntimeError, match="local service lock"):
+        daemon.ensure(tmp_path)
+    assert not other.exists() and not started
+
+
+def test_launcher_rechecks_the_lock_after_contention(tmp_path, isolated_home, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    isolated_home.mkdir(exist_ok=True)
+    lock = isolated_home / "web-start.lock"
+    started = []
+    monkeypatch.setattr(daemon, "_ensure", lambda path: started.append(path))
+    flock = fcntl.flock
+
+    def switch(fd, flags):
+        flock(fd, flags)
+        lock.rename(isolated_home / "retired.lock")
+        lock.touch()
+
+    monkeypatch.setattr(fcntl, "flock", switch)
+    with pytest.raises(RuntimeError, match="lock changed"):
+        daemon.ensure(tmp_path)
+    assert not started
