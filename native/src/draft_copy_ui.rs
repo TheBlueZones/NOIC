@@ -5,7 +5,7 @@ use std::sync::mpsc;
 enum Finished {
     Listed(Vec<Item>),
     Selected(Box<Saved>),
-    Checked,
+    Checked(String),
     Changed(&'static str),
 }
 
@@ -74,7 +74,7 @@ impl Saved {
         } else if digest(app.draft_key()) != self.header.target {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                "来自其他对话。确认后填入当前空输入框，不会发送。",
+                format!("来自其他对话。确认后填入「{}」，不会发送。", app.draft_title()),
             );
         } else {
             ui.weak("填入输入框后可继续编辑，不会自动发送。");
@@ -144,7 +144,11 @@ impl Panel {
                 self.refresh(ctx, app.local.folder.clone());
             }
             Ok(Finished::Selected(saved)) => self.selected = Some(saved),
-            Ok(Finished::Checked) => {
+            Ok(Finished::Checked(destination)) => {
+                if destination != app.draft_key() {
+                    self.error = Some("当前会话已经切换。请核对填入位置后重新确认。");
+                    return;
+                }
                 let Some(saved) = self.selected.take() else { return };
                 if let Err(e) = saved.can_apply(app) {
                     self.error = Some(e);
@@ -198,6 +202,8 @@ impl Panel {
         ui.horizontal_wrapped(|ui| {
             if ui.button("取消").clicked() {
                 self.captures.clear();
+                // Opening via Close or the editor bypasses the list, so there may be no loaded rows.
+                self.refresh(ui.ctx(), folder);
             } else if ripple::primary(ui, "确认保存", true) {
                 let copies = std::mem::take(&mut self.captures);
                 self.start(ui.ctx(), true, move || {
@@ -258,9 +264,10 @@ impl Panel {
                 self.error = Some(e);
                 return;
             }
+            let destination = app.draft_key();
             self.start(ui.ctx(), false, move || {
                 verified(&folder, &path)?;
-                Ok(Finished::Checked)
+                Ok(Finished::Checked(destination))
             });
         } else {
             saved.preview(ui, app);

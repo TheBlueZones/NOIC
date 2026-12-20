@@ -438,3 +438,65 @@ fn a_file_copy_only_returns_to_the_matching_editor_and_requires_an_explicit_disk
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "start");
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn cancel_from_close_review_lists_existing_copies_without_writing_another() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"saved"});
+    app.title = "已有副本".into();
+    app.restore_draft();
+    app.draft.replies.push(("一".into(), "答复".into()));
+    app.review_window_copies(&ctx);
+    draft_action(&ctx, &mut app, "确认保存");
+    draft_control(&ctx, &mut app, "对话 · 已有副本");
+    app.draft.replies.push(("二".into(), "答复".into()));
+    app.review_window_copies(&ctx);
+    draft_action(&ctx, &mut app, "取消");
+    draft_control(&ctx, &mut app, "对话 · 已有副本");
+    draft_action(&ctx, &mut app, "对话 · 已有副本");
+    draft_control(&ctx, &mut app, "一");
+    let view = frame(&ctx, &mut app, vec![]);
+    assert!(!view.0.iter().any(|(s, _)| s == "二"));
+    assert_eq!(app.draft.replies.len(), 2);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_copy_checked_in_the_background_cannot_follow_a_change_of_destination() {
+    let ctx = Context::default();
+    let (mut app, rx, _tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.state = json!({"id":"saved"});
+    app.title = "旧问题".into();
+    app.restore_draft();
+    app.draft.replies.push(("旧引用".into(), "答复".into()));
+    app.review_window_copies(&ctx);
+    draft_action(&ctx, &mut app, "确认保存");
+    draft_action(&ctx, &mut app, "对话 · 旧问题");
+    app.draft = Draft::default();
+    let pos = draft_control(&ctx, &mut app, "填入输入框").center();
+    let pointer = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&ctx, &mut app, vec![Event::PointerMoved(pos), pointer(true)]);
+    frame(&ctx, &mut app, vec![pointer(false)]);
+    // A navigation reply can arrive after the click but before the next disk result is processed.
+    app.chat.state = json!({"id":"new"});
+    app.title = "另一个项目".into();
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let view = frame(&ctx, &mut app, vec![]);
+        assert!(app.draft.is_empty() && app.preferences.open);
+        if view.has("当前会话已经切换") {
+            assert!(view.has("另一个项目"));
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    assert!(rx.try_recv().is_err());
+}
