@@ -120,13 +120,38 @@ def verify(package: Path) -> dict:
     return data
 
 
+def finalize(candidate: Path, release: Path, proof: dict) -> None:
+    data = verify(candidate)
+    signed, count = proof.get("notarized"), proof.get("arm64")
+    require(type(signed) is bool and type(count) is int and count > 0, "Invalid signing result")
+    expected = {"identity": "Developer ID Application" if signed else "ad-hoc", "notarized": signed,
+                "gatekeeper": "accepted" if signed else "not assessed", "hardened": "all" if signed else "shell",
+                "arm64": count, "minimumOS": "13.0"}
+    require(proof == expected, "Incomplete signing verification")
+    require(candidate.name == release.name, "Release file name changed")
+    final_hash = digest(release)
+    # Only a successful signing and stapling step may change the tested archive.
+    require((final_hash != data["sha256"]) == signed, "Unexpected change to candidate archive")
+    data.update(signature=expected, candidate=data["sha256"], sha256=final_hash)
+    release.with_suffix(".checks.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    release.with_suffix(".zip.sha256").write_text(f"{final_hash}  {release.name}\n", encoding="utf-8")
+    print(f"::notice title=NOIC distribution::{expected['identity']}, notarized={signed}, Mach-O={count}")
+
+
 def main() -> None:
-    actions = {"collect": collect, "verify": verify}
+    actions = {"collect": collect, "verify": verify, "finalize": finalize}
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=actions)
     cli.add_argument("archive", type=Path)
+    cli.add_argument("--candidate", type=Path)
     args = cli.parse_args()
-    actions[args.action](args.archive)
+    if args.action == "finalize":
+        if not args.candidate:
+            cli.error("finalize requires --candidate")
+        proof = Path(os.environ["RUNNER_TEMP"]) / "noic-signature.json"
+        finalize(args.candidate, args.archive, json.loads(proof.read_text(encoding="utf-8")))
+    else:
+        actions[args.action](args.archive)
 
 
 if __name__ == "__main__":

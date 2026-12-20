@@ -109,3 +109,31 @@ def test_missing_packaged_integration_case_fails_even_when_cargo_exits_zero(tmp_
     monkeypatch.setattr(receipt, "PACKAGED_CHECKS", {"app::service", "app::gallery"})
     with pytest.raises(ValueError):
         receipt.collect(package)
+
+
+def signature(signed):
+    return {"identity": "Developer ID Application" if signed else "ad-hoc", "notarized": signed,
+            "gatekeeper": "accepted" if signed else "not assessed", "hardened": "all" if signed else "shell",
+            "arm64": 129, "minimumOS": "13.0"}
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_final_record_uses_the_verified_release_archive(tmp_path, monkeypatch, signed):
+    candidate = make_candidate(tmp_path, monkeypatch)
+    release = tmp_path / "release" / candidate.name
+    release.parent.mkdir()
+    release.write_bytes(b"stapled" if signed else candidate.read_bytes())
+    proof = signature(signed)
+    receipt.finalize(candidate, release, proof)
+    data = receipt.verify(release)
+    assert data["signature"] == proof
+    assert data["sha256"] == receipt.digest(release) and data["candidate"] == receipt.digest(candidate)
+    assert data["commit"] == "a" * 40 and data["rust"]["passed"] == 2
+    assert data["sha256"] + "  " + release.name + "\n" == Path(str(release) + ".sha256").read_text()
+    for invalid in [signature(not signed), {**proof, "arm64": 0}, {**proof, "private": "path"},
+                    {**proof, "gatekeeper": "rejected"}, {**proof, "notarized": "false"}]:
+        with pytest.raises(ValueError):
+            receipt.finalize(candidate, release, invalid)
+    candidate.write_bytes(b"unrelated")
+    with pytest.raises(ValueError):
+        receipt.finalize(candidate, release, proof)

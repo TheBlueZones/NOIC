@@ -264,7 +264,7 @@ def test_native_apple_silicon_preview_tests_before_packaging_and_only_drafts_on_
         assert f'lipo "$app/Contents/{path}" -verify_arch arm64' in build
     assert "codesign --verify --deep --strict" in build
     draft = job(workflow, "draft")
-    assert "needs: package" in draft and "if: github.ref_type == 'tag'" in draft
+    assert "needs: distribution" in draft and "if: github.ref_type == 'tag'" in draft
     assert draft.index("sha256sum -c") < draft.index("gh release create")
     assert "--verify-tag --draft --prerelease" in draft and "--clobber" not in draft
     cargo = (ROOT / "native/Cargo.toml").read_text()
@@ -294,7 +294,8 @@ def test_mac_archive_is_extracted_verified_and_run_from_an_empty_profile_before_
 
 
 @pytest.mark.parametrize("suffix", ["", "+build.2"])
-def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_same_build(tmp_path, suffix):
+@pytest.mark.parametrize("signed", [False, True])
+def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_same_build(tmp_path, suffix, signed):
     workflow = (WORKFLOWS / "noic-macos.yml").read_text()
     script = textwrap.dedent(job(workflow, "draft").split("run: |\n", 1)[1])
     # Exercise the Linux shell step offline. The macOS test runner ships shasum instead of sha256sum.
@@ -318,6 +319,9 @@ def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_s
     report = archive.removesuffix(".zip") + ".checks.json"
     checks = {"schema": 1, "archive": archive, "sha256": digest, "run": "1234", "commit": "a" * 40,
               "architecture": "arm64", "python": {"passed": 42, "skipped": 0}, "rust": {"passed": 336, "skipped": 0}}
+    signature = {"identity": "Developer ID Application" if signed else "ad-hoc", "notarized": signed,
+                 "gatekeeper": "accepted" if signed else "not assessed", "hardened": "all" if signed else "shell"}
+    checks["signature"] = signature
     (tmp_path / report).write_text(json.dumps(checks))
     # An extra archive must not become a release asset through a wildcard.
     (tmp_path / "NOIC-old.zip").write_bytes(payload)
@@ -326,11 +330,15 @@ def test_preview_draft_pins_check_results_installation_notes_and_assets_to_the_s
     assert args[:6] == ["release", "create", tag, archive, checksum, report]
     assert "NOIC-old.zip" not in args
     notes = Path(args[args.index("--notes-file") + 1]).read_text(encoding="utf-8")
-    for token in (digest, report, "42", "336", f"shasum -a 256 -c {checksum}", "未经 Apple 公证", "免登录体验",
+    assert ("未经 Apple 公证" in notes) is not signed
+    assert ("已通过 Apple 公证" in notes) is signed
+    for token in (digest, report, "42", "336", f"shasum -a 256 -c {checksum}", "免登录体验",
                   f"sample/noic/blob/{tag}/native/README.md", "sample/noic/actions/runs/1234"):
         assert token in notes
     (tmp_path / "arguments").unlink()
     for patch in [{"commit": "c" * 40}, {"run": "2000"}, {"archive": "other.zip"}, {"sha256": "b" * 64},
+                  {"signature": {**signature, "notarized": not signed}},
+                  {"signature": {**signature, "gatekeeper": "rejected"}},
                   {"python": {"passed": 41, "skipped": 1}}, {"rust": {"passed": 0, "skipped": 0}}]:
         (tmp_path / report).write_text(json.dumps({**checks, **patch}))
         assert run() != 0 and not (tmp_path / "arguments").exists()
@@ -357,3 +365,23 @@ def test_native_mac_pipeline_accounts_for_deferred_cases_and_runs_real_windows_w
     assert '"native/macos/signing.py", "preview"' in signer
     assert '"--deep", "--sign"' not in signer
     assert '"LSMinimumSystemVersion": "13.0"' in signer
+
+
+def test_only_a_tag_can_sign_in_the_clean_second_job():
+    flow = (WORKFLOWS / "noic-macos.yml").read_text()
+    distribution = job(flow, "distribution")
+    assert "needs: package" in distribution and "contents: write" not in distribution
+    assert "persist-credentials: false" in distribution and "sparse-checkout: native/macos" in distribution
+    before, protected = distribution.split("      - name: Sign and notarize", 1)
+    signing, after = protected.split("      - name:", 1)
+    assert "secrets." not in before + after
+    assert "receipt.py verify" in before and "codesign --verify --deep --strict" in before
+    assert "if: github.ref_type == 'tag'" in signing and "signing.py distribute" in signing
+    keys = ("MAC_CSC_LINK", "MAC_CSC_KEY_PASSWORD", "APPLE_API_KEY_ID", "APPLE_API_ISSUER", "APPLE_API_KEY_CONTENT")
+    for key in keys:
+        assert f"secrets.{key}" in signing
+    assert "vars.NOIC_REQUIRE_NOTARIZATION" in signing
+    assert "--check-install" not in signing and "noic-desktop" not in signing
+    assert "signing.py verify" in after and "--notarized" in after
+    assert after.index("ditto -x") < after.index("--check-install") < after.index("receipt.py finalize")
+    assert after.index("receipt.py finalize") < after.index("actions/upload-artifact")
