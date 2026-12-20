@@ -87,11 +87,21 @@ def pad(text: str, width: int) -> str:
     return text + " " * max(width - get_cwidth(text), 0)
 
 
+def request_redraw(app: Application[Any]) -> None:
+    """A worker can finish just as read() returns. Invalidate on the loop that still owns the prompt."""
+    loop = app.loop if app.is_running else None
+    if loop is not None:
+        try:
+            loop.call_soon_threadsafe(app.invalidate)
+        except RuntimeError:
+            if not loop.is_closed():
+                raise
+
+
 def redraw_questions() -> None:
     """A question on screen draws the log above it again: what the model prints while a picker is open shows."""
     for app in list(_questions):
-        if app.is_running:
-            app.invalidate()
+        request_redraw(app)
 
 
 def run_question(app: Application[Any], **kwargs: Any) -> Any:
@@ -890,14 +900,14 @@ class InputArea:
         def tick() -> None:
             try:
                 while self.slam is slam and not slam.done():
-                    self.app.invalidate()
+                    request_redraw(self.app)
                     time.sleep(1 / meter.REFRESH)
             finally:
                 if on_done:
                     on_done()
                 if self.slam is slam:
                     self.slam = None
-                self.app.invalidate()
+                request_redraw(self.app)
         threading.Thread(target=tick, daemon=True).start()
 
     def clear_input(self) -> None:
@@ -921,7 +931,7 @@ class InputArea:
 
     def flash(self, text: str, seconds: float = 4.0) -> None:
         self.flash_text, self.flash_until = text, time.time() + seconds
-        self.app.invalidate()
+        request_redraw(self.app)
 
     def shell_mode(self) -> bool:
         return self.buffer.text.startswith("!")

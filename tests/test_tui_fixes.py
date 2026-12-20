@@ -3,6 +3,7 @@ that say why and how long, a resumed session that reads as it did live, and the 
 agents have (/fork, vim keys, search, /resume across folders, commands of your own)."""
 from __future__ import annotations
 
+import asyncio
 import gc
 import io
 import json
@@ -169,6 +170,21 @@ def test_repeated_reads_keep_animating_and_release_the_prompt_when_closed():
     assert released() is None
 
 
+def test_log_updates_redraw_only_on_the_input_loop_and_tolerate_it_closing():
+    loop = asyncio.new_event_loop()
+    drawn = []
+    app = SimpleNamespace(is_running=True, loop=loop, invalidate=lambda: drawn.append(asyncio.get_running_loop()))
+    client = SimpleNamespace(prompt=SimpleNamespace(app=app))
+    try:
+        ui.Interactive.refresh(client)
+        loop.run_until_complete(asyncio.sleep(0))
+        assert drawn == [loop]
+    finally:
+        loop.close()
+    ui.Interactive.refresh(client)                    # closing between the worker's check and the redraw
+    assert drawn == [loop]
+
+
 def test_a_picker_open_during_a_turn_is_drawn_again_as_the_log_grows(tmp_path, monkeypatch):
     srv, drv = started(tmp_path, [[call("bash", 1, command="echo $$ > pid; sleep 3")], [say("done")]])
     try:
@@ -177,9 +193,10 @@ def test_a_picker_open_during_a_turn_is_drawn_again_as_the_log_grows(tmp_path, m
         drv.send("/theme\r")
         question = drv.wait_question("Theme")
         seen = []
-        monkeypatch.setattr(question, "invalidate", lambda: seen.append(1))
+        monkeypatch.setattr(question, "invalidate", lambda: seen.append(threading.get_ident()))
         drv.app.refresh()                                               # what a print into the log calls
-        assert seen
+        wait_until(lambda: seen, what="a redraw on the picker's loop")
+        assert set(seen) == {drv.thread.ident}
         drv.send("\x1b")
         back(drv)
         drv.wait_idle()
