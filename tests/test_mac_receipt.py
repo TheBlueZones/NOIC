@@ -76,6 +76,9 @@ def gui_results(tmp_path):
             f"{theme}: working copies, split, canvas, code, composer and replay OK\n"
             f"{theme}: chat, diagrams, archive/restore, editor, staging and commit dialog OK\n"
             for theme in ("dark", "light")), encoding="utf-8")
+    (tmp_path / "noic-multiwindow.txt").write_text("".join(
+        f"{theme}: 6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, "
+        "storage verified, 0 messages\n" for theme in ("dark", "light")), encoding="utf-8")
     (tmp_path / "noic-paste.txt").write_text("Private AppKit pasteboard\n" + "".join(
         f"{theme}: 2 sends, 3 exact image parts, file, table, remove, preview and reopen OK\n"
         for theme in ("dark", "light")), encoding="utf-8")
@@ -83,7 +86,7 @@ def gui_results(tmp_path):
     build.mkdir()
     for theme in ("dark", "light"):
         for view in ("home chat studio editor git confirm reply split canvas renamed code replay annotations compose "
-                     "paste paste-zoom photo paste-mixed paste-first paste-reopen").split():
+                     "paste paste-zoom photo paste-mixed paste-first paste-reopen copy storage").split():
             header = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x03\x20\x00\x00\x02\x12"
             (build / f"native-{theme}-{view}.png").write_bytes(header + b"private image contents")
 
@@ -117,7 +120,10 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     assert report["desktop"]["appkitAccessibility"] == [
         "composer", "openSearch", "searchField", "closeSearch", "returnToComposer"]
     for theme in ("dark", "light"):
-        assert report["desktop"][theme]["captures"] == 20
+        assert report["desktop"][theme]["captures"] == 22
+        assert report["desktop"][theme]["drafts"] == {
+            "writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True, "messages": 0}
+        assert "storage" in report["desktop"][theme]["checks"]
         assert report["desktop"][theme]["pasteboard"] == "AppKit (isolated)"
         assert report["desktop"][theme]["exactImages"] == 3
     assert "private" not in json.dumps(report) and "notarized" not in report
@@ -201,7 +207,8 @@ def test_timeout_locations_only_record_last_safe_window_transition(tmp_path):
         "card step 8 capture=true loading=false posting=false busy=false", "accessibility step 2", "window timeout"}
 
 
-@pytest.mark.parametrize("missing", ["handoff", "paste", "light", "dark", "capture", "png", "report", "accessibility"])
+@pytest.mark.parametrize("missing", ["handoff", "paste", "light", "dark", "capture", "png", "report", "accessibility",
+                                     "multiwindow", "storage", "copy"])
 def test_mac_report_requires_the_private_pasteboard_and_all_native_views(tmp_path, monkeypatch, missing):
     package = make_candidate(tmp_path, monkeypatch)
     if missing == "report":
@@ -211,8 +218,12 @@ def test_mac_report_requires_the_private_pasteboard_and_all_native_views(tmp_pat
         with pytest.raises(ValueError):
             receipt.verify(package)
         return
-    if missing in ("png", "capture"):
-        shot = tmp_path / "build/native-light-paste-first.png"
+    if missing == "multiwindow":
+        log = tmp_path / "noic-multiwindow.txt"
+        log.write_text(log.read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8")
+    elif missing in ("png", "capture", "storage", "copy"):
+        name = missing if missing in ("storage", "copy") else "paste-first"
+        shot = tmp_path / f"build/native-light-{name}.png"
         if missing == "png":
             shot.write_bytes(b"incomplete")
         else:

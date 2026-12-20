@@ -352,18 +352,21 @@ def test_native_mac_pipeline_accounts_for_deferred_cases_and_runs_real_windows_w
     flow = (WORKFLOWS / "noic-macos.yml").read_text()
     package = job(flow, "package")
     assert "branches: [noic-freehand-style]" in flow
-    for probe in ("window.py", "paste.py", "probe/tour.rs", "probe/window.rs", "probe/mac_paste.rs"):
+    for probe in ("window.py", "paste.py", "multiwindow.py", "probe/tour.rs", "probe/window.rs",
+                  "probe/mac_paste.rs", "probe/mac_accessibility.rs", "probe/draft_race.rs"):
         assert f"'native/tests/{probe}'" in flow.split("workflow_dispatch:")[0]
     assert "tests/test_mac_signing.py" in package and "tests/test_mac_receipt.py" in package
     assert '--junitxml="$RUNNER_TEMP/noic-pytest.xml"' in package
     assert "noic-cargo.txt" in package and "noic-bundle.txt" in package
     assert "NOIC_WINDOW_RELEASE: '1'" in package and "NOIC_WINDOW_COMPACT: '1'" in package
     assert "tests/test_chatgpt_check.py" in package
+    assert "tests/test_storage_report.py" in package and "tests/test_local_storage.py" in package
     assert "id: bundled" in package and "steps.bundled.outcome == 'success'" in package
     assert "secrets." not in package and "contents: write" not in package
     cursor = 0
     for part in ("python native/bundle.py", "build/native-resources", "-- --ignored", "python native/tests/window.py",
-                 "python native/tests/paste.py", '--check-install', 'receipt.py collect "$PACKAGE"',
+                 "python native/tests/paste.py", "python native/tests/multiwindow.py --rounds 2",
+                 "noic-multiwindow.txt", '--check-install', 'receipt.py collect "$PACKAGE"',
                  'receipt.py verify "$PACKAGE"', "upload-artifact", "macos-arm64.checks.json"):
         cursor = package.index(part, cursor) + len(part)
     signer = (ROOT / "native/bundle.py").read_text()

@@ -114,6 +114,14 @@ fn main() -> eframe::Result {
     } else {
         viewport
     };
+    #[cfg(feature = "window-test")]
+    let viewport = if let Ok(slot) = std::env::var("NOIC_WRITER_SLOT") {
+        // Keep a strip of every test window visible. AppKit can throttle redraws for fully occluded windows.
+        let n = f32::from(slot.parse::<u8>().unwrap().clamp(1, 6));
+        viewport.with_position([22. * n, 48. + 22. * n])
+    } else {
+        viewport
+    };
     eframe::run_native(
         "NOIC",
         eframe::NativeOptions {

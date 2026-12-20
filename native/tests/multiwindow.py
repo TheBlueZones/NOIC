@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from window import FakeResponses, probe_binary
+from window import ROOT, FakeResponses, probe_binary
 
 
 def all_ready(workers, step):
@@ -69,6 +69,7 @@ def exercise(binary, root, model, theme):
             (folder / "随附笔记.txt").write_text(note, encoding="utf-8")
             expected[text] = [["随附笔记.txt", {"Text": note}]]
             writer = dict(env, NOIC_WINDOW_TEST=str(folder), NOIC_WINDOW_COMPACT="1", NOIC_UI_TOUR="draft-writer")
+            writer["NOIC_WRITER_SLOT"] = str(i)
             writers[folder] = subprocess.Popen([binary], env=writer, cwd=root)
             if i == 1:
                 # The first app starts the web service. The other five must join the same one.
@@ -97,7 +98,12 @@ def exercise(binary, root, model, theme):
         subprocess.run([binary], env=after, cwd=root, check=True, timeout=45)
         assert (reader / "tour.ok").is_file() and saved_text(home) == saved and copies(home) == expected
         assert not model.requests and not list((home / "sessions").glob("*/messages.json"))
-        print("6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, 0 messages", flush=True)
+        for view in ("copy", "storage"):
+            shot = reader / f"{view}.png"
+            assert shot.stat().st_size > 12000
+            (ROOT / f"build/native-{theme}-{view}.png").write_bytes(shot.read_bytes())
+        print(f"{theme}: 6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, "
+              "storage verified, 0 messages", flush=True)
     finally:
         for process in writers.values():
             if process.poll() is None:

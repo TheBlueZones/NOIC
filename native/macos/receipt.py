@@ -73,15 +73,17 @@ def native_results(unit: Path, packaged: Path) -> dict:
 
 
 CAPTURES = ("home chat studio editor git confirm reply split canvas renamed code replay annotations compose "
-            "paste paste-zoom photo paste-mixed paste-first paste-reopen").split()
+            "paste paste-zoom photo paste-mixed paste-first paste-reopen copy storage").split()
 
 
 def expected_desktop() -> dict:
     return {"appkitAccessibility": ["composer", "openSearch", "searchField", "closeSearch", "returnToComposer"],
             "terminalHandoff": "bidirectional", **{theme: {
         "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
+        "drafts": {"writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True, "messages": 0},
         "checks": ["chat", "diagrams", "archiveRestore", "editor", "staging", "commitDialog", "workingCopies",
-                   "split", "canvas", "code", "composer", "replay", "file", "table", "remove", "preview", "reopen"],
+                   "split", "canvas", "code", "composer", "replay", "file", "table", "remove", "preview", "reopen",
+                   "storage"],
     } for theme in ("dark", "light")}}
 
 
@@ -89,6 +91,7 @@ def desktop_results(temp: Path, build: Path) -> dict:
     # Keep only evidence from complete runs. Logs, screenshots and the private pasteboard stay on the runner.
     window = (temp / "noic-window.txt").read_text(encoding="utf-8", errors="replace").splitlines()
     paste = (temp / "noic-paste.txt").read_text(encoding="utf-8", errors="replace").splitlines()
+    concurrent = (temp / "noic-multiwindow.txt").read_text(encoding="utf-8", errors="replace").splitlines()
     require("terminal → native → terminal: same session, both directions OK" in window, "Missing terminal handoff")
     require("AppKit accessibility: composer, open search, search field, close search, return OK" in window,
             "Missing AppKit accessibility round trip")
@@ -100,6 +103,8 @@ def desktop_results(temp: Path, build: Path) -> dict:
                 f"Incomplete {theme} window test")
         require(f"{theme}: 2 sends, 3 exact image parts, file, table, remove, preview and reopen OK" in paste,
                 f"Incomplete {theme} pasteboard test")
+        require(f"{theme}: 6 writers, 1 autosave, 5 conflicts reviewed, 6 complete copies, 1 fresh reader, "
+                "storage verified, 0 messages" in concurrent, f"Incomplete {theme} concurrent draft test")
         for view in CAPTURES:
             path = build / f"native-{theme}-{view}.png"
             require(path.is_file() and not path.is_symlink(), f"Missing {theme} {view} capture")
@@ -134,7 +139,8 @@ def collect(package: Path) -> None:
     package.with_suffix(".checks.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     message = (f"Python {py['passed']} passed, Rust {rust['passed']} passed "
                f"({len(rust['packaged'])} with bundled resources), 0 skipped. macOS {system} arm64. "
-               f"Verified AppKit controls, terminal, pasteboard and {2 * len(CAPTURES)} window captures.")
+               f"Verified AppKit controls, terminal, pasteboard, six concurrent writers and "
+               f"{2 * len(CAPTURES)} window captures.")
     print(f"::notice title=NOIC tests::{message}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
@@ -196,12 +202,12 @@ def annotations(folder: Path) -> list[str]:
                 notes.add("Incomplete Python test report")
         except ET.ParseError:
             notes.add("Malformed Python test report")
-    for suffix in ("cargo", "bundle", "window", "paste"):
+    for suffix in ("cargo", "bundle", "window", "paste", "multiwindow"):
         path = folder / f"noic-{suffix}.txt"
         if not path.exists():
             continue
         log = path.read_text(encoding="utf-8", errors="replace")
-        if suffix in ("window", "paste"):
+        if suffix in ("window", "paste", "multiwindow"):
             if "subprocess.TimeoutExpired:" in log:
                 notes.add(f"{suffix} timeout")
             controls = re.findall(r"^NOIC (accessibility step [12])$", log, re.M)

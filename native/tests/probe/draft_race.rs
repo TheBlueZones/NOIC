@@ -47,7 +47,10 @@ pub(super) const READER: &[Step] = &[
     Click("草稿"),
     Click("完整副本"),
     Click("对话 · 新对话"),
-    See("随附笔记.txt"),
+    Shot("copy", "随附笔记.txt"),
+    Click("存储"),
+    Click("检查本机存储"),
+    Shot("storage", "1 份文字草稿 · 6 份完整副本"),
     Press(Key::Escape),
 ];
 
