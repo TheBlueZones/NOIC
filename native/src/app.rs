@@ -513,6 +513,7 @@ impl App {
                     if self.chat.state["id"] != id {
                         self.models = Default::default();
                     }
+                    self.navigation.announcement = None;
                     self.chat.restore(&data);
                     self.track_reply();
                     self.cwd = self.chat.state["project"].as_str().map(str::to_owned);
@@ -531,6 +532,7 @@ impl App {
                         _ => {}
                     }
                     self.chat.apply(&data);
+                    self.announce_event(&data);
                     match text(&data["type"]) {
                         "title" | "external" => self.sync_title(),
                         "user" if self.title.is_empty() => self.sync_title(),

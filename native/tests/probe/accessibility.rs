@@ -3,7 +3,12 @@ use super::*;
 use egui::accesskit::{self, NodeId, Role, TreeUpdate};
 
 fn draw(ctx: &Context, app: &mut App, events: Vec<Event>) -> TreeUpdate {
+    render(ctx, app, events, true)
+}
+
+fn render(ctx: &Context, app: &mut App, events: Vec<Event>, focused: bool) -> TreeUpdate {
     let input = RawInput {
+        focused,
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1180., 950.))),
         events,
         ..Default::default()
@@ -215,4 +220,101 @@ fn the_offline_example_can_be_explored_with_system_actions_without_signing_in() 
     let main = draw(&ctx, &mut app, vec![]);
     button(&main, "使用 ChatGPT 登录");
     assert!(rx.try_recv().is_err() && app.example.is_none());
+}
+
+fn announcements(tree: &TreeUpdate) -> Vec<&str> {
+    tree.nodes
+        .iter()
+        .filter(|(_, n)| n.live().is_some_and(|live| live != accesskit::Live::Off))
+        .map(|(_, n)| {
+            assert_eq!(n.role(), Role::Status);
+            assert_eq!(n.live(), Some(accesskit::Live::Polite));
+            assert_eq!(n.value(), n.label());
+            n.value().unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn live_results_announce_once_without_the_transcript_or_report_details() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    let end = |status| json!({"type":"turn_end", "status":status, "summary":"private report"});
+    app.chat.restore(&demo(json!([end("error")])));
+    assert!(announcements(&draw(&ctx, &mut app, vec![])).is_empty());
+    for (status, result) in [
+        ("replied", "回复已完成"),
+        ("done", "回复已完成"),
+        ("interrupted", "已停止"),
+        ("error", "回复失败"),
+        ("context_full", "上下文已满"),
+        ("stopped_usage_limit", "达到上限"),
+    ] {
+        for event in [
+            json!({"type":"model_call"}),
+            json!({"type":"text","delta":"private answer"}),
+        ] {
+            tx.send((0, Update::Event(event))).unwrap();
+            assert!(announcements(&draw(&ctx, &mut app, vec![])).is_empty());
+        }
+        tx.send((0, Update::Event(end(status)))).unwrap();
+        tx.send((
+            0,
+            Update::Event(json!({"type":"idle","state":{"id":"s1","busy":false}})),
+        ))
+        .unwrap();
+        let tree = draw(&ctx, &mut app, vec![]);
+        assert_eq!(announcements(&tree), [result]);
+        assert!(announcements(&draw(&ctx, &mut app, vec![])).is_empty());
+    }
+}
+
+#[test]
+fn live_results_cannot_cross_a_dialog_or_a_change_of_conversation() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.restore(&demo(json!([{"type":"assistant","text":"Ready."}])));
+    let end = || {
+        tx.send((0, Update::Event(json!({"type":"turn_end", "status":"done"}))))
+            .unwrap()
+    };
+    app.preferences.show(&ctx, false);
+    draw(&ctx, &mut app, vec![]);
+    end();
+    let tree = draw(&ctx, &mut app, vec![]);
+    assert!(announcements(&tree).is_empty());
+    draw(&ctx, &mut app, vec![activate(button(&tree, "关闭"))]);
+    assert!(announcements(&draw(&ctx, &mut app, vec![])).is_empty());
+    end();
+    assert!(announcements(&render(&ctx, &mut app, vec![], false)).is_empty());
+    assert!(announcements(&draw(&ctx, &mut app, vec![])).is_empty());
+    end();
+    let next = json!({"state":{"id":"s2","busy":false}, "history":[{"type":"turn_end","status":"done"}]});
+    tx.send((0, Update::Snapshot(next))).unwrap();
+    assert!(announcements(&draw(&ctx, &mut app, vec![])).is_empty());
+    assert_eq!(app.chat.state["id"], "s2");
+}
+
+#[test]
+fn a_result_can_arrive_before_the_send_receipt_or_from_a_shared_terminal() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let (mut app, _rx, tx, _dir) = test_app(&ctx);
+    app.home = json!({"ready":true});
+    app.chat.restore(&demo(json!([{"type":"user", "text":"Hello."}])));
+    app.pending = Some(Pending::Message(Vec::new()));
+    tx.send((0, Update::Event(json!({"type":"turn_end","status":"replied"}))))
+        .unwrap();
+    assert_eq!(announcements(&draw(&ctx, &mut app, vec![])), ["回复已完成"]);
+    assert!(app.pending.is_some() && !app.accepts_composer_input(&ctx));
+    app.pending = None;
+    let shared = |done| json!({"type":"external","history":[],"state":{"id":"s1"},"done":done});
+    tx.send((0, Update::Event(shared(false)))).unwrap();
+    assert!(announcements(&draw(&ctx, &mut app, vec![])).is_empty());
+    tx.send((0, Update::Event(shared(true)))).unwrap();
+    assert_eq!(announcements(&draw(&ctx, &mut app, vec![])), ["其他窗口的任务已结束"]);
 }

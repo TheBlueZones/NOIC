@@ -72,7 +72,8 @@ def test_packaged_cases_must_be_the_ones_that_were_deferred(tmp_path):
 def gui_results(tmp_path):
     (tmp_path / "noic-window.txt").write_text(
         "private log\nbundled terminal → native → terminal: same session, both directions OK\n"
-        "AppKit accessibility: composer, open search, search field, close search, return OK\n" + "".join(
+        "AppKit accessibility: composer, open search, search field, close search, return OK\n"
+        "AppKit accessibility: reply status and value OK\n" + "".join(
             f"{theme}: working copies, split, canvas, code, composer and replay OK\n"
             f"{theme}: chat, diagrams, archive/restore, editor, staging and commit dialog OK\n"
             for theme in ("dark", "light")), encoding="utf-8")
@@ -119,7 +120,7 @@ def test_candidate_matches_the_run_and_binary(tmp_path, monkeypatch):
     assert report["desktop"]["terminalHandoff"] == "bidirectional"
     assert report["desktop"]["terminalClient"] == "bundled"
     assert report["desktop"]["appkitAccessibility"] == [
-        "composer", "openSearch", "searchField", "closeSearch", "returnToComposer"]
+        "composer", "openSearch", "searchField", "closeSearch", "returnToComposer", "replyStatus"]
     for theme in ("dark", "light"):
         assert report["desktop"][theme]["captures"] == 22
         assert report["desktop"][theme]["drafts"] == {
@@ -258,3 +259,11 @@ def test_multiwindow_diagnostics_identify_a_contended_resource_without_echoing_r
         "unexpected UI error: 本地会话服务未能启动，请重试 private\n"
         "unexpected UI error: /private/project/notes.md\n", encoding="utf-8")
     assert set(receipt.annotations(tmp_path)) == {"multiwindow after written", "multiwindow recent sessions lock"}
+
+def test_require_the_mac_accessibility_adapter_to_expose_the_status_value(tmp_path):
+    gui_results(tmp_path)
+    window = tmp_path / "noic-window.txt"
+    missing = window.read_text(encoding="utf-8").replace("AppKit accessibility: reply status and value OK", "")
+    window.write_text(missing, encoding="utf-8")
+    with pytest.raises(ValueError, match="status"):
+        receipt.desktop_results(tmp_path, tmp_path / "build")

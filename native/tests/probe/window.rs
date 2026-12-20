@@ -30,6 +30,8 @@ impl App {
         let Ok(dir) = std::env::var("NOIC_WINDOW_TEST") else {
             return;
         };
+        #[cfg(target_os = "macos")]
+        self.probe.accessibility.check_status(&dir);
         ctx.request_repaint_after(Duration::from_millis(100));
         let checkpoint = (
             self.probe.step,

@@ -483,9 +483,12 @@ impl App {
     }
 
     pub(super) fn accepts_composer_input(&self, ctx: &Context) -> bool {
+        self.pending.is_none() && self.viewing_conversation(ctx)
+    }
+
+    pub(super) fn viewing_conversation(&self, ctx: &Context) -> bool {
         !self.loading
             && self.opening.is_none()
-            && self.pending.is_none()
             && !self.workbench.is_open()
             && self.preview.is_none()
             && !self.archive.open

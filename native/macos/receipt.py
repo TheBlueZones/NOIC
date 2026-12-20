@@ -77,7 +77,8 @@ CAPTURES = ("home chat studio editor git confirm reply split canvas renamed code
 
 
 def expected_desktop() -> dict:
-    return {"appkitAccessibility": ["composer", "openSearch", "searchField", "closeSearch", "returnToComposer"],
+    return {"appkitAccessibility": ["composer", "openSearch", "searchField", "closeSearch", "returnToComposer",
+                                    "replyStatus"],
             "terminalHandoff": "bidirectional", "terminalClient": "bundled", **{theme: {
         "captures": len(CAPTURES), "pasteboard": "AppKit (isolated)", "exactImages": 3, "sendsWithAttachments": 2,
         "drafts": {"writers": 6, "autosaved": 1, "reviewed": 5, "copies": 6, "reopened": True, "messages": 0},
@@ -96,6 +97,7 @@ def desktop_results(temp: Path, build: Path) -> dict:
             "Missing bundled terminal handoff")
     require("AppKit accessibility: composer, open search, search field, close search, return OK" in window,
             "Missing AppKit accessibility round trip")
+    require("AppKit accessibility: reply status and value OK" in window, "Missing AppKit reply status")
     require("Private AppKit pasteboard" in paste, "Missing isolated macOS pasteboard")
     for theme in ("dark", "light"):
         require(f"{theme}: working copies, split, canvas, code, composer and replay OK" in window,

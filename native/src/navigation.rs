@@ -10,6 +10,7 @@ pub(super) struct Navigation {
     pub(super) jump: Option<usize>,
     pub(super) away: bool,
     pub(super) unread: Option<(usize, &'static str)>,
+    pub(super) announcement: Option<&'static str>,
     pub(super) latest: bool,
     pub(super) current: usize,
     focus: bool,

@@ -566,6 +566,37 @@ impl App {
         }
     }
 
+    pub(super) fn announce_event(&mut self, data: &Value) {
+        self.navigation.announcement = Some(match text(&data["type"]) {
+            "turn_end" => match text(&data["status"]) {
+                "replied" | "done" => "回复已完成",
+                "error" | "failed" => "回复失败",
+                _ => recent::issue(data).unwrap_or("回复已结束"),
+            },
+            "external" if data["done"] == true => "其他窗口的任务已结束",
+            _ => return,
+        });
+    }
+
+    fn announce_result(&mut self, ctx: &Context) {
+        // A discarded layout pass never reaches the platform accessibility adapter.
+        if self.navigation.announcement.is_none() || ctx.will_discard() {
+            return;
+        }
+        if let Some(result) = self.navigation.announcement.take()
+            && ctx.input(|i| i.focused && i.viewport().minimized != Some(true))
+            && self.viewing_conversation(ctx)
+        {
+            ctx.accesskit_node_builder(egui::Id::new("reply_result"), |node| {
+                node.set_role(egui::accesskit::Role::Status);
+                node.set_live(egui::accesskit::Live::Polite);
+                // VoiceOver consumes the value, AT-SPI announces the name.
+                node.set_value(result);
+                node.set_label(result);
+            });
+        }
+    }
+
     pub(super) fn track_reply(&mut self) {
         // Check once per task snapshot or session switch, even when the sidebar is hidden.
         self.navigation.unread = self.chat.state["id"].as_str().and_then(|id| {
@@ -581,6 +612,7 @@ impl App {
     }
 
     pub(super) fn acknowledge_reply(&mut self, ctx: &Context) {
+        self.announce_result(ctx);
         let Some((index, _)) = self.navigation.unread else {
             return;
         };

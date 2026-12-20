@@ -102,6 +102,8 @@ def main():
                         assert (home / "appkit-controls").read_bytes() == b"ok"
                         print("AppKit accessibility: composer, open search, search field, close search, return OK",
                               flush=True)
+                        assert (home / "appkit-status").read_bytes() == b"ok"
+                        print("AppKit accessibility: reply status and value OK", flush=True)
                 for name in ("home", "chat", "studio", "editor", "git", "confirm"):
                     file = home / f"{name}.png"
                     assert file.stat().st_size > 12000
