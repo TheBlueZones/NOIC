@@ -2147,3 +2147,55 @@ def test_reply_boundaries_are_local_to_the_pending_queue_and_never_reach_the_pro
         assert not any(b"reply_bytes" in p.read_bytes() for p in c.dir.rglob("*.json*"))
     finally:
         model.close()
+
+
+@pytest.mark.parametrize("status", [200, 409])
+@pytest.mark.parametrize("failure", [BrokenPipeError, ConnectionResetError, ConnectionAbortedError])
+@pytest.mark.parametrize("write", [1, 2])
+def test_a_closed_browser_stops_the_original_reply_without_a_second_error_response(status, failure, write):
+    calls = []
+
+    class ClosingStream:
+        def write(self, data):
+            calls.append(data)
+            if len(calls) == write:
+                raise failure()
+            return len(data)
+
+    handler = object.__new__(server.Handler)
+    handler.requestline = "POST / HTTP/1.1"
+    handler.request_version = "HTTP/1.1"
+    handler.close_connection = False
+    handler.wfile = ClosingStream()
+    handler.json({"ok": status == 200}, status)
+    assert handler.close_connection
+    assert len(calls) == write
+    assert calls[0].startswith(f"HTTP/1.1 {status} ".encode())
+
+
+def test_reply_still_reports_non_connection_errors():
+    class BrokenWriter:
+        def write(self, data):
+            raise OSError("unrelated I/O error")
+
+    handler = object.__new__(server.Handler)
+    handler.requestline = "POST / HTTP/1.1"
+    handler.request_version = "HTTP/1.1"
+    handler.close_connection = False
+    handler.wfile = BrokenWriter()
+    with pytest.raises(OSError, match="unrelated I/O error"):
+        handler.json({"ok": True})
+    assert not handler.close_connection
+
+
+@pytest.mark.parametrize("failure", [ConnectionResetError, ConnectionAbortedError])
+def test_browser_leaving_an_idle_connection_while_waiting_for_the_next_request(failure):
+    class ResetStream:
+        def readline(self, _length):
+            raise failure()
+
+    handler = object.__new__(server.Handler)
+    handler.rfile = ResetStream()
+    handler.close_connection = False
+    handler.handle_one_request()
+    assert handler.close_connection

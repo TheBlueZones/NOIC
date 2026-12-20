@@ -1013,6 +1013,13 @@ class Handler(BaseHTTPRequestHandler):
     disable_nagle_algorithm = True
     hub: Hub
 
+    def handle_one_request(self) -> None:
+        # A tab may drop an idle keep-alive socket while the HTTP parser waits for the next request line.
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            self.close_connection = True
+
     def log_message(self, *args: Any) -> None:     # the terminal that started the server stays quiet
         pass
 
@@ -1055,8 +1062,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
+        # The operation has finished. Sending a second error response on a closed socket cannot report it.
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
 
     def json(self, payload: Any, status: int = 200) -> None:
         self.reply(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
