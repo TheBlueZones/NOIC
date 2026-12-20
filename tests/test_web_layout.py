@@ -435,3 +435,60 @@ def test_sidebar_resize_handle_hover_shows_only_a_thin_line(client, chrome_page)
                              "getComputedStyle(h, '::after').width]})()")
     assert style == ["rgba(0, 0, 0, 0)", "1px"]
     assert not chrome_page.exceptions
+
+
+def test_settings_labels_and_fields_fit_both_sides_of_the_sidebar_breakpoint(client, chrome_page):
+    sid = wb.create(client)
+    start(chrome_page, client, sid)
+    page = chrome_page
+    page.eval("void openSettings('appearance')")
+    page.wait_for("Boolean(document.querySelector('dialog.settings .card select'))")
+    failures = []
+    for language in ("en", "zh"):
+        page.eval(f"freehandLanguage('{language}')")
+        for tab in ("defaults", "context", "appearance", "about"):
+            page.eval("(() => {const s = document.querySelector('.settings-select'); s.value=" + json.dumps(tab)
+                      + "; s.dispatchEvent(new Event('change'))})()")
+            page.wait_for(f"Boolean(document.querySelector('.pane[data-tab={tab}] .card'))")
+            if tab == "context":
+                # Reveal unsaved fields only. Do not apply any changes to the conversation.
+                page.eval("document.querySelector('.pane .switch[aria-checked=false]')?.click()")
+                page.wait_for("Boolean(document.querySelector('.pane .unit input')?.offsetWidth)")
+            for width in (320, 390, 768, 970):
+                page.set_viewport(width, 700)
+                errors = page.eval("""(() => {
+                  const panel = document.querySelector('.settings-page'), elements =
+                    [panel, ...panel.querySelectorAll('.card, .card .what, .unit, .seg, .card button')];
+                  return elements.filter(n => n.clientWidth && n.scrollWidth > n.clientWidth + 2)
+                    .map(n => [n.className, n.scrollWidth - n.clientWidth]);
+                })()""")
+                if errors:
+                    failures.append((language, tab, width, errors))
+    assert not failures, failures
+    assert client.hub.controller(sid).agent.meta["model_calls"] == 0
+    assert not chrome_page.exceptions
+
+
+def test_opening_a_menu_does_not_later_steal_focus_from_the_trigger_or_first_item(client, chrome_page):
+    sid = wb.create(client)
+    start(chrome_page, client, sid)
+    page = chrome_page
+    for selector in ["#more", ".workspace-menu"]:
+        for focus in ("item", "trigger"):
+            active = page.eval(f"""(async () => {{
+              const from = document.querySelector({json.dumps(selector)});
+              from.focus();
+              from.click();
+              const pop = document.querySelector('.pop');
+              const destination = {json.dumps(focus)} === 'item' ? pop.querySelector('[role=menuitem]') : from;
+              destination.focus();
+              await new Promise(resolve => setTimeout(resolve, 0));
+              return [document.activeElement === destination, document.activeElement === pop];
+            }})()""")
+            assert active == [True, False], (selector, focus, active)
+            if focus == "trigger":
+                press_enter(page)
+                assert page.eval("!document.querySelector('.pop')")
+            else:
+                page.eval("leaveMenu()")
+    assert not page.exceptions

@@ -515,3 +515,54 @@ def test_trash_uses_the_chosen_calendar_while_preserving_the_original_title(clie
     chrome_page.wait_for(f"{body}?.textContent.includes('{title}')")
     assert chrome_page.eval(f"{body}.textContent.includes(new Date({stamp}*1000).toLocaleString('zh-CN'))")
     assert not chrome_page.exceptions
+
+
+def test_storage_check_is_manual_anonymous_retryable_and_fits_a_narrow_dialog(client, chrome_page, monkeypatch):
+    from freehand import storage_report
+    calls = []
+
+    def sample():
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("private-error")
+        return {
+            "history": {"stores": 5, "nested": 2, "found": 1, "busy": 1, "unknown": 1},
+            "sizes": {"sessions": 349, "snapshots": 1234, "workspaces": 879, "private-name": 3000},
+            "drafts": {"text": 6, "complete": 3}, "partial": True, "path": "private-location",
+        }
+
+    monkeypatch.setattr(storage_report, "collect", sample)
+    sid = create(client)
+    start(chrome_page, client, sid)
+    p = chrome_page
+    p.set_viewport(390, 760)
+    p.eval("input.value='keep my draft'; freehandLanguage('zh'); freehandWorkbench.open('health')")
+    p.wait_for("document.querySelector('button.storage-check')?.offsetWidth > 0", timeout=4)
+    assert not calls
+    p.eval("document.querySelector('button.storage-check').click()")
+    p.wait_for("document.querySelector('.storage-report').textContent.includes('暂时无法')", timeout=4)
+    assert "private" not in p.eval("document.querySelector('.storage-report').textContent")
+    p.eval("document.querySelector('button.storage-check').click()")
+    p.wait_for("document.querySelector('.storage-report').textContent.includes('1 个快照库')", timeout=4)
+    result = p.eval("document.querySelector('.storage-report').textContent")
+    for expected in ["部分", "正在使用", "未能核对", "3 份完整副本", "NOIC_HOME", "会话记录"]:
+        assert expected in result
+    assert "private" not in result
+    assert p.eval("document.querySelector('.storage-report').getAttribute('aria-live')") == "polite"
+    assert p.eval("""[...document.querySelectorAll('.storage-report, button.storage-check')].every(
+        n => n.getBoundingClientRect().right <= innerWidth && n.scrollWidth <= n.clientWidth + 1)""")
+    assert p.eval("""(() => {
+        const report=document.querySelector('.storage-report'), box=n=>n.getBoundingClientRect();
+        const warn=report.querySelector('.warn'), muted=report.querySelector('.lede:not(.warn)');
+        return getComputedStyle(warn).color!==getComputedStyle(muted).color &&
+            box(report.firstChild).top - box(report.previousElementSibling).bottom >= 8 &&
+            box(report.nextElementSibling).top - box(report.lastChild).bottom >= 8;
+    })()""")
+    p.set_viewport(320, 640)
+    assert p.eval("""(() => {
+        const page=document.querySelector('.settings-page');
+        return page.scrollWidth <= page.clientWidth + 1 && [...page.querySelectorAll('button')].every(
+            n => n.getBoundingClientRect().right <= innerWidth);
+    })()""")
+    assert len(calls) == 2 and p.eval("input.value") == "keep my draft"
+    assert client.hub.controller(sid).agent.meta["model_calls"] == 0

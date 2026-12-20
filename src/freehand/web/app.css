@@ -1319,6 +1319,7 @@ dialog.settings .tabs nav button { text-align: left; padding: 8px 12px; border-r
 dialog.settings .tabs nav button:hover { background: var(--hover); color: var(--ink); }
 dialog.settings .tabs nav button.on { background: var(--fill-strong); color: var(--ink); font-weight: 500; }
 .settings-page { overflow-y: auto; min-width: 0; padding: 60px 64px 88px; overscroll-behavior: contain;
+  container: settings / inline-size;
   scrollbar-gutter: stable; }
 .settings-page > * { max-width: 720px; margin-left: auto; margin-right: auto; }
 .page-head h2 { margin: 0; font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -.022em;
@@ -1344,7 +1345,11 @@ dialog.settings .section-tools { display: flex; gap: 6px; margin: 0; }
 dialog.settings p.lede, dialog.settings .workbench p.lede { font-size: 13px; line-height: 1.55; color: var(--muted);
   margin: 12px 4px 0; white-space: normal; }
 dialog.settings .section-lede { margin: -6px 0 14px; }
-dialog.settings .lede.warn { color: var(--amber); }
+dialog.settings .lede.warn, dialog.settings .workbench p.lede.warn { color: var(--amber); }
+dialog.settings .storage-report { margin: 12px 0 16px; }
+dialog.settings .storage-report .card { min-height: 44px; padding-block: 10px; }
+dialog.settings .storage-report .lede + .card,
+dialog.settings .storage-report[hidden] + .card { margin-top: 12px; }
 dialog.settings .fine-print { font-size: 12.5px; color: var(--faint); }
 
 /* a row; a run of them is one card */
@@ -1470,6 +1475,21 @@ dialog.settings .keys-button.recording { box-shadow: var(--ring); background: va
 .switch[aria-checked="true"]::after { transform: translateX(16px); }
 .switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { dialog.settings .pane { animation: none; } }
+
+/* A visible navigation column can leave less space than the same window with the mobile picker. */
+@container settings (max-width: 460px) {
+  dialog.settings .pane:is([data-tab="defaults"], [data-tab="context"], [data-tab="appearance"]) .card:has(
+      > select, > input, > .seg, > .unit) {
+    flex-direction: column; align-items: stretch; gap: 8px; }
+  dialog.settings .card .what b { overflow-wrap: anywhere; }
+  dialog.settings :is([data-tab="defaults"], [data-tab="context"], [data-tab="appearance"]) .card > select {
+    min-width: 0; max-width: none; width: 100%; }
+  dialog.settings .card > .seg { align-self: flex-start; max-width: 100%; }
+  dialog.settings .card > .unit input { min-width: 0; flex: 1; text-align: left; }
+  dialog.settings [data-section="health"] .card:has(> .btn) { flex-wrap: wrap; gap: 10px; }
+  dialog.settings [data-section="health"] .card:has(> .btn) .what { flex: 1 1 220px; }
+  dialog.settings [data-section="health"] .card > .btn { flex: 1 1 auto; max-width: 100%; white-space: normal; }
+}
 
 /* about: who and which */
 .about-hero { display: flex; align-items: center; gap: 16px; padding: 4px 0 6px; }

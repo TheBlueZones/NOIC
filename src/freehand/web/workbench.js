@@ -562,6 +562,60 @@
     return box;
   }
 
+  function localStorageCheck() {
+    const report = el("section", "storage-report");
+    report.setAttribute("aria-live", "polite");
+    report.hidden = true;
+    const check = button(tr("Check storage", "检查存储"), async () => {
+      report.hidden = false;
+      report.setAttribute("aria-busy", "true");
+      report.replaceChildren(text(tr("Checking this device…", "正在检查本机存储…")));
+      try {
+        const { history: h, sizes, drafts, partial } = await request("storage", {}, null);
+        if (!active(report)) return;
+        const counts = [h.stores, h.nested, h.found, h.busy, h.unknown, drafts.text, drafts.complete];
+        if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || typeof partial !== "boolean") {
+          throw new Error();
+        }
+        const groups = [
+          ["sessions", tr("Conversations", "会话记录")], ["workspaces", tr("Workspaces", "工作区文件")],
+          ["snapshots", tr("Undo and test snapshots", "撤销与对比快照")],
+          ["native-drafts", tr("Desktop drafts", "本机草稿")], ["trace", tr("Traces", "调用记录")],
+          ["trash", tr("Trash", "废纸篓")], ["workbench.sqlite3", tr("Web interface", "网页界面数据")],
+          ["web.log", tr("Service log", "服务日志")],
+        ].map(([key, label]) => [label, sizes[key]]).filter(([, n]) => Number.isSafeInteger(n) && n > 0);
+        const total = size(groups.reduce((sum, [, n]) => sum + n, 0));
+        const title = partial ? tr(`Partial · at least ${total}`, `部分统计，至少 ${total}`)
+          : tr(`Counted ${total}`, `已统计 ${total}`);
+        const copies = tr(`${drafts.text} text drafts · ${drafts.complete} complete copies`,
+          `${drafts.text} 份文字草稿 · ${drafts.complete} 份完整副本`);
+        report.replaceChildren(card(title, copies));
+        if (h.found) report.append(text(tr(`Snapshot stores with current profile paths in history: ${h.found}.`,
+          `${h.found} 个快照库的历史记录包含当前资料目录的路径。`), "lede warn"));
+        if (h.nested) report.append(text(tr("Keep NOIC_HOME outside project folders. Removing snapshots affects "
+          + "undo and past comparisons.", "建议将 NOIC_HOME 放在项目外。移除快照会影响撤销和历史对比。")));
+        if (h.busy || h.unknown) report.append(text(tr(`${h.busy} busy · ${h.unknown} unverified. Retry later.`,
+          `${h.busy} 个正在使用 · ${h.unknown} 个未能核对，可稍后重试。`)));
+        for (const [title, bytes] of groups.sort((a, b) => b[1] - a[1])) {
+          report.append(card(title, "", value(size(bytes))));
+        }
+        report.append(text(tr(`Found ${h.stores} snapshot stores. Checks current profile paths in local commits and `
+          + "reflogs only.", `发现 ${h.stores} 个快照库。仅核对本机提交和引用日志中的当前资料路径。`)));
+        check.textContent = tr("Check again", "重新检查");
+      } catch {
+        if (!active(report)) return;
+        report.replaceChildren(text(tr("Storage check unavailable. Retry later or update the local service.",
+          "暂时无法检查，请稍后重试或更新本机服务。"), "lede warn"));
+        check.textContent = tr("Retry", "重试");
+      } finally {
+        report.removeAttribute("aria-busy");
+      }
+    }, "storage-check");
+    return [card(tr("Local history", "本机历史记录"),
+      tr("Check disk usage and profile paths in old snapshots. No deletion or model requests.",
+        "检查存储占用和旧快照中的资料目录路径。不会删除文件或调用模型。"), check), report];
+  }
+
   const panels = {
     async files(body, sid) {
       // where the list was, per conversation: back from a file, or the tab opened again, it is there still
@@ -2866,6 +2920,7 @@
         card(tr("Storage", "存储"), tr(`${size(data.ui_bytes)} of interface data · ${data.terminals} terminals`,
           `界面数据 ${size(data.ui_bytes)} · ${data.terminals} 个终端`), value(tr(`${size(data.disk_free)} free`,
           `剩余 ${size(data.disk_free)}`))),
+        ...localStorageCheck(),
         config,
         draftError,
         el("h3", "", tr("Help", "帮助")), ...help);

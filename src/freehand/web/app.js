@@ -576,7 +576,8 @@ function popMenu(anchor, rows, cls = "", point = null) {
   // A context menu must live inside its modal; the rest of the page is inert.
   const parent = point && anchor.closest("dialog");
   (parent || document.body).append(pop);
-  setTimeout(() => { if (pop.isConnected) pop.focus({ preventScroll: true }); });
+  // A delayed focus steals the user's next Tab, arrow or trigger activation.
+  pop.focus({ preventScroll: true });
   watchMenu(pop, point ? null : anchor);
   if (point) {
     pop.style.left = `${Math.max(8, Math.min(point.clientX, innerWidth - pop.offsetWidth - 8))}px`;
