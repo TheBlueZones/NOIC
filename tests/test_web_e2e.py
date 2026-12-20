@@ -274,7 +274,7 @@ def test_urls_built_with_an_asset_ticket_stay_good_while_the_page_is_open(
 
 def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
         tmp_path, isolated_home, chrome_page, monkeypatch):
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("freehand.model_lists._fetch_models", lambda cfg: [])
     srv = FakeResponses([
         [call("bash", 1, command="echo e2e-ok > ran.txt")],
         [say("Here is **bold** and [link https://a.test](https://b.test).")],
@@ -351,7 +351,7 @@ def test_web_e2e_settings_inline_key_and_a_command_that_runs_without_a_question(
 def test_web_e2e_amazon_bedrock_is_added_in_the_region_named(tmp_path, isolated_home, chrome_page, monkeypatch):
     for name in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("freehand.model_lists._fetch_models", lambda cfg: [])
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -389,7 +389,7 @@ def test_web_e2e_amazon_bedrock_is_added_in_the_region_named(tmp_path, isolated_
 def test_web_e2e_azure_openai_is_added_with_its_resource_and_deployment(tmp_path, isolated_home, chrome_page,
                                                                         monkeypatch):
     monkeypatch.delenv("AZURE_OPENAI_API_KEY", raising=False)
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("freehand.model_lists._fetch_models", lambda cfg: [])
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
@@ -431,7 +431,7 @@ def test_web_e2e_vertex_ai_is_added_with_its_project_and_no_key(tmp_path, isolat
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path / "gcloud"))
     monkeypatch.setattr("freehand.runtime.auth.google_installed", lambda: True)
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("freehand.model_lists._fetch_models", lambda cfg: [])
     httpd, hub = server.make_server(tmp_path, 0)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:

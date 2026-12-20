@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from freehand import connections, session, ui
+from freehand import connections, model_lists, session, ui
 from freehand.runtime import auth
 import test_workbench as wb
 
@@ -118,8 +118,8 @@ def test_explicit_discovery_uses_selected_saved_connection_not_active_gateway(cl
     cfg = {"provider": "openai-chat", "api_base": "http://localhost:9000/v1", "auth": "none", "model": "local"}
     cid = add(client, "Local", cfg)
     calls = []
-    monkeypatch.setattr(ui, "models_now", lambda config: calls.append(config.copy()) or ["local", "other"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda config: calls.append(config.copy()) or ["local", "other"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     assert wb.post(client, "connection-models", id=cid)[1]["models"] == ["local", "other"]
     assert len(calls) == 1 and calls[0]["api_base"] == cfg["api_base"]
     assert calls[0]["gateway"] is None and calls[0]["auth"] == "none"
@@ -130,8 +130,8 @@ def test_discovery_errors_do_not_echo_secret_response_content(client, monkeypatc
     cid = add(client)
     def fail(config):
         raise RuntimeError("header Bearer fake-secret")
-    monkeypatch.setattr(ui, "models_now", fail)
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", fail)
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     status, result = wb.post(client, "connection-models", id=cid)
     assert status == 502 and "fake-secret" not in json.dumps(result)
     assert "manually" in result["error"]
@@ -178,7 +178,7 @@ def test_discovery_does_not_send_chatgpt_token_to_custom_or_api_key_connection(c
     for mode, base, expected in [("auto", "https://work.example/v1", "fake-work"),
                                  ("api_key", "https://api.openai.com/v1", "fake-work"),
                                  ("none", "https://work.example/v1", None)]:
-        assert ui._fetch_models({"provider": "openai-responses", "api_base": base,
+        assert model_lists._fetch_models({"provider": "openai-responses", "api_base": base,
                                  "api_key_env": "WORK_KEY", "auth": mode, "gateway": None}) == ["x"]
         assert calls[-1] == (expected, base)
 
@@ -292,7 +292,8 @@ def test_send_reasoning_setting_reaches_new_sessions(client):
 
 @pytest.mark.parametrize("change", ["name", "model", "api_base"])
 def test_activation_checks_the_displayed_choice_before_changing_the_default(client, monkeypatch, change):
-    monkeypatch.setattr(ui, "_fetch_models", lambda *_a, **_k: pytest.fail("reading a local choice made a request"))
+    monkeypatch.setattr(model_lists, "_fetch_models",
+                        lambda *_a, **_k: pytest.fail("reading a local choice made a request"))
     config = {"provider": "openai-chat", "api_base": "https://one.example/v1", "model": "shared"}
     cid = add(client, "Personal", config)
     original = wb.create(client)

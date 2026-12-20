@@ -33,8 +33,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Iterator
 
-from freehand import (__version__, attachments, connections, export, mcp, modelicons, presentation, session,
-                      usercommands, workbench)
+from freehand import (__version__, attachments, connections, export, mcp, model_lists, modelicons, presentation,
+                      session, usercommands, workbench)
 from freehand.control import IMAGES_MAX, ControlError, Controller, history
 from freehand.conversation_search import SearchCache
 from freehand.html_preview import HTML_FILES, HTMLPreviews
@@ -1164,8 +1164,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 cfg = session.new_config(hub.location(query) or hub.cwd, interactive=True)
             try:
-                from freehand import ui
-                self.json(ui.models_reply(cfg))
+                self.json(model_lists.models_reply(cfg))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
                 raise ApiError(502, message, code="discovery_" + code) from None
@@ -1291,8 +1290,7 @@ class Handler(BaseHTTPRequestHandler):
             c = view(parts[2])
             try:
                 cfg = c.agent.cfg.copy()
-                from freehand import ui
-                self.json(ui.models_reply(cfg))
+                self.json(model_lists.models_reply(cfg))
             except Exception as exc:  # noqa: BLE001  (no key, no network, a service without a model list)
                 code, message = connections.discovery_error(exc)
                 raise ApiError(502, message, code="discovery_" + code) from None

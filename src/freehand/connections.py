@@ -363,10 +363,10 @@ def picker_config(cid: str | None, cwd: Path) -> dict:
 
 
 def models(request: dict, cwd: Path) -> dict:
-    from freehand import ui
+    from freehand import model_lists
     cfg = picker_config(request.get("id"), cwd)
     try:
-        names = ui.list_models(cfg)
+        names = model_lists.list_models(cfg)
         cache = session.models_cache().get("models") or {}
         return {"models": names, "current": cfg.get("model"),
                 "metadata": {name: session.model_metadata(name, cache=cache) for name in names}}

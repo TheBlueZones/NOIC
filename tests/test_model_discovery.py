@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from freehand import cli, session, ui
+from freehand import cli, model_lists, session, ui
 from freehand.runtime import auth
 from repl_driver import Driver, wait_until
 import test_connections as conn
@@ -113,7 +113,7 @@ def test_untrusted_exception_text_never_reaches_a_picker(client, monkeypatch, ca
     def fail(*args):
         raise error
 
-    monkeypatch.setattr(ui, "models_now", fail)
+    monkeypatch.setattr(model_lists, "models_now", fail)
     for route in ["/api/models", f"/api/sessions/{sid}/models"]:
         status, result = client.request(route)
         assert status == 502 and result["code"].startswith("discovery_")
@@ -186,3 +186,20 @@ def test_cli_times_out_without_retrying_a_silent_service(client, model_service, 
     assert 4 <= time.monotonic() - model_service.arrivals[0] < 10
     assert result.returncode == 1 and not result.stdout
     assert result.stderr.strip() == "Connection check timed out. Try again later."
+
+
+def test_a_background_refresh_keeps_the_service_it_started_with(monkeypatch):
+    original = {"provider": "openai-chat", "gateway": {"api_base": "http://127.0.0.1:1"}}
+    cfg = {**original, "gateway": original["gateway"].copy()}
+    pending = []
+    worker = SimpleNamespace(Thread=lambda *, target, **kw: SimpleNamespace(start=lambda: pending.append(target)))
+    monkeypatch.setattr(model_lists, "threading", worker)
+    monkeypatch.setattr(model_lists, "WARM", True)
+    monkeypatch.setattr(model_lists, "_fetch_models", lambda settings: [settings["gateway"]["api_base"]])
+    model_lists.warm_models(cfg)
+    cfg["gateway"]["api_base"] = "http://127.0.0.1:2"
+    pending.pop()()
+
+    assert model_lists.cached(original)
+    assert not model_lists.cached(cfg)
+    assert model_lists.models_now(original) == ["http://127.0.0.1:1"]

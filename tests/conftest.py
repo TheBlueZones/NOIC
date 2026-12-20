@@ -104,6 +104,6 @@ def isolated_home(tmp_path, monkeypatch):
     # naming a session takes a model call of its own, which scripted fake servers do not expect; tests of it turn it on
     monkeypatch.setattr("freehand.session.auto_titles", lambda: False)
     # nor a model list fetched ahead of a picker (the tests of it turn it on); each test starts with none kept
-    monkeypatch.setattr("freehand.ui.WARM", False)
-    monkeypatch.setattr("freehand.ui._models_seen", {})
+    monkeypatch.setattr("freehand.model_lists.WARM", False)
+    monkeypatch.setattr("freehand.model_lists._models_seen", {})
     return home

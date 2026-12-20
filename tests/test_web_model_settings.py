@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from freehand import session, ui
+from freehand import model_lists, session
 from freehand.runtime import auth
 import test_web_e2e as e2e
 import test_workbench as wb
@@ -20,7 +20,7 @@ chrome_page = e2e.chrome_page
 
 @pytest.fixture(autouse=True)
 def offline_discovery(monkeypatch):
-    monkeypatch.setattr(ui, "_fetch_models", lambda cfg: [])
+    monkeypatch.setattr(model_lists, "_fetch_models", lambda cfg: [])
 
 
 def open_models(page):
@@ -54,8 +54,8 @@ def test_models_edits_defaults_without_changing_existing_session_or_other_settin
     c = client.hub.controller(sid)
     before = dict(c.agent.cfg)
     calls = []
-    monkeypatch.setattr(ui, "models_now", lambda cfg: calls.append(cfg.copy()) or ["alpha", "beta"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: calls.append(cfg.copy()) or ["alpha", "beta"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     start(chrome_page, client, sid)
     chrome_page.wait_for("!view.modelsLoading")
     calls.clear()
@@ -84,8 +84,8 @@ def test_models_edits_defaults_without_changing_existing_session_or_other_settin
 
 def test_load_models_is_explicit_uses_saved_defaults_and_accepts_custom_ids(client, chrome_page, monkeypatch):
     calls = []
-    monkeypatch.setattr(ui, "models_now", lambda cfg: calls.append(cfg.copy()) or ["alpha", "beta"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: calls.append(cfg.copy()) or ["alpha", "beta"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     start(chrome_page, client, wb.create(client))
     chrome_page.wait_for("!view.modelsLoading")
     calls.clear()
@@ -222,8 +222,8 @@ def test_model_discovery_failure_keeps_custom_input_and_mobile_layout_fits(clien
     def unavailable(cfg):
         raise RuntimeError("Fixture endpoint does not list models")
 
-    monkeypatch.setattr(ui, "models_now", unavailable)
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", unavailable)
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     start(chrome_page, client, wb.create(client))
     chrome_page.wait_for("!view.modelsLoading")
     open_models(chrome_page)
@@ -300,8 +300,8 @@ def test_key_save_failure_is_explicit_and_unlocks_form_without_losing_key(client
 
 def test_advanced_can_load_new_connection_models_immediately_after_saving(client, chrome_page, monkeypatch):
     requests = []
-    monkeypatch.setattr(ui, "models_now", lambda cfg: requests.append(cfg.copy()) or ["new-service-model"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: requests.append(cfg.copy()) or ["new-service-model"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     start(chrome_page, client, wb.create(client))
     chrome_page.wait_for("!view.modelsLoading")
     requests.clear()
@@ -382,8 +382,8 @@ def wait_editor(page, name):
 
 def test_add_edit_discover_and_switch_independent_connections(client, chrome_page, monkeypatch):
     calls = []
-    monkeypatch.setattr(ui, "models_now", lambda cfg: calls.append(cfg.copy()) or ["local-a", "local-b"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: calls.append(cfg.copy()) or ["local-a", "local-b"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     sid = wb.create(client)
     before = client.hub.controller(sid).agent.cfg.copy()
     start(chrome_page, client, sid)

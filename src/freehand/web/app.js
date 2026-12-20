@@ -5385,7 +5385,7 @@ function pickModelAndEffort() {
       groupOrder = others;
       others.forEach((connection) => {
         // Without credentials its list cannot be fetched — except an OpenAI-compatible service, which lists
-        // without a key (the same rule ui._fetch_models uses; its route error, if any, shows inline).
+        // without a key (see model_lists._fetch_models). A route error shows inline.
         const canList = connection.credential?.ready || connection.config.provider === "openai-chat";
         groupData.set(connection.id, canList ? { state: "loading" } : { state: "setup", seq: seq++ });
       });

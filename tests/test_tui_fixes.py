@@ -26,7 +26,7 @@ from rich.console import Console
 from rich.text import Text
 
 from fakes import FakeResponses, call, say
-from freehand import inputs, session, shell_commands, style, tui, ui
+from freehand import inputs, model_lists, session, shell_commands, style, tui, ui
 from freehand.runtime import agent as runtime
 from repl_driver import Driver, wait_until
 
@@ -940,15 +940,15 @@ def test_a_reply_stopped_midway_is_kept_for_the_model_as_in_the_browser(tmp_path
 
 def test_the_model_list_is_kept_and_fetched_again_behind_it_when_old(monkeypatch):
     calls = []
-    monkeypatch.setattr(ui, "_fetch_models", lambda cfg: calls.append(1) or [f"m{len(calls)}"])
+    monkeypatch.setattr(model_lists, "_fetch_models", lambda cfg: calls.append(1) or [f"m{len(calls)}"])
     cfg = {"provider": "openai-responses", "api_base": "https://example.test/v1", "api_key_env": "K"}
-    assert ui.models_now(cfg) == ["m1"] and ui.models_now(cfg) == ["m1"] and len(calls) == 1
-    ui.warm_models(cfg)                                    # off in tests unless asked for
-    monkeypatch.setattr(ui, "WARM", True)
-    ui._models_seen[ui.models_key(cfg)] = (time.time() - ui.MODELS_FRESH_S - 1, ["m1"])
-    assert ui.models_now(cfg) == ["m1"]                    # the old list at once ...
-    wait_until(lambda: ui._models_seen[ui.models_key(cfg)][1] == ["m2"], what="the list fetched again")
+    assert model_lists.models_now(cfg) == ["m1"] and model_lists.models_now(cfg) == ["m1"] and len(calls) == 1
+    model_lists.warm_models(cfg)                                    # off in tests unless asked for
+    monkeypatch.setattr(model_lists, "WARM", True)
+    model_lists._models_seen[ui.models_key(cfg)] = (time.time() - model_lists.MODELS_FRESH_S - 1, ["m1"])
+    assert model_lists.models_now(cfg) == ["m1"]                    # the old list at once ...
+    wait_until(lambda: model_lists._models_seen[ui.models_key(cfg)][1] == ["m2"], what="the list fetched again")
     other = {**cfg, "api_base": "https://other.test/v1"}   # ... and another service has a list of its own
-    ui.warm_models(other)
-    wait_until(lambda: ui.models_key(other) in ui._models_seen, what="the warm fetch")
+    model_lists.warm_models(other)
+    wait_until(lambda: ui.models_key(other) in model_lists._models_seen, what="the warm fetch")
     assert len(calls) == 3

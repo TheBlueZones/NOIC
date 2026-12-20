@@ -43,3 +43,18 @@ def test_session_navigation_and_shell_do_not_load_terminal_renderers(tmp_path):
         assert hub.overview(None)["models_scope"] == start["models_scope"]
     """)
     assert modules.isdisjoint({"freehand.tui", "prompt_toolkit", "rich", "markdown_it"})
+
+
+def test_browsing_models_does_not_load_terminal_renderers(tmp_path):
+    modules = loaded(tmp_path, """
+        from pathlib import Path
+        from freehand import connections, session
+        from freehand.runtime import auth
+
+        auth.list_models = lambda key, base: [{"slug": "tiny"}]
+        cfg = {"api_base": "http://127.0.0.1:1", "provider": "openai-chat", "model": "tiny", "auth": "none"}
+        session.save_setting("connections", {"sample": {"name": "Example", "config": cfg}})
+        found = connections.models({"id": "sample"}, Path.cwd())
+        assert found["models"] == ["tiny"]
+    """)
+    assert modules.isdisjoint({"freehand.tui", "prompt_toolkit", "rich", "markdown_it"})

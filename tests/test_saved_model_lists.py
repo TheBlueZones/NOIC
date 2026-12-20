@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from freehand import connections, session, ui
+from freehand import connections, model_lists, session
 import test_connections as conn
 import test_workbench as wb
 
@@ -105,9 +105,9 @@ def test_delete_removes_the_list_with_the_profile(client):
 def test_picker_routes_serve_the_saved_list_without_touching_discovery(client, monkeypatch):
     def fail(cfg):
         raise AssertionError("discovery must not run with a saved list")
-    monkeypatch.setattr(ui, "list_models", fail)
-    monkeypatch.setattr(ui, "_fetch_models", fail)
-    monkeypatch.setattr(ui, "models_now", fail)
+    monkeypatch.setattr(model_lists, "list_models", fail)
+    monkeypatch.setattr(model_lists, "_fetch_models", fail)
+    monkeypatch.setattr(model_lists, "models_now", fail)
     cid = conn.add(client, config={"provider": "openai-chat", "auth": "none", "model": "one",
                                    "api_base": "http://localhost:9000/v1"}, default=True)
     models(client, cid, ["one", "two"])
@@ -120,8 +120,8 @@ def test_picker_routes_serve_the_saved_list_without_touching_discovery(client, m
 
 def test_picker_routes_discover_as_before_without_a_saved_list(client, monkeypatch):
     calls = []
-    monkeypatch.setattr(ui, "models_now", lambda cfg: calls.append(cfg.get("connection_id")) or ["live-a"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: calls.append(cfg.get("connection_id")) or ["live-a"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     cid = conn.add(client, config={"provider": "openai-chat", "auth": "none", "model": "live-a",
                                    "api_base": "http://localhost:9000/v1"}, default=True)
     status, data = client.request("/api/models")
@@ -142,21 +142,21 @@ def test_an_old_session_after_an_endpoint_edit_keeps_discovering(client, monkeyp
                                                           "model": "old"})[0] == 200
     assert saved(client, cid) == ["old", "kept"]
     calls = []
-    monkeypatch.setattr(ui, "models_now", lambda cfg: calls.append(cfg.get("connection_id")) or ["live-b"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: calls.append(cfg.get("connection_id")) or ["live-b"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     status, data = client.request(f"/api/sessions/{sid}/models")
     assert status == 200 and data["models"] == ["live-b"] and calls == [cid]
     # a new conversation gets the profile's saved list, still without discovery
-    monkeypatch.setattr(ui, "models_now", lambda cfg: pytest.fail("new conversations use the saved list"))
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: pytest.fail("new conversations use the saved list"))
     assert client.request("/api/models")[1]["models"] == ["old", "kept"]
 
 
 def test_a_gateway_session_gets_the_gateway_profiles_list(client, monkeypatch):
     def fail(cfg):
         raise AssertionError("discovery must not run with a saved list")
-    monkeypatch.setattr(ui, "list_models", fail)
-    monkeypatch.setattr(ui, "_fetch_models", fail)
-    monkeypatch.setattr(ui, "models_now", fail)
+    monkeypatch.setattr(model_lists, "list_models", fail)
+    monkeypatch.setattr(model_lists, "_fetch_models", fail)
+    monkeypatch.setattr(model_lists, "models_now", fail)
     cid = conn.add(client, config={"provider": "openai-responses", "model": "claude-opus-5-5",
                                    "gateway": {"api_base": "https://gw.example/v1", "api_key_env": "GW_KEY"}},
                    default=True)
@@ -170,14 +170,14 @@ def test_connection_models_stays_live_with_a_saved_list(client, monkeypatch):
     cid = conn.add(client)
     models(client, cid, ["saved-only"])
     calls = []
-    monkeypatch.setattr(ui, "list_models", lambda cfg: calls.append(cfg.copy()) or ["live-one"])
+    monkeypatch.setattr(model_lists, "list_models", lambda cfg: calls.append(cfg.copy()) or ["live-one"])
     status, data = wb.post(client, "connection-models", id=cid)
     assert status == 200 and data["models"] == ["live-one"] and len(calls) == 1
 
 
 def test_models_scope_is_the_connection_identity_not_the_list(client, monkeypatch):
-    monkeypatch.setattr(ui, "models_now", lambda cfg: ["m"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: ["m"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     cid = conn.add(client, config={"provider": "openai-chat", "auth": "none", "model": "m",
                                    "api_base": "http://localhost:9000/v1"}, default=True)
     before = client.request("/api/models")[1]["models_scope"]
@@ -193,8 +193,8 @@ def test_a_malformed_saved_list_falls_back_to_discovery(client, monkeypatch):
     data = session.read_settings()
     data["connections"][cid]["models"] = "not-a-list"
     session.write_settings(data)
-    monkeypatch.setattr(ui, "models_now", lambda cfg: ["live"])
-    monkeypatch.setattr(ui, "list_models", ui.models_now)
+    monkeypatch.setattr(model_lists, "models_now", lambda cfg: ["live"])
+    monkeypatch.setattr(model_lists, "list_models", model_lists.models_now)
     assert client.request("/api/models")[1]["models"] == ["live"]
 
 
@@ -249,7 +249,7 @@ def test_the_terminal_model_command_uses_the_saved_list_without_fetching(tmp_pat
     def boom(cfg):
         calls.append(cfg)
         raise AssertionError("must not discover with a saved list")
-    monkeypatch.setattr(ui, "_fetch_models", boom)
+    monkeypatch.setattr(model_lists, "_fetch_models", boom)
     session.write_settings({"provider": "openai-chat", "auth": "none", "api_base": "http://localhost:9000/v1",
                             "model": "local",
                             "connections": {"current": {"name": "Current", "models": ["local", "other"],

@@ -12,7 +12,7 @@ import pytest
 
 from fake_providers import FakeAnthropic, FakeChat, text
 from fakes import load_runtime, make_session, meta
-from freehand import cli, connections, server, session, ui
+from freehand import cli, connections, model_lists, server, session
 from freehand.runtime import auth, providers
 from freehand.workbench import WorkbenchError
 
@@ -216,7 +216,7 @@ def test_the_page_offers_vertex_without_a_key_and_its_connections_are_named_for_
 def test_the_models_of_a_vertex_connection_are_typed_in_and_a_missing_sign_in_is_named(google_home):
     cfg = {"provider": providers.ANTHROPIC, "auth": "google", "api_base": "https://aiplatform.googleapis.com" + ROOT}
     with pytest.raises(connections.DiscoveryGuidance, match="gcloud auth application-default login"):
-        ui._fetch_models(cfg)
+        model_lists._fetch_models(cfg)
     sign_in(google_home)
     with pytest.raises(connections.DiscoveryGuidance, match="enter a model ID"):
-        ui._fetch_models({**cfg, "provider": providers.CHAT})
+        model_lists._fetch_models({**cfg, "provider": providers.CHAT})

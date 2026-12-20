@@ -11,7 +11,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from freehand import cli, connections, copilot_bridge, session, ui
+from freehand import cli, connections, copilot_bridge, model_lists, session, ui
 from freehand.runtime import auth, copilot, providers
 from freehand.runtime.agent import Agent
 from fakes import make_session, meta, transcript
@@ -108,7 +108,7 @@ def test_connection_and_model_discovery_use_copilot_not_http(monkeypatch, tmp_pa
     assert connections.credential(config)["ready"]
     monkeypatch.setattr(copilot, "invoke", lambda operation: {"status": {"authenticated": True, "login": "octocat"},
                                                            "models": [{"slug": "claude-test", "name": "Claude"}]})
-    assert ui.list_models(config) == ["claude-test"]
+    assert model_lists.list_models(config) == ["claude-test"]
     assert connections.models({"id": result["id"]}, tmp_path)["models"] == ["claude-test"]
 
 

@@ -182,7 +182,7 @@ def test_closing_search_at_an_older_match_preserves_reading_position(page, tmp_p
 
 
 def test_making_a_connection_the_default_moves_its_badge_and_says_so(page, monkeypatch):
-    monkeypatch.setattr("freehand.ui._fetch_models", lambda cfg: [])
+    monkeypatch.setattr("freehand.model_lists._fetch_models", lambda cfg: [])
     from freehand import connections
     from freehand.runtime import auth, providers
     for env in ("OPENROUTER_API_KEY", "DEEPSEEK_API_KEY"):

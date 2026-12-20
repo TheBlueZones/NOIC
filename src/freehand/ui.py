@@ -40,9 +40,9 @@ from rich.table import Table
 from rich.text import Text
 
 from freehand import (DISPLAY_NAME, __version__, attachments, brand, cli, connections, export, hooks, inputs, meter,
-                      presentation, session, shell_commands, style, tui, usercommands)
+                      model_lists, presentation, session, shell_commands, style, tui, usercommands)
 from freehand.presentation import (bash_parts, compaction_note, context_share, cost_text, edit_note, effort_label,
-                                   efforts_text, kfmt, models_key, models_scope, plan_text, said_item, urlparse_host,
+                                   efforts_text, kfmt, plan_text, said_item, urlparse_host,
                                    user_item_text, viewed_note)
 from freehand.runtime import auth, providers
 from freehand.terminal_text import clean
@@ -54,6 +54,8 @@ from freehand.terminal_theme import TerminalTheme
 EFFORTS = presentation.EFFORTS
 PLAN_SERVICES = presentation.PLAN_SERVICES
 service_text = presentation.service_text
+models_scope = presentation.models_scope
+models_key = presentation.models_key
 
 # the commands as /help groups them; the `/` menu lists them in this order
 COMMAND_GROUPS = [
@@ -1508,7 +1510,7 @@ class Interactive:
         self.banner()
         self.refresh_models_later()
         if connections.saved_models(self.agent.cfg) is None:
-            warm_models(self.agent.cfg)              # /model and Alt-P then open at once
+            model_lists.warm_models(self.agent.cfg)              # /model and Alt-P then open at once
         self.prompt = self.make_prompt()
         self.pt_input, self.pt_output = self.prompt.app.input, self.prompt.app.output
         self.terminal_theme = TerminalTheme(self.pt_input, self.pt_output, self.terminal_appearance)
@@ -2900,11 +2902,11 @@ class Interactive:
         key = (self.agent.cfg.get("provider"), self.agent.cfg.get("api_base"))
         if self.model_cache.get(key):
             return self.model_cache[key]
-        if models_key(self.agent.cfg) in _models_seen:           # fetched at the start, in the background
-            self.model_cache[key] = models_now(self.agent.cfg)
+        if model_lists.cached(self.agent.cfg):                 # fetched at the start, in the background
+            self.model_cache[key] = model_lists.models_now(self.agent.cfg)
             return list(self.model_cache[key])
         try:
-            done, got = self.wait("Listing the models", lambda: list_models(self.agent.cfg))
+            done, got = self.wait("Listing the models", lambda: model_lists.list_models(self.agent.cfg))
         except Exception as exc:  # noqa: BLE001
             _, message = connections.discovery_error(exc)
             self.say(message, "err")
@@ -2920,98 +2922,6 @@ def label_text(entry: dict[str, Any]) -> str:
     before they were cut that way stopped at 80 characters, mid-word."""
     label = str(entry.get("label") or "")
     return label + "…" if len(label) >= 80 and not label.endswith("…") else label
-
-
-# A gateway's model list takes seconds to fetch, and a picker that waits for it feels broken: what was fetched is
-# kept for the process (per service, not per key value) and shown at once, and fetched again behind it when old.
-MODELS_FRESH_S = 600
-WARM = True                                          # off in tests: a fetch nobody asked for would reach fake servers
-_models_seen: dict[tuple[str, ...], tuple[float, list[str]]] = {}
-_models_warming: set[tuple[str, ...]] = set()
-_models_lock = threading.Lock()
-
-
-def list_models(cfg: dict[str, Any]) -> list[str]:
-    """The models a session with this config can switch to, fetched now (and kept for models_now). Raises
-    LookupError (with what to do) without a key."""
-    got = _fetch_models(cfg)
-    with _models_lock:
-        _models_seen[models_key(cfg)] = (time.time(), list(got))
-    return got
-
-
-def models_reply(cfg: dict[str, Any]) -> dict[str, Any]:
-    """A model list for the browser (the connection's saved list when it has one), with the reasoning efforts each
-    listed model takes at this service."""
-    models = offered_models(cfg)
-    return {"models": models, "current": cfg.get("model"), "models_scope": models_scope(cfg),
-            "efforts": {name: session.model_efforts(cfg, name) for name in models if isinstance(name, str)}}
-
-
-def models_now(cfg: dict[str, Any]) -> list[str]:
-    """The list at once when it was fetched before (fetched again in the background when old), else fetched now."""
-    hit = _models_seen.get(models_key(cfg))
-    if hit is None:
-        return list_models(cfg)
-    warm_models(cfg)
-    return list(hit[1])
-
-
-def offered_models(cfg: dict[str, Any]) -> list[str]:
-    """The models a picker offers: the connection's saved list when it has one, else discovery now."""
-    saved = connections.saved_models(cfg)
-    return list(saved) if saved is not None else models_now(cfg)
-
-
-def warm_models(cfg: dict[str, Any]) -> None:
-    """Fetch the list in the background unless it is fresh or on its way, so a picker opens without waiting."""
-    key = models_key(cfg)
-    with _models_lock:
-        hit = _models_seen.get(key)
-        if not WARM or key in _models_warming or (hit and time.time() - hit[0] < MODELS_FRESH_S):
-            return
-        _models_warming.add(key)
-
-    def fetch() -> None:
-        try:
-            list_models(cfg)
-        except Exception:  # noqa: BLE001  (no key, no network: the picker says so when it is opened)
-            pass
-        finally:
-            with _models_lock:
-                _models_warming.discard(key)
-    threading.Thread(target=fetch, name="freehand-models", daemon=True).start()
-
-
-def _fetch_models(cfg: dict[str, Any]) -> list[str]:
-    provider = str(cfg.get("provider") or "openai-responses")
-    if provider == providers.COPILOT:
-        from freehand.runtime import copilot
-        result = copilot.invoke("models")
-        copilot.remember(result["status"])
-        return [m["slug"] for m in result["models"]]
-    gw = cfg.get("gateway")
-    if gw:                                           # every model the gateway serves, whichever API it takes
-        return [m["slug"] for m in auth.list_models(providers.api_key(str(gw.get("api_key_env") or "")),
-                                                    str(gw["api_base"]))]
-    if cfg.get("auth") == "google":                  # Vertex AI lists no models for its Chat or Claude routes
-        raise connections.DiscoveryGuidance(auth.google_problem() or "Vertex AI does not list its models here; enter "
-                                            "a model ID, like google/gemini-4-neon or claude-opus-5-5.")
-    official = str(cfg.get("api_base") or "").rstrip("/") == providers.get(providers.RESPONSES).api_base
-    if provider == "openai-responses" and official and plan_signs(cfg):
-        # Not shortened: the server rotates the refresh token before it answers, so a refresh cut off at 5 s leaves a
-        # retired token behind and the next refresh signs the person out.
-        token = auth.Store().access_token()
-        models = session.refresh_models(token, cfg["api_base"], timeout=5)
-        return [m["slug"] for m in models if m.get("visibility", "list") == "list" and m.get("slug")]
-    key = None if cfg.get("auth") == "none" else providers.api_key(str(cfg.get("api_key_env") or ""))
-    if provider == "anthropic":
-        if not key:
-            raise connections.DiscoveryGuidance("No Anthropic API key: `noic login anthropic` saves one "
-                                                f"(or set ${cfg.get('api_key_env')}).")
-        return [m["slug"] for m in session.refresh_models(key, cfg["api_base"], provider, timeout=5)]
-    can_list = key or provider == "openai-chat" or cfg.get("auth") == "none"
-    return [m["slug"] for m in auth.list_models(key, cfg["api_base"])] if can_list else []
 
 
 def discard(d: Path) -> None:
