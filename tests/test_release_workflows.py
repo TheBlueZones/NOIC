@@ -384,4 +384,5 @@ def test_only_a_tag_can_sign_in_the_clean_second_job():
     assert "--check-install" not in signing and "noic-desktop" not in signing
     assert "signing.py verify" in after and "--notarized" in after
     assert after.index("ditto -x") < after.index("--check-install") < after.index("receipt.py finalize")
+    assert after.index("verify_window.swift") < after.index("native/macos/landing.js") < after.index("receipt.py finalize")
     assert after.index("receipt.py finalize") < after.index("actions/upload-artifact")

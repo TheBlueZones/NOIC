@@ -195,6 +195,8 @@ jobs:
           profile=$(mktemp -d "$RUNNER_TEMP/noic-final.XXXXXX")
           (cd "$profile" && env -i PATH=/usr/bin:/bin HOME="$profile" NOIC_HOME="$profile" \
             "$app/Contents/MacOS/noic-desktop" --check-install)
+          xcrun swiftc -swift-version 5 native/macos/verify_window.swift -o "$RUNNER_TEMP/window-check"
+          "$RUNNER_TEMP/window-check" "$app" native/macos/landing.js "$RUNNER_TEMP/noic-window.json"
           python3 -I native/macos/receipt.py finalize "release/$PACKAGE" --candidate "candidate/$PACKAGE"
           python3 -I native/macos/receipt.py verify "release/$PACKAGE"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

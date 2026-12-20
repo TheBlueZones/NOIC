@@ -124,8 +124,13 @@ def test_final_record_uses_the_verified_release_archive(tmp_path, monkeypatch, s
     release.parent.mkdir()
     release.write_bytes(b"stapled" if signed else candidate.read_bytes())
     proof = signature(signed)
-    receipt.finalize(candidate, release, proof)
+    window = {"appKit": True, "webKit": True, "version": "0.3.1", "profile": "empty"}
+    receipt.finalize(candidate, release, proof, window)
     data = receipt.verify(release)
+    assert data["window"] == window
+    for wrong in [{**window, "appKit": False}, {**window, "webKit": False}, {**window, "version": "0.1.0"}]:
+        with pytest.raises(ValueError):
+            receipt.finalize(candidate, release, proof, wrong)
     assert data["signature"] == proof
     assert data["sha256"] == receipt.digest(release) and data["candidate"] == receipt.digest(candidate)
     assert data["commit"] == "a" * 40 and data["rust"]["passed"] == 2
@@ -133,7 +138,7 @@ def test_final_record_uses_the_verified_release_archive(tmp_path, monkeypatch, s
     for invalid in [signature(not signed), {**proof, "arm64": 0}, {**proof, "private": "path"},
                     {**proof, "gatekeeper": "rejected"}, {**proof, "notarized": "false"}]:
         with pytest.raises(ValueError):
-            receipt.finalize(candidate, release, invalid)
+            receipt.finalize(candidate, release, invalid, window)
     candidate.write_bytes(b"unrelated")
     with pytest.raises(ValueError):
-        receipt.finalize(candidate, release, proof)
+        receipt.finalize(candidate, release, proof, window)

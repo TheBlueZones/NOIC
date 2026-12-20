@@ -120,8 +120,11 @@ def verify(package: Path) -> dict:
     return data
 
 
-def finalize(candidate: Path, release: Path, proof: dict) -> None:
+def finalize(candidate: Path, release: Path, proof: dict, window: dict) -> None:
     data = verify(candidate)
+    version = release.name.removeprefix("NOIC-").removesuffix("-macos-arm64.zip")
+    require(window == {"appKit": True, "webKit": True, "version": version, "profile": "empty"},
+            "Missing application window or WebKit evidence for this version")
     signed, count = proof.get("notarized"), proof.get("arm64")
     require(type(signed) is bool and type(count) is int and count > 0, "Invalid signing result")
     expected = {"identity": "Developer ID Application" if signed else "ad-hoc", "notarized": signed,
@@ -132,7 +135,7 @@ def finalize(candidate: Path, release: Path, proof: dict) -> None:
     final_hash = digest(release)
     # Only a successful signing and stapling step may change the tested archive.
     require((final_hash != data["sha256"]) == signed, "Unexpected change to candidate archive")
-    data.update(signature=expected, candidate=data["sha256"], sha256=final_hash)
+    data.update(signature=expected, window=window, candidate=data["sha256"], sha256=final_hash)
     release.with_suffix(".checks.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     release.with_suffix(".zip.sha256").write_text(f"{final_hash}  {release.name}\n", encoding="utf-8")
     print(f"::notice title=NOIC distribution::{expected['identity']}, notarized={signed}, Mach-O={count}")
@@ -148,8 +151,10 @@ def main() -> None:
     if args.action == "finalize":
         if not args.candidate:
             cli.error("finalize requires --candidate")
-        proof = Path(os.environ["RUNNER_TEMP"]) / "noic-signature.json"
-        finalize(args.candidate, args.archive, json.loads(proof.read_text(encoding="utf-8")))
+        temp = Path(os.environ["RUNNER_TEMP"])
+        signature = json.loads((temp / "noic-signature.json").read_text(encoding="utf-8"))
+        window = json.loads((temp / "noic-window.json").read_text(encoding="utf-8"))
+        finalize(args.candidate, args.archive, signature, window)
     else:
         actions[args.action](args.archive)
 
