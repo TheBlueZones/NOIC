@@ -34,7 +34,7 @@ SETTLE = 2.0
 TIMEOUT = 35
 
 
-def environment(root, url, core):
+def environment(root, url, core, *, desktop=False):
     if not re.fullmatch(r'http://127\.0\.0\.1:[0-9]+', url) or not 0 < urlsplit(url).port < 65536:
         raise ValueError('Only the loopback test provider is allowed')
     home = root / 'profile'
@@ -44,8 +44,14 @@ def environment(root, url, core):
     config = {'api_base': url, 'auth': 'none', 'theme': 'dark', 'web_theme': 'dark', 'notify': 'off',
               'next_question': False, 'session_titles': 'off', 'projects': {str(root.resolve()): 'trusted'}}
     (home / 'config.json').write_text(json.dumps(config), encoding='utf-8')
-    keep = ('PATH', 'DISPLAY', 'XDG_RUNTIME_DIR', 'WAYLAND_DISPLAY')
+    keep = ('PATH', 'DISPLAY', 'XDG_RUNTIME_DIR', 'WAYLAND_DISPLAY') if desktop else ('PATH',)
     env = {key: os.environ[key] for key in keep if key in os.environ}
+    if env.get('DISPLAY'):
+        # Both HOME and cwd change for each sample. Point Xlib at the existing display without copying its cookie.
+        location = os.environ.get('XAUTHORITY')
+        authority = Path(location).absolute() if location else Path.home() / '.Xauthority'
+        if location or authority.is_file():
+            env['XAUTHORITY'] = str(authority)
     env.update(HOME=str(root), NOIC_HOME=str(home), NOIC_BIN=str(core), NOIC_WEB_IDLE_S='20',
                NOIC_WINDOW_FAKE=url, NOIC_CLIENT_BASELINE='1', NO_PROXY='*', TMPDIR=str(root / 'tmp'),
                LANG='en_US.UTF-8', TERM='xterm-256color')
@@ -233,7 +239,7 @@ def run(name, command, seconds):
         root = Path(tmp).resolve()
         server = FakeResponses([[say(REPLY)]])
         try:
-            env = environment(root, server.url, CORE)
+            env = environment(root, server.url, CORE, desktop=name in ('rust', 'electron'))
             values = run_client(name, command, env, root, seconds)
             validate_request(server.requests, name)
             return {k: round(v, 2) for k, v in values.items()}

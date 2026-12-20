@@ -50,6 +50,40 @@ def test_no_inheritance_or_dependency_on_installed_cli(tmp_path, monkeypatch):
         baseline.environment(tmp_path, 'https://example.invalid', tmp_path / 'core')
 
 
+@pytest.mark.parametrize('explicit', [True, False])
+def test_isolated_desktop_profile_keeps_its_x11_display_authority(tmp_path, monkeypatch, explicit):
+    source = tmp_path / 'original home'
+    source.mkdir()
+    monkeypatch.chdir(source)
+    monkeypatch.setenv('HOME', str(source))
+    monkeypatch.setenv('DISPLAY', ':43')
+    if explicit:
+        monkeypatch.setenv('XAUTHORITY', 'remote display')
+    else:
+        monkeypatch.delenv('XAUTHORITY', raising=False)
+    authority = source / ('remote display' if explicit else '.Xauthority')
+    authority.touch()
+    target = tmp_path / 'temporary'
+    target.mkdir()
+    desktop = baseline.environment(target, 'http://127.0.0.1:34937', tmp_path / 'core', desktop=True)
+    assert desktop['DISPLAY'] == ':43' and desktop['XAUTHORITY'] == str(authority)
+    assert desktop['HOME'] == str(target)
+    assert not (target / authority.name).exists()
+    assert str(authority) not in (target / 'profile/config.json').read_text()
+    cli = baseline.environment(tmp_path, 'http://127.0.0.1:34937', tmp_path / 'core')
+    assert 'XAUTHORITY' not in cli and 'DISPLAY' not in cli
+
+
+def test_pure_wayland_session_does_not_inherit_an_unrelated_x11_path(tmp_path, monkeypatch):
+    monkeypatch.delenv('DISPLAY', raising=False)
+    monkeypatch.setenv('XAUTHORITY', str(tmp_path / 'old-display'))
+    monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-1')
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path))
+    desktop = baseline.environment(tmp_path, 'http://127.0.0.1:34937', tmp_path / 'core', desktop=True)
+    assert desktop['WAYLAND_DISPLAY'] == 'wayland-1' and desktop['XDG_RUNTIME_DIR'] == str(tmp_path)
+    assert 'XAUTHORITY' not in desktop
+
+
 def test_rotate_order_and_report_actual_repeats():
     clients = ['cli', 'electron', 'rust']
     rounds = list(baseline.schedule(clients, 3))
