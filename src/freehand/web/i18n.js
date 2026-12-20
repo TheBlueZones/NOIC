@@ -130,6 +130,7 @@
     "Show fewer": "收起",
     "No projects yet": "还没有项目",
     "Connect a model": "连接模型",
+    "Connect a model to send · Shift+Enter new line": "连接模型后可发送 · Shift+Enter 换行",
     "One loop, one bash tool, and a transcript the model edits itself.": "一个循环，一个 bash 工具，一份模型自己编辑的记录。",
     "Work in": "工作于",
     "Keys and commands": "快捷键与命令",
@@ -374,6 +375,7 @@
       "默认连接已更改。请核对连接后重新发送。",
     "The connection changed during setup. Check it before sending again.":
       "创建会话时连接已更改。请核对连接后重新发送。",
+    "Message accepted. Reopen this conversation to refresh it.": "消息已接收，请重新打开此会话查看最新进度。",
     "Message not sent. Restored to its original draft.": "消息未发送，已放回原会话的草稿。",
     "The project changed. Choose the folder again.": "项目已更改，请重新选择文件夹。",
     "Use your ChatGPT plan": "使用你的 ChatGPT 订阅", "Paste an OpenAI API key": "粘贴 OpenAI API 密钥",

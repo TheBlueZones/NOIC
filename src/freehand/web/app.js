@@ -2781,6 +2781,10 @@ function initPanelResize() {
 // ---- state: the header, the composer's bar ------------------------------------------------------------------------
 // One button: send; while the model works and the input is empty, stop. With something typed it sends that to the
 // model as it works (steering it where the service can, else for its next step).
+function needsModel() {
+  return !view.session && view.overview?.ready === false;
+}
+
 function drawSendButton() {
   const busy = Boolean(view.state && view.state.busy);
   const stopping = Boolean(busy && view.state && view.state.stopping);
@@ -2794,6 +2798,15 @@ function drawSendButton() {
   if (send.classList.contains("stop") !== stop || !send.firstChild) {
     send.classList.toggle("stop", stop);
     send.replaceChildren(icon(stop ? "stop" : "send"));
+  }
+  const local = input.value.trimStart().startsWith("!") || input.value.startsWith("/");
+  const setup = !busy && needsModel() && !local;
+  send.dataset.intent = stop ? "stop" : !typed ? "empty" : local ? "command"
+    : setup ? "connect" : busy ? "steer" : "send";
+  if (setup) {
+    send.title = "Connect a model";
+    send.setAttribute("aria-label", send.title);
+    return;
   }
   send.title = stop ? (stopping ? "Stopping…" : "Stop (Esc)")
     : busy ? "Steer (Enter)"
@@ -3030,6 +3043,7 @@ function hint() {
     : busy ? (view.state && view.state.steer ? `Enter steers · ${MOD}Enter queues · Esc stops`
       : `Enter sends for the next step · ${MOD}Enter queues · Esc stops`)
     : view.state && view.state.elsewhere ? "Working in another Freehand window or terminal: followed here as it goes"
+    : needsModel() ? "Connect a model to send · Shift+Enter new line"
       : `Enter sends · ${MOD}Enter queues · Shift+Enter new line`;
   $("hint").replaceChildren(el("span", "", left));
 }
@@ -3054,7 +3068,9 @@ async function loadOverview(cwd, current = () => true) {
   noticeFinished(data);
   const previousName = pickerName();
   const previousCheck = view.overview?.chatgpt_check?.id;
+  const neededModel = needsModel();
   view.overview = data;
+  if (neededModel !== needsModel()) { drawSendButton(); hint(); }
   if (previousCheck !== data.chatgpt_check?.id) window.freehandWorkbench?.checkChanged?.();
   if (view.next?.model && view.next.models_scope !== data.models_scope) {
     delete view.next.model;                          // a draft's model belongs to the connection it was picked on
@@ -4693,22 +4709,22 @@ async function send(mode = "steer") {
   }
   const original = input.value, text = original.trim(), owner = recipient();
   if (!text && !view.images.length && !view.files.length) return;
-  if (text) rememberSent(text);
   backlog.at = -1;
   notice("");
   hidePopup();
   if (text.startsWith("!")) return runShell(text, owner);
   if (input.value.startsWith("/")) {                 // " /like this" goes to the model as it is
     const ran = runCommand(text);
-    if (ran === "ran") { setInput(""); grow(); return; }
+    if (ran === "ran") { rememberSent(text); setInput(""); grow(); return; }
     if (ran === "unknown") return;
   }
   // nothing to send it with yet: the way to connect comes first, before any question about the folder, and what
   // was written stays where it is
-  if (!view.session && view.overview && view.overview.ready === false) {
+  if (needsModel()) {
     notice(NEEDS_MODEL);
     $("notice").firstChild.dataset.needsModel = "";  // the language of the page may change its words
-    connect("chatgpt");
+    const method = view.overview.login_method || "chatgpt";
+    connect(["chatgpt", "openai", "anthropic", "copilot"].includes(method) ? method : "more");
     return;
   }
   // Development windows can load new UI files against an older service that silently ignores mode.
@@ -4741,6 +4757,7 @@ async function send(mode = "steer") {
   view.sentAt = Date.now();
   const images = view.images, files = view.files;
   const giveBack = () => returnSubmission(owner.key, original, files, images);
+  let accepted = false;
   input.value = "";
   view.images = [];
   view.files = [];
@@ -4753,6 +4770,9 @@ async function send(mode = "steer") {
     const body = { mode, text: withFiles(text, files), images: images.map(({ name, data }) => ({ name, data })) };
     const sentState = view.state, from = nearBottom() ? null : log.scrollTop;
     const { result } = await api(at("message"), body);
+    accepted = true;
+    // History is shared between tabs. A cancelled folder prompt or failed request belongs only to the draft.
+    if (text && (result === "started" || result === "queued")) rememberSent(text);
     if (!stillHere(owner)) return;
     if (result === "queued") {
       view.sentPics = null;
@@ -4773,6 +4793,11 @@ async function send(mode = "steer") {
       view.relist = true;                             // and again once it is on disk: see model_call
     }
   } catch (err) {
+    if (accepted) {
+      // The service already owns the message. Returning it on a display error risks duplicate execution.
+      if (stillHere(owner)) notice("Message accepted. Reopen this conversation to refresh it.");
+      return;
+    }
     giveBack();
     if (!stillHere(owner)) { toast("Message not sent. Restored to its original draft."); return; }
     view.sentPics = null;
@@ -4801,6 +4826,8 @@ const runShell = async (text, owner) => {
     log.querySelector(".welcome")?.remove();
     const from = nearBottom() ? null : log.scrollTop;
     await api(at("shell"), { command, share });
+    submitted = false;
+    rememberSent(text);
     if (from !== null && stillHere(owner) && log.scrollTop === from) toBottom();
   } catch (err) {
     // Do not join commands with newer input: that would turn the new draft into executable shell text.
@@ -6678,7 +6705,25 @@ const stop = () => {
     notice(err.message);
   });
 };
+// A held press belongs to one draft and one action. A login or turn can complete before release.
+let sendPress = null;
+function captureSendPress(event) {
+  sendPress = { owner: recipient(), intent: $("send").dataset.intent, keyboard: event.type === "keydown" };
+}
+$("send").addEventListener("pointerdown", captureSendPress);
+$("send").addEventListener("pointercancel", () => { sendPress = null; });
+$("send").addEventListener("keydown", event => {
+  if (!event.repeat && (event.key === " " || event.key === "Enter")) captureSendPress(event);
+});
 $("send").addEventListener("click", (event) => {
+  const press = sendPress;
+  sendPress = null;
+  if (press && press.keyboard === (event.detail === 0)
+      && (!stillHere(press.owner) || press.intent !== $("send").dataset.intent)) {
+    event.preventDefault();
+    input.focus();
+    return;
+  }
   if (!$("send").classList.contains("stop")) { setTimeout(() => input.focus()); return; }   // the form sends
   event.preventDefault();
   // the second click of a double click, or one just after sending, would stop the turn it has just started

@@ -124,6 +124,7 @@ def test_old_backend_cannot_silently_turn_queue_into_steer(page, busy, tmp_path)
     try:
         page.eval("send('queue').then(() => true)")
         assert page.eval("sentRequests") == []
+        assert page.eval("sentElsewhere()") == []
         assert page.eval("input.value") == "wait until the turn ends"
         assert page.eval("view.images.length === 1 && view.files.length === 1 && !view.sending")
         assert "message has not been sent" in page.eval("$('notice').textContent")
@@ -149,6 +150,7 @@ def test_composer_sends_explicit_intent_and_keeps_old_backend_steering(page, mod
         assert page.eval("sentRequests[0].body.mode") == mode
         assert page.eval("input.value") == ""
         assert page.eval("view.waiting[0].dataset.mode") == mode
+        assert page.eval("sentElsewhere()") == ["follow up"]
     finally:
         page.eval("api=composerApi")
 
@@ -348,3 +350,96 @@ def test_withdrawal_during_navigation_restores_the_original_conversation_draft(p
         assert not controller.deferred
     finally:
         page.eval("api=originalWithdrawalApi")
+
+
+def test_connecting_does_not_commit_an_unsent_draft_to_history_or_force_the_wrong_provider(page):
+    page.eval("localStorage.removeItem(SENT_KEY); view.overview.ready=false; window.chosen=[];"
+              "window.oldConnect=connect; connect=tab=>chosen.push(tab)")
+    try:
+        for method, tab in (("chatgpt", "chatgpt"), ("anthropic", "anthropic"), ("openai", "openai"),
+                            ("connection", "more")):
+            page.eval(f"view.overview.login_method='{method}'; input.value='private first draft'; grow(); hint()")
+            assert "Connect a model" in page.eval("$('hint').textContent")
+            assert page.eval("$('send').getAttribute('aria-label')") == "Connect a model"
+            page.eval("send().then(()=>true)")
+            assert page.eval("chosen.pop()") == tab
+            assert page.eval("input.value") == "private first draft"
+            assert page.eval("sentElsewhere()") == []
+        page.eval("view.overview.ready=true; drawSendButton(); hint()")
+        assert "Enter sends" in page.eval("$('hint').textContent")
+        assert page.eval("$('send').getAttribute('aria-label')") == "Send"
+    finally:
+        page.eval("connect=oldConnect")
+
+
+@pytest.mark.parametrize("message", ["unsent draft", "!echo local"])
+def test_only_an_accepted_message_or_local_command_enters_the_shared_input_history(page, message, tmp_path):
+    session.set_trust(tmp_path, True)
+    page.eval("api('/api/sessions', {}).then(made => openSession(made.id)).then(() => true)")
+    page.eval("localStorage.removeItem(SENT_KEY);"
+              "window.realEnsure=ensureSession; window.realAPI=api;"
+              "window.permit=false; window.accept=false; window.dispatches=0;"
+              "ensureSession=async()=>permit;"
+              "api=async(path,body)=>{if(!/\\/(message|shell)$/.test(path)) return realAPI(path,body);"
+              "dispatches++; if(!accept)throw Error('not submitted');return {result:'started'}}")
+    try:
+        page.eval(f"input.value={json.dumps(message)}; grow(); send().then(()=>true)")
+        assert page.eval("dispatches===0 && sentElsewhere().length===0")
+        assert page.eval("input.value") == message
+        page.eval("permit=true; send().then(()=>true)")
+        assert page.eval("dispatches===1 && sentElsewhere().length===0")
+        assert page.eval("input.value") == message
+        page.eval("accept=true; send().then(()=>true)")
+        assert page.eval("$('notice').textContent") == ""
+        assert page.eval("[dispatches,input.value]") == [2, ""]
+        assert page.eval("sentElsewhere()") == [message]
+    finally:
+        page.eval("api=realAPI;ensureSession=realEnsure")
+
+
+def test_connection_help_cannot_turn_into_send_between_press_and_release(page):
+    page.eval("view.overview.ready=false; input.value='not submitted'; grow(); hint(); "
+              "window.sends=0; window.origSend=send; send=()=>sends++")
+    try:
+        x, y = page.eval("(()=>{const r=$('send').getBoundingClientRect(); return [r.x+r.width/2,r.y+r.height/2]})()")
+        mouse = {"x": x, "y": y, "button": "left", "clickCount": 1}
+        page.call("Input.dispatchMouseEvent", {**mouse, "type": "mousePressed"})
+        page.eval("view.overview.ready=true; drawSendButton(); hint()")
+        page.call("Input.dispatchMouseEvent", {**mouse, "type": "mouseReleased"})
+        assert page.eval("sends") == 0
+        ui.click(page, "#send")
+        assert page.eval("sends") == 1
+    finally:
+        page.eval("send=origSend")
+
+
+def test_holding_space_on_stop_cannot_submit_a_draft_that_appears_before_key_up(page):
+    page.eval("window.sends=0; window.origSend=send; send=()=>sends++; view.overview.ready=true;"
+              "setState({busy:true,project:null}); $('send').focus()")
+    try:
+        start = {"key": " ", "code": "Space", "windowsVirtualKeyCode": 32}
+        assert page.eval("document.activeElement===$('send') && $('send').classList.contains('stop')")
+        page.call("Input.dispatchKeyEvent", {**start, "type": "keyDown", "text": " "})
+        page.eval("setState(null); input.value='still working'; grow()")
+        page.call("Input.dispatchKeyEvent", {**start, "type": "keyUp"})
+        assert page.eval("sends") == 0
+        assert page.eval("input.value") == "still working"
+        page.eval("$('send').focus()")
+        ui.key(page, " ")
+        assert page.eval("sends") == 1
+    finally:
+        page.eval("send=origSend")
+
+
+def test_translated_composer_updates_when_a_connection_becomes_ready_in_another_window(page):
+    page.eval("window.oldApi=api; window.newReady=false; freehandLanguage('zh');"
+              "api=async (path,body)=>path.startsWith('/api/state')?{...view.overview,ready:newReady}:"
+              "oldApi(path,body); input.value='保持草稿'; grow()")
+    try:
+        page.eval("loadOverview().then(()=>true)")
+        page.wait_for("$('hint').textContent.includes('连接模型后可发送') && $('send').getAttribute('aria-label')==='连接模型'")
+        page.eval("newReady=true; loadOverview().then(()=>true)")
+        page.wait_for("$('hint').textContent.includes('Enter 发送') && $('send').getAttribute('aria-label')==='发送'")
+        assert page.eval("input.value") == "保持草稿"
+    finally:
+        page.eval("api=oldApi; freehandLanguage('en')")

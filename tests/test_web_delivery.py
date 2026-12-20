@@ -230,3 +230,22 @@ def test_next_attachment_follows_the_draft_as_the_first_message_creates_its_sess
         assert not srv.requests
     finally:
         srv.close()
+
+
+def test_a_render_failure_after_acceptance_does_not_offer_to_send_the_same_message_again(daily):
+    page = daily
+    hold_requests(page, "path.endsWith('/message')")
+    page.eval("localStorage.removeItem(SENT_KEY); view.files.push({name:'report.txt',text:'example'});"
+              "drawThumbs(); grow(); void send()")
+    page.wait_for("held.length===1 && !input.value")
+    page.eval("input.value='next question'; grow(); window.originalState=setState;"
+              "setState=()=>{throw Error('test display error')}; held[0].resolve({result:'started'})")
+    try:
+        page.wait_for("!view.sending")
+        assert page.eval("input.value") == "next question"
+        assert page.eval("view.files.length") == 0
+        assert page.eval("sentElsewhere()") == ["Unsent daily draft"]
+        assert "Message accepted" in page.eval("$('notice').textContent")
+        assert page.eval("held.length") == 1
+    finally:
+        page.eval("setState=originalState")
