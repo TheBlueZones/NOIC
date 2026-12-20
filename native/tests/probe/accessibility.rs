@@ -207,8 +207,16 @@ fn modal_search_exposes_its_own_input_and_returns_to_the_labeled_composer() {
     app.home = json!({"ready":true});
     app.draft.text = "Keep me".into();
     let tree = draw(&ctx, &mut app, vec![]);
-    draw(&ctx, &mut app, vec![activate(button(&tree, "搜索对话"))]);
-    let dialog = draw(&ctx, &mut app, vec![]);
+    let first = draw(&ctx, &mut app, vec![activate(button(&tree, "搜索对话"))]);
+    // The search area first sizes itself without accepting input. A queued click from
+    // that frame should not dismiss the dialog once it becomes interactive.
+    let (id, close) = first
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Button && n.label().is_some_and(|label| label.starts_with("关闭搜索")))
+        .unwrap();
+    assert!(close.is_disabled() && !close.supports_action(accesskit::Action::Click));
+    let dialog = draw(&ctx, &mut app, vec![activate(*id)]);
     let field = |tree: &TreeUpdate, label: &str| {
         tree.nodes.iter().any(|(_, node)| {
             matches!(node.role(), Role::TextInput | Role::MultilineTextInput) && node.label() == Some(label)

@@ -40,9 +40,9 @@ impl Controls {
                 match (role.to_string().as_str(), name.to_string().as_str()) {
                     ("AXTextArea" | "AXTextField", "输入消息") => self.composer = true,
                     ("AXTextField", "搜索标题、项目或对话内容") => self.query = true,
-                    ("AXButton", "搜索对话") => self.open = Some(node.retain()),
-                    ("AXButton", "引用全文") => self.quote = Some(node.retain()),
-                    ("AXButton", "移除引用 1") => self.remove = Some(node.retain()),
+                    ("AXButton", "搜索对话") => self.open = actionable(node),
+                    ("AXButton", "引用全文") => self.quote = actionable(node),
+                    ("AXButton", "移除引用 1") => self.remove = actionable(node),
                     ("AXTextArea" | "AXTextField", "回复引用 1") => {
                         assert!(node.respondsToSelector(sel!(isAccessibilityFocused)));
                         // Query the focus flag of our own field, never its contents.
@@ -56,7 +56,7 @@ impl Controls {
                             .and_then(|v| v.downcast::<NSString>().ok())
                             .is_some_and(|v| v.to_string() == "回复已完成");
                     }
-                    ("AXButton", "关闭搜索") => self.close = Some(node.retain()),
+                    ("AXButton", "关闭搜索") => self.close = actionable(node),
                     _ => {}
                 }
             }
@@ -71,6 +71,18 @@ impl Controls {
             }
         }
     }
+}
+
+fn actionable(node: &NSObject) -> Option<Retained<NSObject>> {
+    // AppKit can expose a modal's labels during layout before the controls accept actions.
+    // Wait for the action on a fresh tree, without retaining a disabled element across frames.
+    assert!(node.respondsToSelector(sel!(isAccessibilityEnabled)));
+    assert!(node.respondsToSelector(sel!(isAccessibilitySelectorAllowed:)));
+    // Both NSAccessibility getters return BOOL. Ask about the exact selector used by press().
+    let enabled: bool = unsafe { msg_send![node, isAccessibilityEnabled] };
+    let press = sel!(accessibilityPerformPress);
+    let allowed: bool = unsafe { msg_send![node, isAccessibilitySelectorAllowed: press] };
+    (enabled && allowed).then(|| node.retain())
 }
 
 fn press(node: &NSObject) {
