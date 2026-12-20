@@ -629,6 +629,23 @@ class InputBuffer(Buffer):
 
     _restoring = False
 
+    def reset(self, document: Document | None = None, append_to_history: bool = False) -> None:
+        self._history_restored = False
+        super().reset(document, append_to_history)
+
+    def load_history_if_not_yet_loaded(self) -> None:
+        if not self._history_restored:
+            super().load_history_if_not_yet_loaded()
+
+    def clear_to_history(self) -> None:
+        # Buffer.reset normally waits for the next paint to reload history. An arrow may be in this same key batch.
+        self.history.append_string(self.text)
+        self.reset()
+        entries = self.history.get_strings()
+        self._working_lines.extendleft(reversed(entries))
+        self._history_restored = True
+        self.working_index = len(entries)
+
     def span(self, start: int, end: int) -> tuple[int, int]:
         for token in PLACEHOLDER.finditer(self.text):
             if start == end and token.start() < start < token.end():
@@ -915,8 +932,7 @@ class InputArea:
 
     def clear_input(self) -> None:
         """Esc Esc or Ctrl-C on what is typed: cleared, not lost; ↑ brings it back, as it does a sent message."""
-        self.buffer.history.append_string(self.buffer.text)
-        self.buffer.reset()
+        self.buffer.clear_to_history()
         self.flash("Cleared · ↑ brings it back", 2.0)
 
     def give_back(self, text: str) -> None:

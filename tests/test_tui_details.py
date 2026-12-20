@@ -138,6 +138,29 @@ def test_esc_esc_clears_the_input_and_up_brings_it_back(tmp_path):
         srv.close()
 
 
+def test_clear_and_recall_in_one_key_batch_preserves_order_and_the_new_draft(tmp_path):
+    srv = FakeResponses([])
+    session.save_setting("api_base", srv.url)
+    drv = Driver(session.create(tmp_path, interactive=True), tmp_path)
+    buffer = drv.app.prompt.buffer
+    try:
+        drv.send("first\x03second\x03draft\x1b[A!")
+        wait_until(lambda: buffer.text == "second!", what="the just-cleared entry")
+        drv.send("\x1b[A")
+        wait_until(lambda: buffer.text == "first", what="the entry before it")
+        drv.send("\x1b[B")
+        wait_until(lambda: buffer.text == "second!", what="the edited entry")
+        drv.send("\x1b[B")
+        wait_until(lambda: buffer.text == "draft", what="the draft after history")
+        assert buffer.history.get_strings()[-2:] == ["first", "second"]
+        assert drv.app.turns_started == 0
+    finally:
+        drv.send("\x05\x15")
+        wait_until(lambda: not buffer.text)
+        drv.quit()
+        srv.close()
+
+
 def test_messages_a_stop_left_unsent_go_back_into_the_input_before_what_is_typed(tmp_path):
     srv = FakeResponses([[call("bash", 1, command="echo $$ > pid; sleep 30")]])
     try:
