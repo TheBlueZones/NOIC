@@ -9,6 +9,7 @@ moves back.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import textwrap
@@ -16,7 +17,7 @@ import threading
 import time
 from typing import Any, Callable, Protocol
 
-from prompt_toolkit.application import Application
+from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.clipboard import ClipboardData
 from prompt_toolkit.document import Document
@@ -734,6 +735,13 @@ class InputBuffer(Buffer):
         return deleted
 
 
+@Condition
+def _editing_tokens() -> bool:
+    # The Vi operator decorator caches filters globally. A closure here would retain every prompt and its session.
+    buffer = get_app().current_buffer
+    return isinstance(buffer, InputBuffer) and bool(PLACEHOLDER.search(buffer.text))
+
+
 class InputArea:
     """One Application, run once per message: `read()` returns the text when Enter sends it."""
 
@@ -762,7 +770,7 @@ class InputArea:
         self.app = Application(layout=Layout(self._layout() if log is None else HSplit([log.window(), self._layout()]),
                                              focused_element=self.input_window),
                                key_bindings=self._bindings(), style=style, erase_when_done=log is None,
-                               full_screen=log is not None, refresh_interval=0.12, input=input, output=output,
+                               full_screen=log is not None, input=input, output=output,
                                mouse_support=Condition(lambda: log is not None and mouse_capture[0]),
                                editing_mode=EditingMode.VI if vim else EditingMode.EMACS)
         if log is not None:
@@ -774,16 +782,12 @@ class InputArea:
             log.on_copy = copied
         self.app.ttimeoutlen = 0.1            # a lone Esc acts at once; Esc then Enter still adds a line
         self.app.timeoutlen = 0.15            # (Esc is also the start of Esc-Enter: wait for that only briefly)
-        threading.Thread(target=self._animate, daemon=True).start()
 
-    def _animate(self) -> None:
-        """While the model works the activity line's light moves: redraw it often enough to look smooth."""
+    async def _animate(self) -> None:
+        """Keep the footer current and animate the activity line while the model works."""
         while True:
-            if self.host.busy and self.app.is_running:
-                self.app.invalidate()
-                time.sleep(1 / 30)
-            else:
-                time.sleep(0.1)
+            await asyncio.sleep(1 / 30 if self.host.busy else 0.12)
+            self.app.invalidate()
 
     # ---- state ------------------------------------------------------------------------------------------------- #
     def read(self, prefill: str = "") -> str:
@@ -794,7 +798,8 @@ class InputArea:
             self.end_find()
         if self.log is not None:
             self.log.offset = 0                # back to the newest output
-        return self.app.run()
+        # Each read owns a different loop. Let the application cancel its redraws before that loop closes.
+        return self.app.run(pre_run=lambda: self.app.create_background_task(self._animate()))
 
     @property
     def vim(self) -> bool:
@@ -983,9 +988,8 @@ class InputArea:
 
         def token_operator(action: str, registered: bool) -> None:
             keys = ('"', Keys.Any, action) if registered else (action,)
-            tokens = typing & Condition(lambda: bool(PLACEHOLDER.search(self.buffer.text)))
 
-            @operator(*keys, filter=tokens)
+            @operator(*keys, filter=_editing_tokens)
             def apply(event: Any, text_object: Any, register: str | None = None) -> None:
                 # Vi builds its own selection instead of calling Buffer.cut_selection.
                 start, end = text_object.operator_range(self.buffer.document)
@@ -1007,7 +1011,7 @@ class InputArea:
                     event.app.vi_state.input_mode = InputMode.INSERT
 
             if registered:
-                @kb.add(*keys, filter=tokens & vi_navigation_mode & ~vi_waiting_for_text_object_mode)
+                @kb.add(*keys, filter=_editing_tokens & vi_navigation_mode & ~vi_waiting_for_text_object_mode)
                 def begin(event: Any) -> None:
                     # The following motion has a different key sequence; keep the chosen register here.
                     name = event.key_sequence[1].data

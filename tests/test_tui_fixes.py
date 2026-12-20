@@ -3,11 +3,13 @@ that say why and how long, a resumed session that reads as it did live, and the 
 agents have (/fork, vim keys, search, /resume across folders, commands of your own)."""
 from __future__ import annotations
 
+import gc
 import io
 import json
 import os
 import threading
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -139,6 +141,34 @@ def test_your_own_command_streams_its_output_to_the_screen(tmp_path):
 
 
 # ---- 2. a question open while the model works ---------------------------------------------------------------------- #
+def test_repeated_reads_keep_animating_and_release_the_prompt_when_closed():
+    with create_pipe_input() as inp:
+        client = host(footer_parts=lambda: ("m", None, ""))
+        area = tui.InputArea(client, commands={}, files=None, history=InMemoryHistory(),
+                             style=style.pt_style(DARK), input=inp, output=Sized(100))
+        released = weakref.ref(area)
+        draws = []
+
+        def on_render(app):
+            if app.is_done:
+                return
+            draws.append(threading.get_ident())
+            if len(draws) == 1:
+                app.loop.call_later(5, lambda: app.exit(result="missing refresh"))
+            if len(draws) == 3:
+                inp.send_text("\r")
+
+        area.app.after_render += on_render
+        for working in (True, False, True):
+            client.busy = working
+            draws.clear()
+            assert area.read("draft") == "draft"
+            assert len(draws) >= 3 and set(draws) == {threading.get_ident()}
+        del area
+    gc.collect()
+    assert released() is None
+
+
 def test_a_picker_open_during_a_turn_is_drawn_again_as_the_log_grows(tmp_path, monkeypatch):
     srv, drv = started(tmp_path, [[call("bash", 1, command="echo $$ > pid; sleep 3")], [say("done")]])
     try:
