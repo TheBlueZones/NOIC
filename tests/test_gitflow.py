@@ -211,3 +211,47 @@ def test_push_rejects_leading_dash_branch_name(client):
     assert status == 400 and "Invalid branch name" in data["error"]
     assert not (cwd / "PWNED_BY_GITFLOW_PUSH").exists()
 
+
+
+@pytest.mark.parametrize("action", ["undo", "revert-files"])
+def test_a_new_checkpoint_cannot_be_reverted_with_an_older_confirmation(client, action):
+    sid = create(client)
+    c = client.hub.controller(sid)
+    path = c.cwd / "doc.txt"
+    path.write_text("before")
+    first = c.snaps.checkpoint("first")
+    path.write_text("reviewed")
+    c.report_changes(first)
+    change = client.request(f"/api/sessions/{sid}/changes")[1]
+    review = {k: change[k] for k in ("commit", "to")}
+    next_turn = c.snaps.checkpoint("next")
+    path.write_text("later")
+    c.report_changes(next_turn)
+    before = c.snaps.entries()
+    endpoint = f"/api/sessions/{sid}/{action}"
+    status, data = client.request(endpoint, {"paths": [path.name], "review": review})
+    assert status == 409 and "changed since" in data["error"]
+    assert path.read_text() == "later" and c.snaps.entries() == before and not c.agent.notes
+    assert client.request(endpoint, {"paths": [path.name], "review": {"commit": "invalid"}})[0] == 400
+
+
+def test_selective_revert_rechecks_all_reviewed_paths_and_ignores_unrelated_edits(client):
+    sid = create(client)
+    c = client.hub.controller(sid)
+    paths = ["[header].txt", "文档.md"]
+    for name in paths:
+        (c.cwd / name).write_text("before")
+    first = c.snaps.checkpoint("first")
+    for name in paths:
+        (c.cwd / name).write_text("reviewed")
+    c.report_changes(first)
+    change = client.request(f"/api/sessions/{sid}/changes")[1]
+    review = {k: change[k] for k in ("commit", "to")}
+    (c.cwd / "文档.md").write_text("updated while the question was open")
+    endpoint = f"/api/sessions/{sid}/revert-files"
+    status, data = client.request(endpoint, {"paths": paths, "review": review})
+    assert status == 409 and "changed since" in data["error"]
+    assert (c.cwd / paths[0]).read_text() == "reviewed" and not c.agent.notes
+    assert client.request(endpoint, {"paths": [paths[0]], "review": review})[0] == 200
+    assert (c.cwd / paths[0]).read_text() == "before"
+    assert (c.cwd / "文档.md").read_text() == "updated while the question was open"

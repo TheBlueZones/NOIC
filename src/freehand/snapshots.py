@@ -40,6 +40,7 @@ GIT = ("git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false")   # pa
 IDENTITY = ["-c", "user.name=freehand", "-c", "user.email=freehand@localhost", "-c", "commit.gpgsign=false"]
 
 
+CHANGED = "The files or checkpoint changed since this review. Refresh the changes and review them again."
 OVERLAP = ("Another session overlapped this turn in the same folder. Authorship is ambiguous. "
            "Review the diff and restore individual changes in Git, or use separate worktrees for parallel work.")
 MISSING_TIMES = ("The snapshot timing index is unavailable. File authorship cannot be established. "
@@ -524,10 +525,22 @@ class Snapshots:
     def changes_since(self, commit: str) -> list[tuple[str, str]]:
         """(status, path) for every file that differs between *commit* and the files now: A added, M modified,
         D deleted since the checkpoint."""
+        return self.review_changes(commit)[1]
+
+    def review_changes(self, commit: str) -> tuple[str, list[tuple[str, str]]]:
         now = self._commit("now")
         out = self._git("diff", "--name-status", "--no-renames", "-z", commit, now)
-        parts = [p for p in out.split("\0") if p]
-        return [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+        return now, self._pairs(out)
+
+    def _verify_review(self, review: tuple[str, str], now: str, paths: list[str] | None = None) -> None:
+        entries = self.entries(strict=True)
+        if not entries or entries[-1]["commit"] != review[0]:
+            raise SnapshotError(CHANGED)
+        # Check every selected path before the first write. Unrelated files may have changed in the meantime.
+        for i in range(0, len(paths) if paths else 1, 200):
+            args = [f":(literal){p}" for p in paths[i:i + 200]] if paths else []
+            if self._git("diff", "--name-only", "--no-renames", "-z", review[1], now, "--", *args, limit=1):
+                raise SnapshotError(CHANGED)
 
     def diff(self, commit: str, to: str | None = None, max_chars: int = git_output.PATCH_CHARS,
              path: str = "", paths: list[str] | None = None) -> dict[str, Any]:
@@ -556,8 +569,8 @@ class Snapshots:
         parts = [p for p in out.split("\0") if p]
         return [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
-    def undo(self, require_end: bool = False,
-             force: bool = False) -> tuple[dict[str, Any], list[tuple[str, str]]] | None:
+    def undo(self, require_end: bool = False, force: bool = False,
+             review: tuple[str, str] | None = None) -> tuple[dict[str, Any], list[tuple[str, str]]] | None:
         """Take back the last turn's edits and drop its checkpoint. Returns (checkpoint, changes), or None."""
         with self._locked():
             entries = self.entries(strict=True)
@@ -568,11 +581,14 @@ class Snapshots:
             if require_end and planned is None:
                 raise SnapshotError("This checkpoint has no recorded turn end. Its authorship cannot be established; "
                                     "inspect the diff and restore individual files in Git instead.")
-            changes = self._restore(last["commit"]) if planned is None else self._apply(*planned, force=force)
+            changes = self._restore_reviewed(last["commit"], planned, force, review)
             self._save(entries[:-1])
         return last, changes
 
     def preview_restore_to(self, commit: str) -> list[dict[str, Any]]:
+        return self.review_restore_to(commit)["files"]
+
+    def review_restore_to(self, commit: str) -> dict[str, Any]:
         """What rewinding to *commit* would do to each file, without doing it: its status and line counts, and
         whether someone else's change in it is "kept" or in "conflict" with the turns' own edits."""
         with self._locked():
@@ -598,9 +614,21 @@ class Snapshots:
                 elif path in stats:
                     row.update({k: stats[path][k] for k in ("binary", "added", "deleted")})
                 files.append(row)
-            return files
+            return {"files": files, "review": {"commit": entries[-1]["commit"], "to": now}}
 
-    def restore_to(self, commit: str, require_end: bool = False, force: bool = False) -> list[tuple[str, str]]:
+    def _restore_reviewed(self, commit: str, plan: tuple[str, list[tuple[str, str, Any, str]]] | None,
+                          force: bool, review: tuple[str, str] | None) -> list[tuple[str, str]]:
+        if plan is None:
+            now, changes = self.review_changes(commit)
+            if review:
+                self._verify_review(review, now)
+            return self._restore(commit, changes)
+        if review:
+            self._verify_review(review, plan[0])
+        return self._apply(*plan, force=force)
+
+    def restore_to(self, commit: str, require_end: bool = False, force: bool = False,
+                   review: tuple[str, str] | None = None) -> list[tuple[str, str]]:
         """Rewind: take back the edits of the turns from *commit* on, which and the later checkpoints are dropped.
         A change someone else made to the same lines stops it (SnapshotConflict) unless *force*; the files as they
         were are then in `overwritten` for restore_paths()."""
@@ -610,7 +638,7 @@ class Snapshots:
             planned = self.plan(entries[at:])
             if require_end and planned is None:
                 raise SnapshotError("These checkpoints have no recorded turn end. Use Git to restore reviewed files.")
-            changes = self._restore(commit) if planned is None else self._apply(*planned, force=force)
+            changes = self._restore_reviewed(commit, planned, force, review)
             self._save(entries[:at])
         return changes
 
@@ -643,11 +671,15 @@ class Snapshots:
         self.overwritten = (now, conflicts) if conflicts else None
         return changes
 
-    def restore_paths(self, commit: str, paths: list[str]) -> list[tuple[str, str]]:
+    def restore_paths(self, commit: str, paths: list[str],
+                      review: tuple[str, str] | None = None) -> list[tuple[str, str]]:
         """Put back only *paths*, of the files that changed since *commit*; the checkpoint stays."""
         wanted = set(paths)
         with self._locked():
-            return self._restore(commit, [c for c in self.changes_since(commit) if c[1] in wanted])
+            now, changes = self.review_changes(commit)
+            if review:
+                self._verify_review(review, now, paths)
+            return self._restore(commit, [c for c in changes if c[1] in wanted])
 
     def restore(self, commit: str) -> list[tuple[str, str]]:
         """Put back every file that changed since *commit*. Returns those changes."""

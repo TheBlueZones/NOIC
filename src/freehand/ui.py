@@ -2167,9 +2167,13 @@ class Interactive:
         text = shown[pick]["text"]
         cut = self.cut_point(record, text, sum(1 for f in firsts[:pick] if f == firsts[pick]))
         changes: list[tuple[str, str]] = []
+        review = None
         if record and record.get("commit") and not self.snaps.disabled:
             try:
-                changes = self.snaps.changes_since(record["commit"])
+                latest = self.snaps.entries(strict=True)
+                now, changes = self.snaps.review_changes(record["commit"])
+                if latest:
+                    review = (latest[-1]["commit"], now)
             except SnapshotError:
                 changes = []
         files = f"{len(changes)} file{'s' * (len(changes) != 1)}"
@@ -2190,11 +2194,11 @@ class Interactive:
         if "code" in what and record:
             try:
                 try:
-                    self.snaps.restore_to(record["commit"])
+                    self.snaps.restore_to(record["commit"], review=review)
                 except SnapshotConflict as exc:
                     if not self.overwrite_ok(exc):
                         return
-                    self.snaps.restore_to(record["commit"], force=True)
+                    self.snaps.restore_to(record["commit"], force=True, review=review)
             except SnapshotError as exc:
                 self.say(f"The files could not be restored: {exc}", "err")
                 return
@@ -2280,7 +2284,12 @@ class Interactive:
             self.say("Nothing to undo in this session.", "dim")
             return
         last = entries[-1]
-        changes = self.snaps.changes_since(last["commit"])
+        try:
+            now, changes = self.snaps.review_changes(last["commit"])
+        except SnapshotError as exc:
+            self.say(f"The files could not be reviewed: {exc}", "err")
+            return
+        review = (last["commit"], now)
         if not changes:
             self.snaps._save(entries[:-1])
             self.say(f"No file changes since before “{label_text(last)}”. /undo again to go further back.", "dim")
@@ -2300,11 +2309,11 @@ class Interactive:
             return
         try:
             try:
-                _, done = self.snaps.undo() or (None, [])
+                _, done = self.snaps.undo(review=review) or (None, [])
             except SnapshotConflict as exc:
                 if not self.overwrite_ok(exc):
                     return
-                _, done = self.snaps.undo(force=True) or (None, [])
+                _, done = self.snaps.undo(force=True, review=review) or (None, [])
         except SnapshotError as exc:
             self.say(f"The files could not be restored: {exc}", "err")
             return

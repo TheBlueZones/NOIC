@@ -248,6 +248,9 @@
   };
   // strings with a number or a name in them
   const patterns = [
+    [new RegExp("^(?:The files could not be restored: )?The files or checkpoint changed since this review\\. "
+      + "Refresh the changes and review them again\\.$"),
+    "文件或检查点已更新，未执行还原。请刷新改动并重新核对。"],
     [new RegExp("^(?:The files could not be restored: )?Cannot replace ([\\s\\S]+): "
       + "the path is outside the restore selection\\. No files were changed; checkpoints were kept\\. "
       + "Move it aside first\\.$"),

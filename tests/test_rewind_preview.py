@@ -127,3 +127,23 @@ def test_preview_reports_missing_unfinished_and_busy_checkpoints(project):
         other.busy = False
     c.save_messages([])
     assert 'No saved file checkpoint' in preview(project, c)['off']
+
+
+def test_a_late_forced_rewind_cannot_erase_an_edit_after_review(project):
+    c = conversation(project)
+    file = c.cwd / "changed.txt"
+    file.write_text("original")
+    commit = message(c, "Change a file")
+    file.write_text("changed")
+    finish(c, commit)
+    file.write_text("private")
+    data = preview(project, c)
+    assert data["files"][0]["conflict"]
+    file.write_text("newer private changes")
+    saved = c.messages(), c.snaps.entries()
+    status, result = project.request(f"/api/sessions/{c.dir.name}/rewind", {
+        "n": 0, "what": "both", "force": True, "review": data.get("review"),
+    })
+    assert status == 409 and "changed since" in result["error"]
+    assert file.read_text() == "newer private changes" and (c.messages(), c.snaps.entries()) == saved
+    assert c.snaps.overwritten is None and not c.agent.notes

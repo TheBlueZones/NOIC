@@ -113,7 +113,60 @@ def test_file_recovery_explains_unreviewed_edits_in_chinese(project, chrome_page
     click(page, ".undo-these")
     page.wait_for("dialog.open && Boolean(dialog.querySelector('.row button:last-child'))")
     click(page, "#dialog .row button:last-child")
-    page.wait_for("!dialog.open && document.querySelector('#notice').textContent.length > 5")
-    assert warning in page.eval("document.querySelector('#notice').textContent")
+    page.wait_for(f"!dialog.open && $('notice').textContent.includes({json.dumps(warning)})")
     assert contents(c.cwd) == before and c.snaps.entries() == entries
     assert not page.exceptions
+
+
+@pytest.mark.parametrize("action", ["undo", "one"])
+def test_a_stale_file_prompt_cannot_change_a_newer_version(project, chrome_page, action):
+    from test_rewind_preview import conversation, message
+    c, page = conversation(project), chrome_page
+    file = c.cwd / "doc.txt"
+    file.write_text("original")
+    first = message(c, "调整说明")
+    file.write_text("reviewed")
+    c.report_changes(first)
+    c.mine()
+    start(page, project, c.dir.name)
+    page.wait_for("view.stream?.readyState === EventSource.OPEN && sessionReady === null")
+    set_language(page, "zh")
+    open_changes(page)
+    click(page, ".undo-these" if action == "undo" else '.d-file[data-path="doc.txt"] .d-tools .danger')
+    page.wait_for("dialog.open && Boolean(dialog.querySelector('.row button:last-child'))")
+    if action == "undo":
+        later = c.snaps.checkpoint("同一会话里的下一轮")
+    file.write_text("from another editor")
+    if action == "undo":
+        c.report_changes(later)
+    before = c.snaps.entries()
+    click(page, "#dialog .row button:last-child")
+    page.wait_for("!dialog.open && $('notice').textContent.includes('重新核对')")
+    assert file.read_text() == "from another editor" and c.snaps.entries() == before
+    assert not c.agent.notes and not page.exceptions
+
+
+def test_a_rewind_conflict_cannot_be_forced_after_the_file_changed_again(project, chrome_page):
+    from test_rewind_preview import conversation, message
+    c, page = conversation(project), chrome_page
+    file = c.cwd / "draft.md"
+    file.write_text("original\n")
+    first = message(c, "修改草稿")
+    file.write_text("first change\n")
+    c.report_changes(first)
+    c.mine()
+    file.write_text("second change\n")
+    start(page, project, c.dir.name)
+    page.wait_for("view.stream?.readyState === EventSource.OPEN && sessionReady === null && "
+                  "Boolean(document.querySelector('.you .back'))")
+    set_language(page, "zh")
+    page.eval("document.querySelector('.you .back').focus()")
+    click(page, ".you .back")
+    page.wait_for("Boolean(dialog.querySelector('.rewind-conflict')) && "
+                  "!dialog.querySelector('.rewind-confirm').disabled")
+    file.write_text("third change\n")
+    before = c.messages(), c.snaps.entries()
+    click(page, ".rewind-confirm")
+    page.wait_for("!dialog.open && $('notice').textContent.includes('重新核对')")
+    assert file.read_text() == "third change\n"
+    assert (c.messages(), c.snaps.entries()) == before and not page.exceptions

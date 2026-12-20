@@ -24,7 +24,7 @@ from freehand import attachments, export, hooks, inputs, session, ui
 from freehand.checks import Checks
 from freehand.runtime.agent import Agent, Cancelled, PendingMessage, SessionBusy, image_part
 from freehand.session_watch import watch
-from freehand.snapshots import SnapshotError, Snapshots
+from freehand.snapshots import CHANGED, SnapshotError, Snapshots
 from freehand.suggestions import Suggestions
 
 try:
@@ -1003,7 +1003,7 @@ class Controller:
                                "here. The Git panel still shows the folder's uncommitted changes.",
                                detail=str(exc)) from None
 
-    def undo(self) -> dict[str, Any]:
+    def undo(self, review: tuple[str, str] | None = None) -> dict[str, Any]:
         """Put the files back as they were before the person's last message; the model is told with the next one."""
         self.idle()
         self.invalidate_suggestion()
@@ -1014,7 +1014,7 @@ class Controller:
         if not entries:
             raise ControlError("Nothing to undo in this session.")
         try:
-            last, done = self.snaps.undo(require_end=True) or (entries[-1], [])
+            last, done = self.snaps.undo(require_end=True, review=review) or (entries[-1], [])
         except SnapshotError as exc:
             raise ControlError(f"The files could not be restored: {exc}") from None
         if done:
@@ -1023,7 +1023,7 @@ class Controller:
                                     f"“{last['label']}”; these files are back to their earlier state: {files}.")
         return {"label": last["label"], "files": [{"status": s, "path": p} for s, p in done]}
 
-    def revert_files(self, paths: list[str]) -> dict[str, Any]:
+    def revert_files(self, paths: list[str], review: tuple[str, str] | None = None) -> dict[str, Any]:
         """Put some of the files back as they were before the person's last message (a part of undo()); the model
         is told with the next message, in the words undo uses."""
         self.idle()
@@ -1036,7 +1036,7 @@ class Controller:
             raise ControlError("There is no checkpoint to put these files back to.")
         last = entries[-1]
         try:
-            done = self.snaps.restore_paths(last["commit"], paths)
+            done = self.snaps.restore_paths(last["commit"], paths, review=review)
         except SnapshotError as exc:
             raise ControlError(f"The files could not be restored: {exc}") from None
         if done:
@@ -1068,11 +1068,11 @@ class Controller:
         if self.snaps.disabled or not record or not record.get("commit"):
             return {"files": [], "off": self.snaps.disabled or "No saved file checkpoint for this message."}
         try:
-            return {"files": self.snaps.preview_restore_to(record["commit"])}
+            return self.snaps.review_restore_to(record["commit"])
         except SnapshotError as exc:
             return {"files": [], "off": str(exc)}
 
-    def rewind(self, n: int, what: str, force: bool = False) -> dict[str, Any]:
+    def rewind(self, n: int, what: str, force: bool = False, review: tuple[str, str] | None = None) -> dict[str, Any]:
         """Back to before the person's message number *n*: the "conversation", the "code", or "both". Returns the
         message's text, for the input, and the files whose changes by someone else *force* overwrote (put_back()
         restores them). The notes to the model are the terminal interface's."""
@@ -1097,6 +1097,8 @@ class Controller:
         code, talk = what in ("code", "both"), what in ("conversation", "both")
         if talk and cut is None:
             raise ControlError("A context edit took this message out of the transcript; only the files can go back.")
+        if code and review and not changes:
+            raise ControlError(CHANGED)
         if code and not talk and not changes:
             raise ControlError("The files have not changed since this message.")
         more = f" and {len(changes) - 20} more" if len(changes) > 20 else ""
@@ -1104,7 +1106,7 @@ class Controller:
         overwritten: list[str] = []
         if code and record and changes:
             try:
-                changes = self.snaps.restore_to(record["commit"], require_end=True, force=force)
+                changes = self.snaps.restore_to(record["commit"], require_end=True, force=force, review=review)
                 overwritten = self.snaps.overwritten[1] if self.snaps.overwritten else []
                 more = f" and {len(changes) - 20} more" if len(changes) > 20 else ""
                 listing = ", ".join(p for _, p in changes[:20]) + more
