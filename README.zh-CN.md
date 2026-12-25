@@ -90,6 +90,14 @@ Apple Silicon（Apple 芯片）版需要 macOS 13 或更高版本。GitHub 预�
   要保留附件、引用或工作台里未保存的编辑，可到 **设置 → 草稿 → 完整副本** 手动确认。
   副本同样是明文，保留到手动删除。关闭 **本机保存文字草稿** 会停止读写，已存文件保留。
 
+## 仓库中的项目
+
+| 项目 | 目录 | 说明 |
+| --- | --- | --- |
+| NOIC | `src/`、`native/`、`desktop/`、[`idea-plugin/`](idea-plugin/README.md) | 终端 CLI、Web、Mac 原生端、Electron 与 IDEA 插件 |
+| [Noic IDEA Java 专用版](noic-idea/README.zh-CN.md) | `noic-idea/` | 基于 OpenIDEA 的 Java 专用 IDE 与 CLI |
+| [Call Chain Viewer](call-chain-viewer/README.md) | `call-chain-viewer/` | 本地优先的 JACG Java 调用链与影响面查看工具 |
+
 ## 继续了解
 
 其他语言的快速入门 · [Español](README.es.md) · [Français](README.fr.md) · [日本語](README.ja.md) ·

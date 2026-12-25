@@ -1,0 +1,52 @@
+{
+  "kind": "behavior_model",
+  "schemaVersion": 1,
+  "id": "behavior:order-processing",
+  "snapshotId": "snapshot:order-processing",
+  "semanticRevision": "BASE",
+  "entryMethodId": "method:order-controller:create",
+  "methods": [
+    {
+      "id": "behavior-method:controller:create",
+      "methodId": "method:order-controller:create",
+      "parameterNames": ["orderId"],
+      "body": [
+        {
+          "id": "statement:controller:call-service",
+          "kind": "CALL",
+          "controlNodeId": "node:controller:call",
+          "callSiteId": "call:order-service:create",
+          "args": [{"kind": "INPUT", "name": "orderId"}],
+          "assignTo": "result",
+          "dispatch": {
+            "kind": "INTERNAL",
+            "relationId": "relation:order-service:create",
+            "targetMethodId": "method:order-service:create"
+          }
+        },
+        {
+          "id": "statement:controller:return",
+          "kind": "RETURN",
+          "controlNodeId": "node:controller:return",
+          "value": {"kind": "LOCAL", "name": "result"}
+        }
+      ]
+    },
+    {
+      "id": "behavior-method:service:create",
+      "methodId": "method:order-service:create",
+      "parameterNames": ["orderId"],
+      "body": [
+        {
+          "id": "statement:service:return",
+          "kind": "RETURN",
+          "controlNodeId": "node:service:return",
+          "value": {
+            "kind": "LITERAL",
+            "value": {"status": "accepted", "reference": "SYNTHETIC-ORDER"}
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+[
+  {
+    "kind": "scenario",
+    "id": "scenario:accepted-order",
+    "snapshotId": "snapshot:order-processing",
+    "behaviorModelId": "behavior:order-processing",
+    "name": "Synthetic accepted order",
+    "inputs": {"orderId": "DEMO-001"},
+    "branchOverrides": [],
+    "stubIds": [],
+    "limits": {
+      "maxSteps": 100,
+      "maxLoopIterations": 10,
+      "maxCallDepth": 10,
+      "maxEvents": 200,
+      "maxOutputBytes": 65536
+    }
+  }
+]

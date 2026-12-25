@@ -1,0 +1,135 @@
+{
+  "kind": "analysis_snapshot",
+  "schemaVersion": 1,
+  "id": "snapshot:order-processing",
+  "analysisUnits": [
+    {
+      "id": "unit:sample-order-service",
+      "name": "sample-order-service",
+      "revision": "synthetic-v1"
+    }
+  ],
+  "methods": [
+    {
+      "id": "method:order-controller:create",
+      "analysisUnitId": "unit:sample-order-service",
+      "ownerClassFqn": "com.example.orders.api.OrderController",
+      "methodName": "createOrder",
+      "normalizedJvmDescriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+      "controlFlowGraphId": "cfg:order-controller:create",
+      "origin": "SOURCE_FACT",
+      "confidence": 1,
+      "evidenceIds": ["evidence:controller"]
+    },
+    {
+      "id": "method:order-service:create",
+      "analysisUnitId": "unit:sample-order-service",
+      "ownerClassFqn": "com.example.orders.service.OrderService",
+      "methodName": "createOrder",
+      "normalizedJvmDescriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+      "controlFlowGraphId": "cfg:order-service:create",
+      "origin": "SOURCE_FACT",
+      "confidence": 1,
+      "evidenceIds": ["evidence:service"]
+    }
+  ],
+  "callSites": [
+    {
+      "id": "call:order-service:create",
+      "callerMethodId": "method:order-controller:create",
+      "ordinal": 0,
+      "invocationKind": "VIRTUAL",
+      "declaredOwnerFqn": "com.example.orders.service.OrderService",
+      "methodName": "createOrder",
+      "normalizedJvmDescriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+      "origin": "SOURCE_FACT",
+      "confidence": 1,
+      "evidenceIds": ["evidence:call"]
+    }
+  ],
+  "relations": [
+    {
+      "id": "relation:order-service:create",
+      "status": "CONFIRMED",
+      "callSiteId": "call:order-service:create",
+      "targetMethodId": "method:order-service:create",
+      "origin": "STATIC_INFERENCE",
+      "confidence": 1,
+      "evidenceIds": ["evidence:call"]
+    }
+  ],
+  "evidence": [
+    {
+      "kind": "SOURCE_SPAN",
+      "id": "evidence:controller",
+      "origin": "SOURCE_FACT",
+      "span": {
+        "analysisUnitId": "unit:sample-order-service",
+        "relativePath": "src/main/java/com/example/orders/api/OrderController.java",
+        "startLine": 10,
+        "startColumn": 1,
+        "endLine": 14,
+        "endColumn": 2
+      }
+    },
+    {
+      "kind": "SOURCE_SPAN",
+      "id": "evidence:service",
+      "origin": "SOURCE_FACT",
+      "span": {
+        "analysisUnitId": "unit:sample-order-service",
+        "relativePath": "src/main/java/com/example/orders/service/OrderService.java",
+        "startLine": 8,
+        "startColumn": 1,
+        "endLine": 13,
+        "endColumn": 2
+      }
+    },
+    {
+      "kind": "STATIC_RULE",
+      "id": "evidence:call",
+      "origin": "STATIC_INFERENCE",
+      "ruleId": "synthetic-direct-call",
+      "inputEvidenceIds": ["evidence:controller", "evidence:service"]
+    }
+  ],
+  "controlFlowGraphs": [
+    {
+      "id": "cfg:order-controller:create",
+      "methodId": "method:order-controller:create",
+      "entryNodeId": "node:controller:entry",
+      "exitNodeId": "node:controller:exit",
+      "nodes": [
+        {"id": "node:controller:entry", "kind": "ENTRY", "ordinal": 0, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:controller"]},
+        {"id": "node:controller:call", "kind": "CALL", "ordinal": 1, "callSiteId": "call:order-service:create", "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:call"]},
+        {"id": "node:controller:return", "kind": "RETURN", "ordinal": 2, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:controller"]},
+        {"id": "node:controller:exit", "kind": "EXIT", "ordinal": 3, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:controller"]}
+      ],
+      "edges": [
+        {"id": "edge:controller:entry-call", "kind": "NEXT", "fromNodeId": "node:controller:entry", "toNodeId": "node:controller:call", "ordinal": 0, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:controller"]},
+        {"id": "edge:controller:call-return", "kind": "NEXT", "fromNodeId": "node:controller:call", "toNodeId": "node:controller:return", "ordinal": 1, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:controller"]},
+        {"id": "edge:controller:return-exit", "kind": "RETURN", "fromNodeId": "node:controller:return", "toNodeId": "node:controller:exit", "ordinal": 2, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:controller"]}
+      ]
+    },
+    {
+      "id": "cfg:order-service:create",
+      "methodId": "method:order-service:create",
+      "entryNodeId": "node:service:entry",
+      "exitNodeId": "node:service:exit",
+      "nodes": [
+        {"id": "node:service:entry", "kind": "ENTRY", "ordinal": 0, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:service"]},
+        {"id": "node:service:return", "kind": "RETURN", "ordinal": 1, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:service"]},
+        {"id": "node:service:exit", "kind": "EXIT", "ordinal": 2, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:service"]}
+      ],
+      "edges": [
+        {"id": "edge:service:entry-return", "kind": "NEXT", "fromNodeId": "node:service:entry", "toNodeId": "node:service:return", "ordinal": 0, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:service"]},
+        {"id": "edge:service:return-exit", "kind": "RETURN", "fromNodeId": "node:service:return", "toNodeId": "node:service:exit", "ordinal": 1, "origin": "SOURCE_FACT", "confidence": 1, "evidenceIds": ["evidence:service"]}
+      ]
+    }
+  ],
+  "unresolvedLinks": [],
+  "completeness": {
+    "complete": true,
+    "truncations": []
+  }
+}
