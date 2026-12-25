@@ -1,0 +1,33 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "OpenIDEA",
+        "width": 1440,
+        "height": 900,
+        "center": true,
+        "minWidth": 400,
+        "minHeight": 500,
+        "decorations": false,
+        "backgroundColor": "#E9EAEE",
+        "dragDropEnabled": true
+      }
+    ]
+  },
+  "bundle": {
+    "windows": {
+      "wix": {
+        "fragmentPaths": ["windows/update-relaunch.wxs"],
+        "componentGroupRefs": ["OpenIdeaUpdateRelaunch"]
+      },
+      "nsis": {
+        "installMode": "both",
+        "template": "windows/installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+id = "html"
+name = "HTML"
+formatter = { tool = "prettier", parser = "html", range = false }
+extensions = ["html", "htm", "xhtml", "shtml", "html.tmpl"]
+first-line = "^\\s*<!(?i:doctype)\\s+html"
+block-comment = ["<!--", "-->"]
+indent = { tab-size = 2, insert-spaces = true }
+ui-mode = "HTML"
+tree-sitter = "html"
+
+# Rainbow brackets › angle: editor syntax nodes of markup tags, whose `<` `>` pair up.
+[rainbow-brackets]
+tags = ["OpenTag", "CloseTag", "SelfClosingTag"]
+
+# Spring MVC projects: Thymeleaf templates, with `th:*` attribute values
+# highlighted as Thymeleaf expressions.
+[[framework-ui-modes]]
+ui-mode = "Thymeleaf"
+root-markers = ["src/main/resources/templates"]
