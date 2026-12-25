@@ -96,6 +96,14 @@ one-line prompt. It uses account quota and excludes your project, conversations 
   Drafts are unencrypted. Manual copies remain until you delete them. Turning off **本机保存文字草稿**
   stops future reads and writes and leaves existing files in place.
 
+## Projects in this repository
+
+| Project | Path | Purpose |
+| --- | --- | --- |
+| NOIC | `src/`, `native/`, `desktop/` | CLI, Web, [Mac app](native/README.md) and [Electron](desktop/README.md) |
+| [NOIC · IDEA plugin](idea-plugin/README.md) | `idea-plugin/` | IntelliJ IDEA plugin linking worktrees and NOIC sessions |
+| [Call Chain Viewer](call-chain-viewer/README.md) | `call-chain-viewer/` | Local web viewer for JACG Java call chains |
+
 ## More
 
 Quick starts in [Español](README.es.md) · [Français](README.fr.md) · [日本語](README.ja.md) ·
