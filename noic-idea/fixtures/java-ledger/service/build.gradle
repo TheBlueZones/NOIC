@@ -1,0 +1,11 @@
+plugins { id 'application' }
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+application { mainClass = 'dev.noic.ledger.Checkout' }
+dependencies {
+    implementation project(':model')
+    implementation 'org.springframework:spring-context:6.2.13'
+    implementation 'org.mybatis:mybatis:3.5.19'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'
+    testImplementation 'com.h2database:h2:2.3.232'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.3'
+}

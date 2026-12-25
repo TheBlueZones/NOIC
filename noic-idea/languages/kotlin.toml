@@ -1,0 +1,8 @@
+id = "kotlin"
+name = "Kotlin"
+filenames = ["*.gradle.kts"]
+line-comment = "//"
+block-comment = ["/*", "*/"]
+indent = { tab-size = 4, insert-spaces = true }
+ui-mode = "Kotlin"
+tree-sitter = "kotlin"

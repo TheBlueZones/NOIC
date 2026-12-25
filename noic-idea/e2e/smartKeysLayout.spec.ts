@@ -1,0 +1,113 @@
+import type { Page } from "@playwright/test";
+import { expect, openFromTree, test } from "./fixtures";
+
+async function openSmartKeys(page: Page) {
+  await page.keyboard.press("Meta+,");
+  const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  await dialog.getByRole("textbox", { name: "Search settings" }).fill("Smart Keys");
+  await dialog.getByRole("treeitem", { name: "Smart Keys", exact: true }).click();
+  return dialog;
+}
+
+test("backspace and paste controls align below Enter options in Smart Keys", async ({ workbench: page }) => {
+  const dialog = await openSmartKeys(page);
+  const enter = dialog.getByRole("region", { name: "Enter", exact: true });
+  const unindent = dialog.getByRole("button", { name: /^Unindent(?: on Backspace)?$/ });
+  const paste = dialog.getByRole("button", { name: "Reformat on paste", exact: true });
+  const escape = dialog.getByRole("checkbox", { name: "Escape text on paste in string literals", exact: true });
+
+  for (const width of [1120, 520]) {
+    await page.setViewportSize({ width, height: 760 });
+    // The page scrolls once its options outgrow the dialog; the controls must be whole once in view.
+    await paste.scrollIntoViewIfNeeded();
+    await expect(unindent).toBeInViewport({ ratio: 0.98 });
+    await expect(paste).toBeInViewport({ ratio: 0.98 });
+    const enterBox = (await enter.boundingBox())!;
+    const unindentBox = (await unindent.boundingBox())!;
+    const pasteBox = (await paste.boundingBox())!;
+    expect(unindentBox.y).toBeGreaterThan(enterBox.y + enterBox.height);
+    expect(pasteBox.y).toBeGreaterThanOrEqual(unindentBox.y + unindentBox.height);
+    expect(Math.abs(pasteBox.x - unindentBox.x)).toBeLessThan(1);
+    expect((await escape.boundingBox())!.y).toBeGreaterThanOrEqual(pasteBox.y + pasteBox.height);
+  }
+
+  await paste.click();
+  await expect(page.getByRole("option", { name: "Indent Each Line", exact: true })).toBeInViewport();
+});
+
+test("Smart Keys keeps backspace and paste preferences independent across Apply and Cancel", async ({
+  workbench: page,
+}) => {
+  const setOption = async (label: string, option: string) => {
+    await page
+      .getByRole("dialog", { name: "Settings", exact: true })
+      .getByRole("button", { name: label, exact: true })
+      .click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  };
+
+  const dialog = await openSmartKeys(page);
+  await setOption("Unindent on Backspace", "To nearest indent position");
+  await setOption("Reformat on paste", "Indent Block");
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const reopened = await openSmartKeys(page);
+  await expect(reopened.getByRole("button", { name: "Unindent on Backspace", exact: true })).toHaveText(
+    "To nearest indent position",
+  );
+  await expect(reopened.getByRole("button", { name: "Reformat on paste", exact: true })).toHaveText("Indent Block");
+  await setOption("Reformat on paste", "None");
+  await reopened.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const final = await openSmartKeys(page);
+  await expect(final.getByRole("button", { name: "Unindent on Backspace", exact: true })).toHaveText(
+    "To nearest indent position",
+  );
+  await expect(final.getByRole("button", { name: "Reformat on paste", exact: true })).toHaveText("Indent Block");
+});
+
+test("retyping '}' re-indents its multi-line block and respects Smart Keys option", async ({ workbench: page }) => {
+  const editor = await openFromTree(page, "build.gradle.kts");
+
+  const setEditorDoc = async (text: string) =>
+    page.evaluate(async (doc) => {
+      const path = "/src/editor/core/controller.ts";
+      const ctrl = await import(/* @vite-ignore */ path);
+      const active = ctrl.useEditorStatus.getState().status!.path;
+      const view = ctrl.editorController().manager.get(active)!.primarySlot()!.view!;
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection: { anchor: 0 } });
+      view.dispatch({ selection: { anchor: doc.length } });
+      view.focus();
+    }, text);
+
+  const readEditorDoc = async () =>
+    page.evaluate(async () => {
+      const path = "/src/editor/core/controller.ts";
+      const ctrl = await import(/* @vite-ignore */ path);
+      const active = ctrl.useEditorStatus.getState().status!.path;
+      return ctrl.editorController().manager.get(active)!.primarySlot()!.view!.state.doc.toString();
+    });
+
+  await setEditorDoc("if (ok) {\ndoIt()\n");
+  await page.keyboard.type("}");
+  await expect.poll(readEditorDoc).toBe("if (ok) {\n    doIt()\n}");
+
+  // Single undo step reverts both the typed '}' and the block re-indentation.
+  await page.keyboard.press("Meta+z");
+  await expect.poll(readEditorDoc).toBe("if (ok) {\ndoIt()\n");
+
+  // Disable Smart Keys › Reformat block on typing '}' and verify typing '}' leaves the body untouched.
+  const dialog = await openSmartKeys(page);
+  const toggle = dialog.getByRole("checkbox", { name: "Reformat block on typing '}'", exact: true });
+  await expect(toggle).toBeChecked();
+  await toggle.click();
+  await dialog.getByRole("button", { name: "OK", exact: true }).click();
+  await expect(dialog).toBeHidden();
+
+  await setEditorDoc("if (ok) {\ndoIt()\n");
+  await page.keyboard.type("}");
+  await expect.poll(readEditorDoc).toBe("if (ok) {\ndoIt()\n}");
+  await expect(editor.locator(".cm-content")).toBeVisible();
+});

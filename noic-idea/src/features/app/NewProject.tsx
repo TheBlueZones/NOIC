@@ -1,0 +1,902 @@
+/**
+ * File › New Project…: the generators of `ide-scaffold` (`generators/*.toml`) on the
+ * left, the chosen one's form on the right, then a progress view while the backend
+ * creates the project. The new project opens in a new window (this one when it has
+ * no project).
+ *
+ * In the desktop app the wizard has its own native window (`new-project-<parent>`, see
+ * `newProjectWindow.tsx`), which hands the created folder back to its project window; remote
+ * windows and the browser build show it as a dialog in the page.
+ */
+import { Channel } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { create } from "zustand";
+import {
+  call,
+  commands,
+  isCancelled,
+  isTauri,
+  nextRequestId,
+  type Field,
+  type GeneratorInfo,
+  type Requirement,
+  type ScaffoldEvent,
+  type Sdk,
+  type SdkKind,
+} from "@/platform/ipc";
+import { choosePath } from "@/platform/choosePath";
+import { dirname, useProject } from "@/platform/project";
+import { isModuleLocation } from "@/platform/projectModules";
+import { useTx, useTxTemplate } from "@/platform/i18n";
+import { logError } from "@/platform/errorLog";
+import { openRemoteProject } from "@/workbench/projectWindow";
+import { isRemoteWindow, remoteLocation, useRemote } from "@/platform/remote";
+import { windowBackgroundHex } from "@/workbench/theme";
+import { WindowDialogFrame } from "@/workbench/WindowDialogFrame";
+import {
+  Checkbox,
+  DependencyPicker,
+  Dialog,
+  type DialogButton,
+  Icon,
+  IconButton,
+  Input,
+  Select,
+  SplitGroup,
+  SplitHandle,
+  SplitPanel,
+  type SelectOption,
+  T,
+  hasIcon,
+} from "@/ui";
+import {
+  effectiveValues,
+  fieldError,
+  isVisible,
+  projectFolder,
+  versionAtLeast,
+  type Values,
+} from "./newProjectTemplate";
+import { defaultProjectDirectory, openProjectWithPolicy } from "./windows";
+import styles from "./newProject.module.css";
+
+const useNewProject = create<{ open: boolean }>(() => ({ open: false }));
+const showInPage = () => useNewProject.setState({ open: true });
+
+/** Sent by the New Project window to its project window with the created folder. */
+export const NEW_PROJECT_CREATED = "openidea://new-project/created";
+
+/** File › New Project…: its own window in the desktop app, else a dialog in this page. */
+export function showNewProject() {
+  if (!isTauri() || isRemoteWindow()) return showInPage();
+  void call(commands.windowOpenNewProject(windowBackgroundHex())).catch((e: unknown) => {
+    logError("cannot open the New Project window", e);
+    showInPage();
+  });
+}
+
+/** Opens a project the New Project window created, like the in-page dialog does. */
+export function openCreatedProject(dir: string) {
+  void getCurrentWebviewWindow()
+    .setFocus()
+    .catch(() => {});
+  return openProjectWithPolicy(dir);
+}
+
+export function NewProjectOverlay() {
+  const open = useNewProject((s) => s.open);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void getCurrentWebviewWindow()
+      .listen<{ dir: string }>(NEW_PROJECT_CREATED, ({ payload }) => {
+        void openCreatedProject(payload.dir).catch((e: unknown) => logError("cannot open the new project", e));
+      })
+      .then((u) => (disposed ? u() : (off = u)));
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, []);
+  return open ? <NewProjectDialog onClose={() => useNewProject.setState({ open: false })} /> : null;
+}
+
+/** Why `name` cannot be a project folder name, or null. */
+export function projectNameError(name: string): string | null {
+  const n = name.trim();
+  if (!n) return "Enter a project name";
+  if (/[/\\:*?"<>|]/.test(n) || n === "." || n === ".." || n.startsWith("."))
+    return "The name contains characters a folder name cannot have";
+  return null;
+}
+
+export function joinPath(dir: string, name: string): string {
+  const sep = dir.includes("\\") && !dir.includes("/") ? "\\" : "/";
+  return dir.endsWith("/") || dir.endsWith("\\") ? `${dir}${name.trim()}` : `${dir}${sep}${name.trim()}`;
+}
+
+function errorText(e: unknown) {
+  return e instanceof Error ? e.message : String(e);
+}
+
+const LOCATION_KEY = "openidea.newProject.location";
+const DEFAULT_NAME = "untitled";
+
+function lastLocation(key: string): string {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function saveLocation(key: string, dir: string) {
+  try {
+    localStorage.setItem(key, dir);
+  } catch {
+    // Not kept: the next project starts from the default location.
+  }
+}
+
+function locationKey(): string {
+  const target = useRemote.getState().session?.target;
+  return target ? `${LOCATION_KEY}.${remoteLocation(target, "/")}` : LOCATION_KEY;
+}
+
+/** Default Project Directory, else where the last project was created, else the parent of the open project. */
+function initialLocation(): string {
+  const remote = useRemote.getState().session;
+  if (remote) return lastLocation(locationKey()) || dirname(remote.root);
+  const preset = defaultProjectDirectory() || lastLocation(LOCATION_KEY);
+  if (preset) return preset;
+  const root = useProject.getState().project?.root;
+  return root ? root.slice(0, Math.max(root.lastIndexOf("/"), 1)) : "";
+}
+
+function groupedEntries(catalog: readonly GeneratorInfo[], query: string) {
+  const q = query.trim().toLowerCase();
+  const matches = (g: GeneratorInfo) =>
+    !q || g.name.toLowerCase().includes(q) || g.group.toLowerCase().includes(q) || g.id.includes(q);
+  const groups = new Map<string, GeneratorInfo[]>();
+  for (const g of catalog) {
+    if (matches(g)) groups.set(g.group, [...(groups.get(g.group) ?? []), g]);
+  }
+  return [...groups];
+}
+
+const REMEMBERED_KEY = "openidea.newProject.remembered";
+
+/** Values of `remember` fields from the last project that had them, by field id. */
+function rememberedValues(): Values {
+  try {
+    const v = JSON.parse(localStorage.getItem(REMEMBERED_KEY) ?? "{}") as unknown;
+    return v && typeof v === "object" ? (v as Values) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRemembered(fields: readonly Field[], values: Values) {
+  const kept = { ...rememberedValues() };
+  for (const f of fields) if (f.remember && f.id in values) kept[f.id] = values[f.id] ?? "";
+  try {
+    localStorage.setItem(REMEMBERED_KEY, JSON.stringify(kept));
+  } catch {
+    // Not kept: the next project starts from the defaults.
+  }
+}
+
+/** Why `name` does not match the generator's `namePattern`, or null. */
+function namePatternError(pattern: string | null | undefined, name: string): string | null {
+  if (!pattern) return null;
+  try {
+    return new RegExp(pattern, "u").test(name.trim())
+      ? null
+      : "Use letters, digits, spaces, hyphens and underscores, starting with a letter, digit or underscore";
+  } catch {
+    return null;
+  }
+}
+
+const NO_VALUES: Values = {};
+const NO_FIELDS: Field[] = [];
+
+interface Job {
+  steps: string[];
+  lines: string[];
+  error: string | null;
+  cancel: () => void;
+}
+
+const SIZE_KEY = "openidea.newProject.size";
+
+function loadDialogSize(): { w: number; h: number } | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(SIZE_KEY) ?? "null") as { w?: unknown; h?: unknown } | null;
+    return typeof v?.w === "number" && typeof v.h === "number" ? { w: v.w, h: v.h } : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveDialogSize(size: { w: number; h: number }) {
+  try {
+    localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+  } catch {
+    // Not kept: the dialog opens at its default size next time.
+  }
+}
+
+interface FrameProps {
+  title?: string;
+  standalone: boolean;
+  onClose: () => void;
+  buttons: readonly DialogButton[];
+  children: ReactNode;
+  /** The wizard form: resizable, its size remembered. */
+  form?: boolean;
+  /** In the window: the generator list, beside the content. */
+  sidebar?: ReactNode;
+}
+
+/** The wizard's own window, or a dialog in the page. */
+function Frame({ title = "New Project", standalone, onClose, buttons, children, form = false, sidebar }: FrameProps) {
+  if (standalone)
+    return (
+      <WindowDialogFrame
+        title={title}
+        buttons={buttons}
+        onCancel={onClose}
+        sidebar={sidebar}
+        bodyClassName={styles.windowBody}
+      >
+        {children}
+      </WindowDialogFrame>
+    );
+  return form ? (
+    <Dialog
+      open
+      title={title}
+      onClose={onClose}
+      width={860}
+      resizable="both"
+      minWidth={720}
+      minHeight={480}
+      initialSize={loadDialogSize()}
+      onResized={saveDialogSize}
+      className={styles.dialog}
+      buttons={buttons}
+    >
+      {children}
+    </Dialog>
+  ) : (
+    <Dialog open title={title} onClose={onClose} width={860} buttons={buttons}>
+      {children}
+    </Dialog>
+  );
+}
+
+/**
+ * The wizard. `standalone`: it fills the New Project window, and the created project opens in
+ * `parent` (the window's project window) instead of here.
+ */
+export function NewProjectDialog({
+  onClose,
+  standalone = false,
+  onCreated,
+  moduleRoot,
+  location: presetLocation,
+}: {
+  onClose: () => void;
+  standalone?: boolean;
+  /** Opens the created project; defaults to opening it from this window. */
+  onCreated?: (dir: string, values?: Values) => Promise<void>;
+  /** New Module reuses the generators, keeping the result in the open project. */
+  moduleRoot?: string;
+  location?: string;
+}) {
+  const tx = useTx();
+  const txTemplate = useTxTemplate();
+  const [catalog, setCatalog] = useState<GeneratorInfo[] | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [selected, setSelected] = useState("empty");
+  const [query, setQuery] = useState("");
+  const [name, setName] = useState(DEFAULT_NAME);
+  /** Until the user types a name, it follows the first free `untitled…` in the location. */
+  const [nameEdited, setNameEdited] = useState(false);
+  /** The project path last found taken (something other than an empty folder is there). */
+  const [takenPath, setTakenPath] = useState<string | null>(null);
+  const [location, setLocation] = useState(() => presetLocation ?? initialLocation());
+  const [git, setGit] = useState(!moduleRoot);
+  /** Values the user set, per generator; the rest are rendered defaults. */
+  const [edited, setEdited] = useState<Record<string, Values>>({});
+  const [dynamic, setDynamic] = useState<{ id: string; key: string; fields: Field[] } | null>(null);
+  const [dynamicError, setDynamicError] = useState<string | null>(null);
+  // Tagged with their generator, so another generator's warnings don't linger until its own check returns.
+  const [requirements, setRequirements] = useState<{ generator: string; list: Requirement[] }>({
+    generator: "",
+    list: [],
+  });
+  /** Installed SDKs by kind, once detected. */
+  const [sdks, setSdks] = useState<Partial<Record<string, Sdk[]>>>({});
+  const detecting = useRef(new Set<string>());
+  const [job, setJob] = useState<Job | null>(null);
+  const layout = useRef<HTMLDivElement>(null);
+  const [stacked, setStacked] = useState(false);
+  const configuring = job === null;
+
+  useEffect(() => {
+    const el = layout.current;
+    if (!configuring || !el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry?.contentRect.width;
+      if (width) setStacked(width < 580);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [configuring]);
+
+  useEffect(() => {
+    if (presetLocation || initialLocation()) return;
+    // Otherwise the user's home.
+    void import("@tauri-apps/api/path")
+      .then((p) => p.homeDir())
+      .then(setLocation)
+      .catch(() => {});
+  }, [presetLocation]);
+
+  useEffect(() => {
+    commands
+      .scaffoldCatalog()
+      .then(setCatalog)
+      .catch((e: unknown) => setCatalogError(errorText(e)));
+  }, []);
+
+  const generator = catalog?.find((g) => g.id === selected) ?? null;
+  const ownValues = edited[selected] ?? NO_VALUES;
+  // A project service's metadata depends only on its server (and, for .NET, the pinned SDK).
+  const dynamicKey = `${selected}\0${ownValues.server ?? ""}\0${ownValues.sdk ?? ""}`;
+  const dynamicFields = dynamic && dynamic.key === dynamicKey ? dynamic.fields : NO_FIELDS;
+  // A service's field with the id of a fixed one (.NET's installed templates) takes its place.
+  const fields = useMemo(() => {
+    const own = generator?.fields ?? [];
+    const replaced = own.map((f) => dynamicFields.find((d) => d.id === f.id) ?? f);
+    return [...replaced, ...dynamicFields.filter((d) => !own.some((f) => f.id === d.id))];
+  }, [generator, dynamicFields]);
+  const values = useMemo(() => {
+    const remembered = rememberedValues();
+    const seeded: Values = {};
+    for (const f of fields) if (f.remember && f.id in remembered) seeded[f.id] = remembered[f.id] ?? "";
+    return effectiveValues(fields, name, { ...seeded, ...ownValues });
+  }, [fields, name, ownValues]);
+  const valuesKey = JSON.stringify(values);
+
+  useEffect(() => {
+    if (!generator?.dynamic) return;
+    setDynamicError(null);
+    const request = nextRequestId();
+    let live = true;
+    const timer = setTimeout(() => {
+      call(
+        commands.scaffoldOptions(generator.id, { server: ownValues.server ?? "", sdk: ownValues.sdk ?? "" }, request),
+      )
+        .then((f) => live && setDynamic({ id: generator.id, key: dynamicKey, fields: f }))
+        .catch((e: unknown) => live && !isCancelled(e) && setDynamicError(errorText(e)));
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      void commands.cancelRequest(request).catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refetch per generator, server and SDK only
+  }, [dynamicKey, generator?.dynamic]);
+
+  useEffect(() => {
+    if (!generator) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      call(commands.scaffoldRequirements(generator.id, JSON.parse(valuesKey) as Values))
+        .then((list) => live && setRequirements({ generator: generator.id, list }))
+        .catch(() => live && setRequirements({ generator: generator.id, list: [] }));
+    }, 300);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [generator, valuesKey]);
+
+  const sdkKinds = [...new Set(fields.flatMap((f) => (f.kind.type === "sdk" ? [f.kind.sdk] : [])))].join(",");
+  useEffect(() => {
+    for (const kind of sdkKinds.split(",")) {
+      if (!kind || sdks[kind] || detecting.current.has(kind)) continue;
+      detecting.current.add(kind);
+      const found = (list: Sdk[]) => setSdks((all) => ({ ...all, [kind]: list }));
+      call(commands.sdkDetect(kind as SdkKind))
+        .then(found)
+        .catch(() => found([]));
+    }
+  }, [sdkKinds, sdks]);
+
+  const setValue = (id: string, value: string) =>
+    setEdited((all) => ({ ...all, [selected]: { ...(all[selected] ?? {}), [id]: value } }));
+
+  const syntaxError = projectNameError(name);
+  const folder = projectFolder(generator?.directory, fields, name, ownValues);
+  const remote = useRemote((s) => s.session);
+  const invalidLocation = !!remote && remote.os !== "windows" && !location.trim().startsWith("/");
+  const path = location.trim() && !syntaxError && !invalidLocation ? joinPath(location.trim(), folder) : "";
+  const moduleLocationError = moduleRoot && path && !isModuleLocation(moduleRoot, path);
+  const nameError =
+    syntaxError ??
+    (invalidLocation ? "Enter an absolute location" : null) ??
+    (moduleLocationError ? "Create the module inside the opened project" : null) ??
+    namePatternError(generator?.namePattern, name) ??
+    (path && takenPath === path ? "A folder with this name already exists and is not empty" : null);
+
+  useEffect(() => {
+    const dir = location.trim();
+    if (nameEdited || !dir || invalidLocation) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      call(commands.scaffoldFreeName(dir, DEFAULT_NAME))
+        .then((free) => live && setName(free))
+        .catch(() => {});
+    }, 200);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [location, nameEdited, invalidLocation]);
+
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    const dir = location.trim();
+    const timer = setTimeout(() => {
+      call(commands.scaffoldTargetTaken(dir, folder))
+        .then((taken) => live && setTakenPath(taken ? path : null))
+        .catch(() => {});
+    }, 150);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+    // `path` already reflects `location` and `name`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path]);
+  const visibleFields = fields.filter((f) => isVisible(f, values));
+  const invalidField = visibleFields.find((f) => fieldError(f, values[f.id] ?? ""));
+  const missing = requirements.generator === generator?.id ? requirements.list.filter((r) => !r.satisfied) : [];
+  // A service with nothing to add (`dotnet` missing) leaves the fixed fields, which is a loaded answer.
+  const loadingDynamic = !!generator?.dynamic && dynamic?.key !== dynamicKey && !dynamicError;
+  const invalid =
+    !generator || !!nameError || !location.trim() || !!invalidField || missing.length > 0 || loadingDynamic;
+
+  const browse = async () => {
+    const dir = await choosePath({
+      directory: true,
+      title: "Project Location",
+      defaultPath: invalidLocation ? undefined : location || undefined,
+    });
+    if (dir) setLocation(dir);
+  };
+
+  const createProject = async () => {
+    if (invalid || job || !generator) return;
+    const key = locationKey();
+    const request = nextRequestId();
+    const channel = new Channel<ScaffoldEvent>();
+    const next: Job = {
+      steps: [],
+      lines: [],
+      error: null,
+      cancel: () => void commands.cancelRequest(request).catch(() => {}),
+    };
+    setJob(next);
+    channel.onmessage = (e) =>
+      setJob((j) =>
+        j && e.type === "step" ? { ...j, steps: [...j.steps, e.text] } : j ? { ...j, lines: [...j.lines, e.text] } : j,
+      );
+    const submitted: Values = {};
+    for (const f of fields) if (isVisible(f, values)) submitted[f.id] = values[f.id] ?? "";
+    try {
+      const dir = await call(
+        commands.scaffoldCreate(
+          {
+            generator: generator.id,
+            location: location.trim(),
+            name: name.trim(),
+            git: git && generator.git,
+            values: submitted,
+          },
+          request,
+          channel,
+        ),
+      );
+      if (!moduleRoot) saveLocation(key, location.trim());
+      saveRemembered(fields, submitted);
+      if (onCreated) {
+        if (moduleRoot) await onCreated(dir, submitted);
+        else await onCreated(dir);
+        return;
+      }
+      onClose();
+      if (remote) await openRemoteProject(remote.target, dir);
+      else await openProjectWithPolicy(dir);
+    } catch (e) {
+      if (isCancelled(e)) setJob(null);
+      else setJob((j) => (j ? { ...j, error: errorText(e) } : j));
+    }
+  };
+
+  if (job)
+    return (
+      <ProgressView
+        title={moduleRoot ? "New Module" : "New Project"}
+        job={job}
+        standalone={standalone}
+        onBack={() => setJob(null)}
+        onClose={onClose}
+      />
+    );
+
+  const buttons: DialogButton[] = [
+        { label: "Create", role: "default", disabled: invalid, onClick: () => void createProject() },
+        { label: "Cancel", role: "cancel" },
+      ];
+  const generators = (
+    <>
+      <Input
+        className={styles.search}
+        value={query}
+        placeholder="Search"
+        onChange={(e) => setQuery(e.target.value)}
+        aria-label="Search generators"
+      />
+      <div className={styles.list} role="listbox" aria-label={tx("Generators")}>
+        {catalogError && <div className={styles.error}>{txTemplate(catalogError)}</div>}
+        {groupedEntries(catalog ?? [], query).map(([group, entries]) => (
+          <div key={group} role="group" aria-label={tx(group)}>
+            <div className={styles.groupLabel}>{tx(group)}</div>
+            {entries.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                role="option"
+                aria-selected={g.id === selected}
+                className={styles.entry}
+                title={tx(g.name)}
+                onClick={() => setSelected(g.id)}
+              >
+                {g.iconSvg ? (
+                  <img
+                    src={`data:image/svg+xml;utf8,${encodeURIComponent(g.iconSvg)}`}
+                    width={16}
+                    height={16}
+                    alt=""
+                    className={styles.appIcon}
+                  />
+                ) : (
+                  <Icon name={hasIcon(g.icon) ? g.icon : "folder"} />
+                )}
+                <span>{tx(g.name)}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+  const formView = (
+    <form
+      className={styles.form}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void createProject();
+      }}
+    >
+      {generator?.description && (
+        <div className={styles.description}>
+          {tx(generator.description)}
+        </div>
+      )}
+      <div className={styles.grid}>
+        <label className={styles.label} htmlFor="np-name">
+            <T>Name:</T>
+        </label>
+        <Input
+          id="np-name"
+          data-autofocus
+          value={name}
+          invalid={!!nameError && !invalidLocation}
+          onChange={(e) => {
+            setNameEdited(true);
+            setName(e.target.value);
+          }}
+        />
+        <label className={styles.label} htmlFor="np-location">
+          <T>Location:</T>
+        </label>
+        <div className={styles.location}>
+          <Input
+            id="np-location"
+            invalid={invalidLocation}
+            variant="bare"
+            className={styles.locationInput}
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+          />
+          <IconButton
+            icon="folder-open"
+            title="Browse…"
+            size="small"
+            onClick={() => void browse()}
+            disabled={!isTauri()}
+          />
+        </div>
+        <span />
+        <div className={nameError ? `${styles.hint} ${styles.hintError}` : styles.hint}>
+          {nameError
+            ? txTemplate(nameError)
+            : path &&
+              txTemplate(moduleRoot ? `Module will be created in: ${path}` : `Project will be created in: ${path}`)}
+        </div>
+        {generator?.git && !moduleRoot && (
+          <>
+            <span />
+            <Checkbox checked={git} onChange={setGit} label="Create Git repository" />
+          </>
+        )}
+        {visibleFields.map((f) => (
+          <FieldRow
+            key={f.id}
+            field={f}
+            value={values[f.id] ?? ""}
+            onChange={(v) => setValue(f.id, v)}
+            sdks={f.kind.type === "sdk" ? (sdks[f.kind.sdk] ?? null) : null}
+          />
+        ))}
+        {loadingDynamic && (
+          <>
+            <span />
+            <div className={styles.hint}>
+              <T>Loading options…</T>
+            </div>
+          </>
+        )}
+        {dynamicError && (
+          <>
+            <span />
+            <div className={styles.error}>{txTemplate(dynamicError)}</div>
+          </>
+        )}
+      </div>
+      {missing.map((r) => (
+        <div key={r.program} className={styles.missing}>
+          <Icon name="warning" />
+          <span>
+            {r.found
+              ? tx`${r.program} ${r.found} is installed, but this project needs ${r.min ?? ""} or later.`
+              : tx`${r.program} is not installed.`}{" "}
+            {r.hint && tx(r.hint)}
+          </span>
+        </div>
+      ))}
+    </form>
+  );
+
+  const content = formView;
+
+  if (standalone)
+    return (
+      <Frame standalone onClose={onClose} buttons={buttons} sidebar={generators}>
+        {content}
+      </Frame>
+    );
+  return (
+    <Frame
+      title={moduleRoot ? "New Module" : "New Project"}
+      standalone={false}
+      form
+      onClose={onClose}
+      buttons={buttons}
+    >
+      <SplitGroup
+        className={styles.layout}
+        elementRef={layout}
+        orientation={stacked ? "vertical" : "horizontal"}
+        storageKey="openidea.newProject.layout"
+      >
+        <SplitPanel
+          id="new-project-generators"
+          defaultSize="25%"
+          minSize={stacked ? "28%" : "148px"}
+          maxSize="45%"
+          className={styles.sidebar}
+        >
+          {generators}
+        </SplitPanel>
+        <SplitHandle aria-label={tx("Generators")} />
+        <SplitPanel id="new-project-form" defaultSize="75%">
+          {content}
+        </SplitPanel>
+      </SplitGroup>
+    </Frame>
+  );
+}
+
+function FieldRow({
+  field,
+  value,
+  onChange,
+  sdks,
+}: {
+  field: Field;
+  value: string;
+  onChange: (value: string) => void;
+  sdks: Sdk[] | null;
+}) {
+  const tx = useTx();
+  const id = `np-field-${field.id}`;
+  const label = (
+    <label className={styles.label} htmlFor={id}>
+      {tx(field.label)}
+    </label>
+  );
+  const hint = field.hint ? <div className={styles.fieldHint}>{tx(field.hint)}</div> : null;
+  const kind = field.kind;
+  if (kind.type === "checkbox")
+    return (
+      <>
+        <span />
+        <div>
+          <Checkbox checked={value === "true"} onChange={(c) => onChange(c ? "true" : "false")} label={field.label} />
+          {hint}
+        </div>
+      </>
+    );
+  let control;
+  if (kind.type === "choice" && kind.segmented && kind.options.length <= 4)
+    control = (
+      <div className={styles.segmented} role="group" aria-label={tx(field.label)} id={id}>
+        {kind.options.map((o) => (
+          <button key={o.value} type="button" aria-pressed={o.value === value} onClick={() => onChange(o.value)}>
+            {tx(o.label)}
+          </button>
+        ))}
+      </div>
+    );
+  else if (kind.type === "choice")
+    control = (
+      <Select
+        id={id}
+        className={styles.fieldSelect}
+        value={value}
+        options={kind.options.map((o) => ({ value: o.value, label: o.label }))}
+        onChange={onChange}
+        searchable={kind.options.length > 12}
+        aria-label={tx(field.label)}
+      />
+    );
+  else if (kind.type === "sdk") {
+    const options: SelectOption[] = [
+      { value: "", label: sdks === null ? "Detecting…" : "Automatic" },
+      ...(sdks ?? [])
+        .filter((s) => !kind.min || versionAtLeast(s.version ?? "", kind.min))
+        .map((s) => ({
+          value: kind.version ? (s.version ?? "") : (s.home ?? s.path),
+          label: s.name,
+          detail: s.version ?? undefined,
+          verbatim: true,
+        })),
+    ].filter((o, i) => i === 0 || o.value);
+    if (value && !options.some((o) => o.value === value)) options.push({ value, label: value, verbatim: true });
+    control = (
+      <Select
+        id={id}
+        className={styles.fieldSelect}
+        value={value}
+        options={options}
+        onChange={onChange}
+        aria-label={tx(field.label)}
+      />
+    );
+  } else if (kind.type === "dependencies")
+    control = (
+      <DependencyPicker
+        id={id}
+        groups={kind.groups}
+        chosen={value.split(",").filter(Boolean)}
+        onChange={(ids) => onChange(ids.join(","))}
+      />
+    );
+  else
+    control = (
+      <Input
+        id={id}
+        value={value}
+        readOnly={kind.readonly}
+        className={kind.readonly ? styles.readonly : undefined}
+        placeholder={kind.placeholder ? tx(kind.placeholder) : undefined}
+        invalid={!!fieldError(field, value)}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    );
+  return (
+    <>
+      {label}
+      <div>
+        {control}
+        {hint}
+      </div>
+    </>
+  );
+}
+
+function ProgressView({
+  title,
+  job,
+  standalone,
+  onBack,
+  onClose,
+}: {
+  title: string;
+  job: Job;
+  standalone: boolean;
+  onBack: () => void;
+  onClose: () => void;
+}) {
+  const txTemplate = useTxTemplate();
+  const tx = useTx();
+  const log = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const el = log.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [job.lines.length]);
+  const failed = job.error !== null;
+  useEffect(() => {
+    if (!standalone || failed || !isTauri()) return;
+    // Closing the window stops the generator instead of leaving it running unseen.
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void getCurrentWebviewWindow()
+      .onCloseRequested(() => job.cancel())
+      .then((u) => (disposed ? u() : (off = u)));
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [standalone, failed, job]);
+  return (
+    <Frame
+      title={title}
+      standalone={standalone}
+      onClose={() => (failed ? onClose() : job.cancel())}
+      buttons={
+        failed
+          ? [
+              { label: "Back", role: "default", onClick: onBack },
+              { label: "Close", role: "cancel" },
+            ]
+          : [{ label: "Cancel", role: "cancel", onClick: job.cancel }]
+      }
+    >
+      <div className={styles.progress}>
+        <ol className={styles.steps}>
+          {job.steps.map((s, i) => (
+            // oxlint-disable-next-line react/no-array-index-key -- step labels can repeat; position is the identity
+            <li key={i} aria-current={i === job.steps.length - 1 && !failed ? "step" : undefined}>
+              {tx(s)}
+            </li>
+          ))}
+        </ol>
+        <pre ref={log} className={styles.log} aria-label={tx("Output")} tabIndex={0}>
+          {job.lines.join("\n")}
+        </pre>
+        {failed && <div className={styles.error}>{txTemplate(job.error ?? "")}</div>}
+      </div>
+    </Frame>
+  );
+}
